@@ -63,7 +63,7 @@ public class BackupUtil {
             "lang","appearance","accent","textsize","font","bgdesign",
             "currency","name","summary_hour","bill_remind_days",
             // v1.9: custom currency list must survive restore
-            "user_currencies","custom_cat_count"};
+            "user_currencies","custom_cat_count","username"}; // username identity (not the Gold code)
     private static final String[] SETTING_BOOL_KEYS={
             "notif_bills","notif_summary"};
 

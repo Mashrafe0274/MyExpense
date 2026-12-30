@@ -145,8 +145,8 @@ public class MainActivity extends Activity {
         new AlertDialog.Builder(this, dialogStyle())
                 .setTitle(t("👑 Gold Member feature", "👑 Gold Member feature"))
                 .setMessage(t("🔒 ", "🔒 ") + t(featureBn, featureEn)
-                        + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে Email-এ অনুরোধ পাঠান — অনুমতি পেলে আপনার Email-এর জন্য আলাদা code দেওয়া হবে।",
-                             " is for Verified Gold Members only. Request by email — if approved you get a code made only for your email."))
+                        + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে নিজের Username দিয়ে Email-এ অনুরোধ পাঠান — অনুমতি পেলে শুধু আপনার Username-এর জন্য আলাদা code দেওয়া হবে।",
+                             " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username."))
                 .setPositiveButton(t("👑 Gold Member দেখুন", "👑 See Gold Member"),
                         (d, w) -> go("gold"))
                 .setNegativeButton(t("পরে", "Later"), null).show();
@@ -1290,8 +1290,8 @@ public class MainActivity extends Activity {
              t("মাসিক Budget আর সতর্কতা, সঞ্চয়ের লক্ষ্য ও streak, সাপ্তাহিক-মাসিক graph, বিলের Reminder, Dollar-USDT-BTC-র লাইভ টাকার দাম।",
                "Monthly budget with warnings, savings goals and streaks, weekly-monthly graphs, bill reminders, live BDT prices for USD, USDT, BTC and more.")},
             {"👑", t("Gold Member", "Gold Member"),
-             t("সাধারণভাবে ৫টি খাতা পর্যন্ত ফ্রি। Gold Member হলে সীমাহীন খাতা, সব currency/crypto, PDF-Excel রিপোর্ট, যাকাত, রসিদের ছবি, Voice, Auto Backupসহ সব premium feature আর Verified ✔ badge। Profile-এর উপরে Gold Member থেকে Email-এ অনুরোধ পাঠাতে পারবেন।",
-               "Free includes up to 5 accounts. Gold Members get unlimited accounts, all currencies/crypto, PDF-Excel reports, zakat, receipt photos, voice, auto backup, every premium feature and the Verified ✔ badge. Request by email from Gold Member at the top of Profile.")},
+             t("সাধারণভাবে ৫টি খাতা পর্যন্ত ফ্রি। Gold Member হলে সীমাহীন খাতা, সব currency/crypto, PDF-Excel রিপোর্ট, যাকাত, রসিদের ছবি, Voice, Auto Backupসহ সব premium feature আর Verified ✔ badge। প্রত্যেকের আলাদা Username থাকে — Profile-এর উপরে Gold Member থেকে Username দিয়ে Email-এ অনুরোধ পাঠাতে পারবেন, code শুধু ওই Username-এর জন্যই কাজ করবে।",
+               "Free includes up to 5 accounts. Gold Members get unlimited accounts, all currencies/crypto, PDF-Excel reports, zakat, receipt photos, voice, auto backup, every premium feature and the Verified ✔ badge. Everyone has their own username — request by email with your username from Gold Member at the top of Profile; the code works only for that username.")},
         };
         LinearLayout root = col();
         root.setBackgroundColor(BG);
@@ -6456,11 +6456,18 @@ public class MainActivity extends Activity {
         mid.addView(nameRow, lpW());
         if (isGold()) {
             gap(mid, 4);
-            TextView goldBadge = tv("👑 Gold Member  •  Verified ✔", 11.5f, true, GOLD2);
+            long rem = Gold.remainingDays(this);
+            TextView goldBadge = tv("👑 Gold Member  •  Verified ✔"
+                    + (rem == Long.MIN_VALUE ? ""
+                       : rem == 0 ? t("  •  আজই শেষ দিন", "  •  last day today")
+                       : t("  •  বাকি ", "  •  ") + bnNum(String.valueOf(rem))
+                         + t(" দিন", " days left")), 11.5f, true, GOLD2);
             goldBadge.setBackground(roundBg(iconBg(), GOLD, 999));
             pad(goldBadge, 10, 4, 10, 4);
             mid.addView(goldBadge);
         }
+        if (!Gold.username(this).isEmpty())
+            mid.addView(tv("@" + Gold.username(this), 12.5f, true, GOLD2));
         if (!email.isEmpty()) mid.addView(tv("✉️ " + email, 12, false, MUTED));
         if (!phone.isEmpty()) mid.addView(tv("☎️ " + phone, 12, false, MUTED));
         mid.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
@@ -6484,6 +6491,20 @@ public class MainActivity extends Activity {
                     "Your name (can stay empty)"), Prefs.name(this), false);
             head.addView(nameEt, lpW());
             gap(head, 10);
+            boolean goldBound = !sp().getString("gold_username", "").isEmpty();
+            fieldLabel(head, t("Username — আপনার আলাদা পরিচয়", "Username — your unique identity"));
+            EditText usernameEt = input(t("যেমন mashrafe02 (ইংরেজি ছোট হরফ, সংখ্যা, . _)",
+                    "e.g. mashrafe02 (small letters, digits, . _)"),
+                    Gold.username(this), false);
+            if (goldBound) usernameEt.setEnabled(false);
+            head.addView(usernameEt, lpW());
+            head.addView(tv(goldBound
+                    ? t("Gold Member এই Username-এর সঙ্গে যুক্ত — বদলানো যাবে না।",
+                        "Gold Member is tied to this username — it cannot be changed.")
+                    : t("Gold Member-এর code এই Username দিয়েই তৈরি হয়, তাই নিজের আলাদা Username বেছে নিন।",
+                        "Your Gold Member code is made for this username, so pick your own unique one."),
+                    11, false, MUTED));
+            gap(head, 10);
             fieldLabel(head, t("Email — ইচ্ছা হলে", "Email (optional)"));
             EditText emailEt = input("you@example.com", email, false);
             emailEt.setInputType(InputType.TYPE_CLASS_TEXT
@@ -6498,6 +6519,12 @@ public class MainActivity extends Activity {
             LinearLayout br = row();
             Button save = btn(t("✅ Save করুন", "✅ Save"), true);
             save.setOnClickListener(v -> {
+                String un = Gold.normalizeUsername(usernameEt.getText().toString());
+                if (!un.isEmpty() && !Gold.validUsername(un)) {
+                    toast(t("Username ঠিকমতো লিখুন: ৩–২০ অক্ষর, ইংরেজি ছোট হরফ/সংখ্যা/. /_ দিয়ে।",
+                            "Username must be 3-20 chars: small letters, digits, . or _."));
+                    return;
+                }
                 String em = emailEt.getText().toString().trim();
                 String ph = phoneEt.getText().toString().trim();
                 if (!em.isEmpty() && !em.contains("@")) {
@@ -6510,6 +6537,7 @@ public class MainActivity extends Activity {
                     return;
                 }
                 sp().edit().putString("name", nameEt.getText().toString().trim())
+                        .putString("username", un)
                         .putString("profile_email", em)
                         .putString("profile_phone", ph).apply();
                 profileEditing = false;
@@ -6717,10 +6745,43 @@ public class MainActivity extends Activity {
                     "✔ Verified — you are a Gold Member! All premium features are on."),
                     13.5f, true, ACCENT2));
             gap(head, 5);
-            head.addView(tv("✉️ " + Gold.goldEmail(this), 12.5f, false, MUTED));
+            if (!Gold.username(this).isEmpty())
+                head.addView(tv("@" + Gold.username(this), 13, true, GOLD2));
+            if (!Gold.goldEmail(this).isEmpty())
+                head.addView(tv("✉️ " + Gold.goldEmail(this), 12.5f, false, MUTED));
+            if (!Gold.expiryIso(this).isEmpty()) {
+                long rem = Gold.remainingDays(this);
+                gap(head, 5);
+                head.addView(tv(t("⏳ মেয়াদ শেষ: ", "⏳ Expires: ")
+                        + dateShort(Gold.expiryIso(this))
+                        + (rem == 0 ? t(" — আজই শেষ দিন", " — today is the last day")
+                           : t(" — বাকি ", " — ") + bnNum(String.valueOf(rem))
+                             + t(" দিন", " days left")),
+                        12.5f, true, GOLD2));
+            }
+            if (Gold.username(this).isEmpty()) {
+                gap(head, 5);
+                head.addView(tv(t("আপনার Gold পুরোনো Email দিয়ে চালু আছে। Profile-এ নিজের Username বসিয়ে নিন — তাহলে আপনার পরিচয় আলাদা থাকবে।",
+                        "Your Gold was activated with the old email system. Set your username in Profile so your identity stays unique."),
+                        12, false, MUTED));
+            }
+        } else if (Gold.isExpired(this)) {
+            head.addView(tv(t("⏳ আপনার Gold Member-এর মেয়াদ শেষ হয়েছে ("
+                            + dateShort(Gold.expiryIso(this))
+                            + ")। হিসাবের তথ্য মুছেনি — এখন সাধারণ member হিসেবে চলছে। আবার Gold পেতে নতুন code-এর জন্য অনুরোধ পাঠান, code পেলে নিচে বসান।",
+                    "⏳ Your Gold Member has expired ("
+                            + dateShort(Gold.expiryIso(this))
+                            + "). Your data is not deleted — you are now a free member. Request a new code to renew, then enter it below."),
+                    13, true, RED));
+        } else if (!Gold.revokedUsername(this).isEmpty()) {
+            head.addView(tv(t("⛔ @" + Gold.revokedUsername(this)
+                            + " Username-এর Gold Member মালিক বাতিল করেছেন। আপনার হিসাবের তথ্য মুছেনি — সাধারণ member হিসেবে অ্যাপ চলবে। ভুল মনে হলে Email-এ যোগাযোগ করুন।",
+                    "⛔ Gold Member for username @" + Gold.revokedUsername(this)
+                            + " has been cancelled by the owner. Your data is not deleted — the app continues as a free member. Email us if you think this is a mistake."),
+                    13, true, RED));
         } else {
-            head.addView(tv(t("Verified ✔ badge আর সব premium feature পেতে Email-এ অনুরোধ পাঠান। অনুমতি পেলে শুধু আপনার Email-এর জন্য আলাদা code দেওয়া হবে — অন্য কারো code আপনার কাজে লাগবে না, আপনার code-ও অন্য কারো কাজে লাগবে না।",
-                    "Request by email to get the Verified ✔ badge and all premium features. If approved, you receive a code made only for your email — nobody else's code works for you, and yours works for nobody else."),
+            head.addView(tv(t("Verified ✔ badge আর সব premium feature পেতে নিজের Username দিয়ে Email-এ অনুরোধ পাঠান। প্রত্যেকের Username আলাদা — অনুমতি পেলে শুধু আপনার Username-এর জন্য আলাদা code দেওয়া হবে, অন্য কারো code আপনার কাজে লাগবে না, আপনার code-ও অন্য কারো কাজে লাগবে না।",
+                    "Request by email with your own username to get the Verified ✔ badge and all premium features. Every username is unique — if approved, you receive a code made only for your username; nobody else's code works for you, and yours works for nobody else."),
                     13, false, MUTED));
         }
 
@@ -6758,18 +6819,25 @@ public class MainActivity extends Activity {
                 12, false, MUTED));
 
         if (!isGold()) {
-            boolean requestSent = sp().getBoolean("gold_request_sent", false);
+            boolean requestSent = sp().getBoolean("gold_request_sent", false)
+                    || Gold.isExpired(this);
             if (!requestSent) {
                 LinearLayout req = card(root);
                 req.addView(tv(t("✉️ ১) অনুরোধ পাঠান", "✉️ 1) Send a request"), 15.5f, true, TEXT));
                 gap(req, 6);
-                req.addView(tv(t("নিচের বোতামে চাপ দিলেই Email app-এ পুরো অনুরোধ তৈরি হয়ে যাবে — আপনাকে কিছু লিখতে হবে না, শুধু Send চাপলেই হবে। অনুমতি পেলে এই Email-এই code পাঠানো হবে।",
-                        "Tap below and the full request is written for you in your email app — just press Send. If approved, the code is sent to this email."),
+                req.addView(tv(t("আগে নিজের আলাদা Username বেছে নিন — code শুধু ওই Username-এর জন্যই তৈরি হবে, মেয়াদসহ (যেমন ৩ মাস)। তারপর বোতামে চাপ দিলেই Email app-এ পুরো অনুরোধ তৈরি হয়ে যাবে, শুধু Send চাপলেই হবে। অনুমতি পেলে এই Email-এই code পাঠানো হবে।",
+                        "First pick your own unique username — the code is made only for that username, with an expiry (e.g. 3 months). Then tap below and the full request is written for you in your email app — just press Send. If approved, the code is sent to this email."),
                         12.5f, false, MUTED));
                 gap(req, 10);
                 fieldLabel(req, t("আপনার নাম", "Your name"));
                 EditText nameEt = input(t("নাম লিখুন", "Your name"), Prefs.name(this), false);
                 req.addView(nameEt, lpW());
+                gap(req, 10);
+                fieldLabel(req, t("Username — আপনার আলাদা পরিচয়", "Username — your unique identity"));
+                EditText usernameEt = input(t("যেমন mashrafe02 (ইংরেজি ছোট হরফ, সংখ্যা, . _)",
+                        "e.g. mashrafe02 (small letters, digits, . _)"),
+                        Gold.username(this), false);
+                req.addView(usernameEt, lpW());
                 gap(req, 10);
                 fieldLabel(req, "Email");
                 EditText emailEt = input("you@example.com",
@@ -6782,6 +6850,17 @@ public class MainActivity extends Activity {
                 send.setOnClickListener(v -> {
                     String em = Gold.normalizeEmail(emailEt.getText().toString());
                     String nm = nameEt.getText().toString().trim();
+                    String un = Gold.normalizeUsername(usernameEt.getText().toString());
+                    if (!Gold.validUsername(un)) {
+                        toastLong(t("আগে ঠিক Username লিখুন: ৩–২০ অক্ষর, ইংরেজি ছোট হরফ/সংখ্যা/. /_ দিয়ে, যেমন mashrafe02।",
+                                "Enter a valid username first: 3-20 chars, small letters/digits/. /_, e.g. mashrafe02."));
+                        return;
+                    }
+                    if (Gold.isRevoked(un)) {
+                        toastLong(t("⛔ এই Username-এর Gold মালিক বাতিল করেছেন — অন্য Username বেছে নিন।",
+                                "⛔ Gold for this username was cancelled by the owner — choose another username."));
+                        return;
+                    }
                     if (nm.isEmpty()) {
                         toast(t("আগে আপনার নাম লিখুন।", "Enter your name first."));
                         return;
@@ -6792,18 +6871,20 @@ public class MainActivity extends Activity {
                     }
                     String version = appVersion();
                     String mailSubject =
-                            "My Expense — Verified Gold Member Activation Code Request";
+                            "My Expense — Verified Gold Member Code Request (@" + un + ")";
                     String mailBody =
                             "আসসালামু আলাইকুম,\n\n"
-                            + "আমি My Expense অ্যাপের Verified Gold Member হতে চাই। অনুগ্রহ করে আমার নিচের Email-এর জন্য Gold Member activation code পাঠাবেন।\n\n"
+                            + "আমি My Expense অ্যাপের Verified Gold Member হতে চাই। অনুগ্রহ করে আমার নিচের Username-এর জন্য Gold Member activation code পাঠাবেন।\n\n"
                             + "নাম: " + nm + "\n"
+                            + "Username: @" + un + "\n"
                             + "Email: " + em + "\n"
                             + "App Version: My Expense v" + version + "\n\n"
                             + "আপনার অনুমতির অপেক্ষায় রইলাম। ধন্যবাদ।\n\n"
                             + "--------------------------------\n\n"
                             + "Assalamu Alaikum,\n\n"
-                            + "I would like to become a Verified Gold Member of the My Expense app. Please send the Gold Member activation code for my email below.\n\n"
+                            + "I would like to become a Verified Gold Member of the My Expense app. Please send the Gold Member activation code for my username below.\n\n"
                             + "Name: " + nm + "\n"
+                            + "Username: @" + un + "\n"
                             + "Email: " + em + "\n"
                             + "App Version: My Expense v" + version + "\n\n"
                             + "Thank you. I look forward to your approval.";
@@ -6811,6 +6892,7 @@ public class MainActivity extends Activity {
                         sendEmailTemplate("whyitworks.science@gmail.com",
                                 mailSubject, mailBody);
                         sp().edit()
+                                .putString("username", un)
                                 .putString("profile_email", em)
                                 .putBoolean("gold_request_sent", true)
                                 .apply();
@@ -6837,36 +6919,45 @@ public class MainActivity extends Activity {
                 act.addView(tv(t("🔑 ২) Code পেলে এখানে বসান", "🔑 2) Enter your code"),
                         15.5f, true, TEXT));
                 gap(act, 6);
-                act.addView(tv(t("আপনার অনুরোধ পাঠানো হয়েছে। অনুমতি পেলে Email-এ code আসবে — সেই code এখানে বসান। Code শুধু যে Email-এর জন্য দেওয়া, সেই Email দিয়েই কাজ করবে। ভুল code-এ কিছুই চালু হবে না।",
-                        "Your request has been sent. If approved, your code will arrive by email — enter it here. The code works only with the email it was made for. A wrong code activates nothing."),
+                act.addView(tv(Gold.isExpired(this)
+                        ? t("নতুন code পেলে এখানে বসান — মেয়াদ code-এর ভেতরেই লেখা থাকে, মেয়াদ শেষ হলে Gold নিজে থেকেই বন্ধ হয়ে সাধারণ member হয়ে যাবেন।",
+                            "Enter your new code here — the expiry is inside the code; when it ends, Gold turns off by itself and you become a free member.")
+                        : t("আপনার অনুরোধ পাঠানো হয়েছে। অনুমতি পেলে Email-এ code আসবে — সেই code এখানে বসান। Code শুধু যে Username-এর জন্য দেওয়া, সেই Username দিয়েই কাজ করবে, আর মেয়াদ code-এর ভেতরেই থাকে। ভুল code-এ কিছুই চালু হবে না।",
+                            "Your request has been sent. If approved, your code will arrive by email — enter it here. The code works only with the username it was made for, and its expiry is inside the code. A wrong code activates nothing."),
                         12.5f, false, MUTED));
                 gap(act, 10);
-                fieldLabel(act, "Email");
-                EditText actEmail = input("you@example.com",
-                        sp().getString("profile_email", ""), false);
-                actEmail.setInputType(InputType.TYPE_CLASS_TEXT
-                        | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+                fieldLabel(act, t("Username (পুরোনো Email code থাকলে Email)", "Username (or email for an old code)"));
+                EditText actEmail = input(t("আপনার Username", "Your username"),
+                        Gold.username(this), false);
                 act.addView(actEmail, lpW());
                 gap(act, 10);
                 fieldLabel(act, t("Activation Code", "Activation Code"));
-                EditText codeEt = input("XXXX-XXXX-XXXX", "", false);
+                EditText codeEt = input("XXXX-XXXX-XXXX-XXXX", "", false);
                 act.addView(codeEt, lpW());
                 gap(act, 12);
                 Button activate = btn(t("👑 Gold Member চালু করুন", "👑 Activate Gold Member"), true);
                 activate.setOnClickListener(v -> {
-                    if (Gold.activate(this, actEmail.getText().toString(),
-                            codeEt.getText().toString())) {
-                        sp().edit()
-                                .putString("profile_email",
-                                        Gold.normalizeEmail(actEmail.getText().toString()))
-                                .putBoolean("gold_request_sent", false)
-                                .apply();
+                    String who = actEmail.getText().toString().trim();
+                    String code = codeEt.getText().toString();
+                    boolean ok = who.contains("@")
+                            ? Gold.activate(this, who, code)
+                            : Gold.activateUsername(this, who, code);
+                    if (ok) {
+                        sp().edit().putBoolean("gold_request_sent", false).apply();
                         toastLong(t("🎉 আলহামদুলিল্লাহ! Verified Gold Member চালু হয়েছে।",
                                 "🎉 Verified Gold Member activated!"));
                         render();
+                    } else if (!who.contains("@") && Gold.isRevoked(who)) {
+                        toastLong(t("⛔ এই Username-এর Gold মালিক বাতিল করেছেন — এই code আর কাজ করবে না।",
+                                "⛔ Gold for this username was cancelled by the owner — this code no longer works."));
+                    } else if (!who.contains("@")
+                            && Gold.codeExpiryDays(who, code) >= 0
+                            && Gold.codeExpiryDays(who, code) < Gold.todayEpochDay()) {
+                        toastLong(t("⏳ এই code-এর মেয়াদ শেষ হয়ে গেছে — নতুন code-এর জন্য অনুরোধ পাঠান।",
+                                "⏳ This code has expired — request a new code."));
                     } else {
-                        toastLong(t("❌ Code মেলেনি। Email আর Code ঠিকমতো বসান — code শুধু নিজের Email-এর জন্যই কাজ করে।",
-                                "❌ Code does not match. Check email and code — a code works only for its own email."));
+                        toastLong(t("❌ Code মেলেনি। Username আর Code ঠিকমতো বসান — code শুধু নিজের Username-এর জন্যই কাজ করে।",
+                                "❌ Code does not match. Check username and code — a code works only for its own username."));
                     }
                 });
                 act.addView(activate, lpW());
@@ -7922,7 +8013,8 @@ public class MainActivity extends Activity {
         java.util.Map<String, ?> all = sp().getAll();
         SharedPreferences.Editor ed = sp().edit().clear();
         for (String k : new String[]{"pin_hash", "pin_salt", "lock_enabled",
-                "gold_email", "gold_code", "lang", "appearance", "textsize",
+                "gold_email", "gold_username", "username", "gold_code",
+                "lang", "appearance", "textsize",
                 "intro_seen"}) {
             Object v = all.get(k);
             if (v instanceof String) ed.putString(k, (String) v);
@@ -8374,8 +8466,8 @@ public class MainActivity extends Activity {
         goldBtn.setOnClickListener(v -> go("gold"));
         g.addView(goldBtn, lpW());
         gap(g, 8);
-        g.addView(tv(t("Gold code শুধু আপনার Email-এর জন্যই কাজ করে — অন্যের code বসালে চালু হবে না। আগের সব হিসাব Gold না হলেও থেকে যাবে, কিছু মুছবে না।",
-                "A Gold code works only for your own email — someone else's code will not activate. All your data stays even without Gold; nothing is deleted."),
+        g.addView(tv(t("প্রত্যেকের আলাদা Username থাকে, Gold code শুধু নিজের Username-এর জন্যই কাজ করে — অন্যের code বসালে চালু হবে না। Code-এ মেয়াদ থাকে (যেমন ৩ মাস), বাকি দিন Profile-এ দেখা যায়, মেয়াদ শেষ হলে Gold নিজে থেকে বন্ধ হয়ে সাধারণ member হয়ে যাবেন। আগের সব হিসাব Gold না হলেও থেকে যাবে, কিছু মুছবে না।",
+                "Everyone has their own username and a Gold code works only for that username — someone else's code will not activate. Codes have an expiry (e.g. 3 months), remaining days show in Profile, and when it ends Gold turns off by itself. All your data stays even without Gold; nothing is deleted."),
                 12, false, MUTED));
     }
     void screenPrivacy(LinearLayout root) {
