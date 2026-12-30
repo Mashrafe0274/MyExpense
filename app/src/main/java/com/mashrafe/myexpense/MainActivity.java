@@ -569,10 +569,27 @@ public class MainActivity extends Activity {
         if ("USDT".equals(cur)) return "₮";
         return "৳";
     }
+    /** Amount in its own currency/crypto, up to 8 decimals (BTC 0.00125
+     *  must not collapse to 0.00). Privacy mode masks it too. */
     String moneyCur(double v, String cur) {
         if (cur == null || "BDT".equals(cur)) return money(v);
-        if ("USDT".equals(cur)) return (v < 0 ? "-" : "") + "₮" + num(Math.abs(v)) + " USDT";
-        return Prefs.fmtMoney(this, v, cur) + " " + cur;
+        if (sp().getBoolean("privacy_mode", false) && !balanceRevealed)
+            return "•••• " + cur;
+        java.text.DecimalFormat df = new java.text.DecimalFormat("#,##0.########",
+                new java.text.DecimalFormatSymbols(Locale.US));
+        String amt = bnNum(df.format(Math.abs(v)));
+        String sign = v < 0 ? "-" : "";
+        if ("USDT".equals(cur)) return sign + "₮" + amt + " USDT";
+        String sym = Prefs.currencySymbol(cur);
+        return sign + (sym.endsWith(" ") ? amt + " " + cur : sym + amt + " " + cur);
+    }
+    /** "(≈ ৳X)" BDT equivalent at the live/cached rate, "" for BDT,
+     *  null when no rate yet. */
+    String bdtBracket(double v, String cur) {
+        if (cur == null || "BDT".equals(cur)) return "";
+        double r = rateFor(cur);
+        if (r <= 0) return null;
+        return "(≈ " + money(v * r) + ")";
     }
     String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
     String monthOf(String date) { return date != null && date.length() >= 7 ? date.substring(0, 7) : ""; }
@@ -2459,8 +2476,12 @@ public class MainActivity extends Activity {
         String[] items = new String[accs.size()];
         for (int i = 0; i < accs.size(); i++) {
             Db.Account a = accs.get(i);
+            String cur2 = a.currency == null ? "BDT" : a.currency;
+            double bal2 = db().accountBalance(a.id);
+            String br2 = bdtBracket(bal2, cur2);
             items[i] = accountTypeIcon(a.type) + " " + a.name + "  •  "
-                    + moneyCur(db().accountBalance(a.id), a.currency == null ? "BDT" : a.currency);
+                    + moneyCur(bal2, cur2)
+                    + (br2 != null && !br2.isEmpty() ? "  " + br2 : "");
         }
         showPicker(title, items, -1, idx -> cb.picked(accs.get(idx).id));
     }
@@ -2810,10 +2831,28 @@ public class MainActivity extends Activity {
                 + (a.currency == null ? "BDT" : a.currency), 11.5f, false, MUTED));
         line.addView(mid, lpWeight());
         double bal = db().accountBalance(a.id);
-        TextView bv = tv(moneyCur(bal, a.currency == null ? "BDT" : a.currency),
-                14.5f, true, bal < 0 ? RED : TEXT);
+        String cur = a.currency == null ? "BDT" : a.currency;
+        LinearLayout amtCol = col();
+        amtCol.setGravity(Gravity.END);
+        // Main figure = balance in the account's own currency/crypto.
+        TextView bv = tv(moneyCur(bal, cur), 18, true, bal < 0 ? RED : TEXT);
         bv.setGravity(Gravity.END);
-        line.addView(bv);
+        bv.setSingleLine(true);
+        amtCol.addView(bv);
+        // Below, in brackets: BDT equivalent at the live price.
+        String bracket = bdtBracket(bal, cur);
+        if (bracket == null) {
+            TextView warn = tv(t("(দাম এখনো আসেনি)", "(price not loaded yet)"),
+                    11, false, AMBER);
+            warn.setGravity(Gravity.END);
+            amtCol.addView(warn);
+        } else if (!bracket.isEmpty()) {
+            TextView bvBdt = tv(bracket, 11.5f, true, GOLD2);
+            bvBdt.setGravity(Gravity.END);
+            bvBdt.setSingleLine(true);
+            amtCol.addView(bvBdt);
+        }
+        line.addView(amtCol);
         if (manage) {
             gapH(line, 6);
             line.addView(tv("›", 20, true, GOLD2));
@@ -2835,6 +2874,22 @@ public class MainActivity extends Activity {
         head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
                 "Balances update automatically from your entries. Tap an account to edit or delete it."),
                 12, false, Color.parseColor("#5C4A12")));
+        boolean hasForeign = false;
+        for (Db.Account a : accounts) {
+            String c2 = a.currency == null ? "BDT" : a.currency;
+            if (!"BDT".equals(c2)) { hasForeign = true; break; }
+        }
+        if (hasForeign) {
+            gap(head, 4);
+            head.addView(tv(hasUnratedForeignAccount()
+                    ? t("⚠️ কোনো currency-র live দাম এখনো আসেনি — সেটা মোটে যোগ হয়নি। Currency পেজে Refresh করুন।",
+                            "⚠️ A currency price has not loaded yet — it is not in the total. Refresh on the Currencies page.")
+                    : t("💱 Dollar/crypto খাতা live দামে টাকায় বদলে মোটে যোগ করা হয়েছে।",
+                            "💱 Dollar/crypto accounts are converted at live prices into this total."),
+                    11.5f, true, Color.parseColor("#5C4A12")));
+            if (CurrencyRates.autoRefreshOn(this) && CurrencyRates.isStale(this))
+                handler.postDelayed(() -> refreshRates(false), 400);
+        }
         gap(head, 10);
         LinearLayout btnRow = row();
         Button add = btn(t("➕ নতুন খাতা", "➕ New Account"), true);
@@ -4858,7 +4913,8 @@ public class MainActivity extends Activity {
                 else toastLong(t("দাম আনা যায়নি — Internet দেখুন। আগের (cached) দামই ব্যবহার হবে।",
                         "Could not fetch prices — check internet. Cached prices will be used."));
             }
-            if (unlocked && (screen.equals("currencies") || screen.equals("add")
+            if (unlocked && (screen.equals("currencies") || screen.equals("accounts")
+                    || screen.equals("home") || screen.equals("add")
                     || screen.equals("home") || screen.equals("settings"))) render();
         });
     }
