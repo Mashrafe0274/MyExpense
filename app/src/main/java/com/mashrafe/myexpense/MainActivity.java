@@ -5717,85 +5717,123 @@ public class MainActivity extends Activity {
                 12, false, MUTED));
 
         if (!isGold()) {
-            LinearLayout req = card(root);
-            req.addView(tv(t("✉️ ১) অনুরোধ পাঠান", "✉️ 1) Send a request"), 15.5f, true, TEXT));
-            gap(req, 6);
-            req.addView(tv(t("নিচের বোতামে আপনার নাম আর Email সহ অনুরোধ যাবে। অনুমতি পেলে সেই Email-এই code পাঠানো হবে।",
-                    "The button below sends your name and email. If approved, the code is sent to that email."),
-                    12.5f, false, MUTED));
-            gap(req, 10);
-            fieldLabel(req, t("আপনার নাম", "Your name"));
-            EditText nameEt = input(t("নাম লিখুন", "Your name"), Prefs.name(this), false);
-            req.addView(nameEt, lpW());
-            gap(req, 10);
-            fieldLabel(req, "Email");
-            EditText emailEt = input("you@example.com",
-                    sp().getString("profile_email", ""), false);
-            emailEt.setInputType(InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-            req.addView(emailEt, lpW());
-            gap(req, 12);
-            Button send = btn(t("✉️ Email-এ অনুরোধ পাঠান", "✉️ Request by Email"), true);
-            send.setOnClickListener(v -> {
-                String em = Gold.normalizeEmail(emailEt.getText().toString());
-                String nm = nameEt.getText().toString().trim();
-                if (!em.contains("@")) {
-                    toast(t("আগে ঠিক Email লিখুন।", "Enter a valid email first."));
-                    return;
-                }
-                sp().edit().putString("profile_email", em).apply();
-                Intent i = new Intent(Intent.ACTION_SENDTO,
-                        Uri.parse("mailto:whyitworks.science@gmail.com"));
-                i.putExtra(Intent.EXTRA_SUBJECT,
-                        "My Expense — Gold Member Request");
-                i.putExtra(Intent.EXTRA_TEXT,
-                        "Assalamu Alaikum,\n\nI want to become a Verified Gold Member of My Expense.\n"
-                        + "Name: " + nm + "\nEmail: " + em
-                        + "\n\nPlease send my activation code to this email.");
-                externalIntent = true;
-                try { startActivity(i); }
-                catch (Exception e) {
-                    externalIntent = false;
-                    toastLong(t("Email app পাওয়া যায়নি। whyitworks.science@gmail.com-এ নিজে Email পাঠান।",
-                            "No email app found. Email whyitworks.science@gmail.com yourself."));
-                }
-            });
-            req.addView(send, lpW());
-
-            LinearLayout act = card(root);
-            act.addView(tv(t("🔑 ২) Code পেলে এখানে বসান", "🔑 2) Enter your code"),
-                    15.5f, true, TEXT));
-            gap(act, 6);
-            act.addView(tv(t("Code শুধু যে Email-এর জন্য দেওয়া, সেই Email দিয়েই কাজ করবে। ভুল code-এ কিছুই চালু হবে না।",
-                    "The code works only with the email it was made for. A wrong code activates nothing."),
-                    12.5f, false, MUTED));
-            gap(act, 10);
-            fieldLabel(act, "Email");
-            EditText actEmail = input("you@example.com",
-                    sp().getString("profile_email", ""), false);
-            actEmail.setInputType(InputType.TYPE_CLASS_TEXT
-                    | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
-            act.addView(actEmail, lpW());
-            gap(act, 10);
-            fieldLabel(act, t("Activation Code", "Activation Code"));
-            EditText codeEt = input("XXXX-XXXX-XXXX", "", false);
-            act.addView(codeEt, lpW());
-            gap(act, 12);
-            Button activate = btn(t("👑 Gold Member চালু করুন", "👑 Activate Gold Member"), true);
-            activate.setOnClickListener(v -> {
-                if (Gold.activate(this, actEmail.getText().toString(),
-                        codeEt.getText().toString())) {
-                    sp().edit().putString("profile_email",
-                            Gold.normalizeEmail(actEmail.getText().toString())).apply();
-                    toastLong(t("🎉 আলহামদুলিল্লাহ! Verified Gold Member চালু হয়েছে।",
-                            "🎉 Verified Gold Member activated!"));
+            boolean requestSent = sp().getBoolean("gold_request_sent", false);
+            if (!requestSent) {
+                LinearLayout req = card(root);
+                req.addView(tv(t("✉️ ১) অনুরোধ পাঠান", "✉️ 1) Send a request"), 15.5f, true, TEXT));
+                gap(req, 6);
+                req.addView(tv(t("নিচের বোতামে চাপ দিলেই Email app-এ পুরো অনুরোধ তৈরি হয়ে যাবে — আপনাকে কিছু লিখতে হবে না, শুধু Send চাপলেই হবে। অনুমতি পেলে এই Email-এই code পাঠানো হবে।",
+                        "Tap below and the full request is written for you in your email app — just press Send. If approved, the code is sent to this email."),
+                        12.5f, false, MUTED));
+                gap(req, 10);
+                fieldLabel(req, t("আপনার নাম", "Your name"));
+                EditText nameEt = input(t("নাম লিখুন", "Your name"), Prefs.name(this), false);
+                req.addView(nameEt, lpW());
+                gap(req, 10);
+                fieldLabel(req, "Email");
+                EditText emailEt = input("you@example.com",
+                        sp().getString("profile_email", ""), false);
+                emailEt.setInputType(InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+                req.addView(emailEt, lpW());
+                gap(req, 12);
+                Button send = btn(t("✉️ Email-এ অনুরোধ পাঠান", "✉️ Request by Email"), true);
+                send.setOnClickListener(v -> {
+                    String em = Gold.normalizeEmail(emailEt.getText().toString());
+                    String nm = nameEt.getText().toString().trim();
+                    if (nm.isEmpty()) {
+                        toast(t("আগে আপনার নাম লিখুন।", "Enter your name first."));
+                        return;
+                    }
+                    if (!em.contains("@")) {
+                        toast(t("আগে ঠিক Email লিখুন।", "Enter a valid email first."));
+                        return;
+                    }
+                    String version = appVersion();
+                    Intent i = new Intent(Intent.ACTION_SENDTO,
+                            Uri.parse("mailto:whyitworks.science@gmail.com"));
+                    i.putExtra(Intent.EXTRA_EMAIL,
+                            new String[]{"whyitworks.science@gmail.com"});
+                    i.putExtra(Intent.EXTRA_SUBJECT,
+                            "My Expense — Verified Gold Member Activation Code Request");
+                    i.putExtra(Intent.EXTRA_TEXT,
+                            "আসসালামু আলাইকুম,\n\n"
+                            + "আমি My Expense অ্যাপের Verified Gold Member হতে চাই। অনুগ্রহ করে আমার নিচের Email-এর জন্য Gold Member activation code পাঠাবেন।\n\n"
+                            + "নাম: " + nm + "\n"
+                            + "Email: " + em + "\n"
+                            + "App Version: My Expense v" + version + "\n\n"
+                            + "আপনার অনুমতির অপেক্ষায় রইলাম। ধন্যবাদ।\n\n"
+                            + "--------------------------------\n\n"
+                            + "Assalamu Alaikum,\n\n"
+                            + "I would like to become a Verified Gold Member of the My Expense app. Please send the Gold Member activation code for my email below.\n\n"
+                            + "Name: " + nm + "\n"
+                            + "Email: " + em + "\n"
+                            + "App Version: My Expense v" + version + "\n\n"
+                            + "Thank you. I look forward to your approval.");
+                    externalIntent = true;
+                    try {
+                        startActivity(i);
+                        sp().edit()
+                                .putString("profile_email", em)
+                                .putBoolean("gold_request_sent", true)
+                                .apply();
+                        render();
+                    } catch (Exception e) {
+                        externalIntent = false;
+                        toastLong(t("Email app পাওয়া যায়নি। whyitworks.science@gmail.com-এ নিজে Email পাঠান।",
+                                "No email app found. Email whyitworks.science@gmail.com yourself."));
+                    }
+                });
+                req.addView(send, lpW());
+            } else {
+                LinearLayout act = card(root);
+                act.addView(tv(t("🔑 ২) Code পেলে এখানে বসান", "🔑 2) Enter your code"),
+                        15.5f, true, TEXT));
+                gap(act, 6);
+                act.addView(tv(t("আপনার অনুরোধ পাঠানো হয়েছে। অনুমতি পেলে Email-এ code আসবে — সেই code এখানে বসান। Code শুধু যে Email-এর জন্য দেওয়া, সেই Email দিয়েই কাজ করবে। ভুল code-এ কিছুই চালু হবে না।",
+                        "Your request has been sent. If approved, your code will arrive by email — enter it here. The code works only with the email it was made for. A wrong code activates nothing."),
+                        12.5f, false, MUTED));
+                gap(act, 10);
+                fieldLabel(act, "Email");
+                EditText actEmail = input("you@example.com",
+                        sp().getString("profile_email", ""), false);
+                actEmail.setInputType(InputType.TYPE_CLASS_TEXT
+                        | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+                act.addView(actEmail, lpW());
+                gap(act, 10);
+                fieldLabel(act, t("Activation Code", "Activation Code"));
+                EditText codeEt = input("XXXX-XXXX-XXXX", "", false);
+                act.addView(codeEt, lpW());
+                gap(act, 12);
+                Button activate = btn(t("👑 Gold Member চালু করুন", "👑 Activate Gold Member"), true);
+                activate.setOnClickListener(v -> {
+                    if (Gold.activate(this, actEmail.getText().toString(),
+                            codeEt.getText().toString())) {
+                        sp().edit()
+                                .putString("profile_email",
+                                        Gold.normalizeEmail(actEmail.getText().toString()))
+                                .putBoolean("gold_request_sent", false)
+                                .apply();
+                        toastLong(t("🎉 আলহামদুলিল্লাহ! Verified Gold Member চালু হয়েছে।",
+                                "🎉 Verified Gold Member activated!"));
+                        render();
+                    } else {
+                        toastLong(t("❌ Code মেলেনি। Email আর Code ঠিকমতো বসান — code শুধু নিজের Email-এর জন্যই কাজ করে।",
+                                "❌ Code does not match. Check email and code — a code works only for its own email."));
+                    }
+                });
+                act.addView(activate, lpW());
+                gap(act, 10);
+                TextView again = tv(t("আবার অনুরোধ পাঠান", "Send request again"),
+                        12.5f, true, GOLD2);
+                again.setGravity(Gravity.CENTER);
+                again.setPadding(0, dp(6), 0, dp(6));
+                again.setOnClickListener(v -> {
+                    sp().edit().putBoolean("gold_request_sent", false).apply();
                     render();
-                } else {
-                    toastLong(t("❌ Code মেলেনি। Email আর Code ঠিকমতো বসান — code শুধু নিজের Email-এর জন্যই কাজ করে।",
-                            "❌ Code does not match. Check email and code — a code works only for its own email."));
-                }
-            });
-            act.addView(activate, lpW());
+                });
+                act.addView(again, lpW());
+            }
         } else {
             LinearLayout act = card(root);
             Button off = btn(t("Gold Member বন্ধ করুন", "Deactivate Gold Member"), false);
@@ -5804,7 +5842,9 @@ public class MainActivity extends Activity {
                     .setMessage(t("Badge আর premium feature বন্ধ হয়ে যাবে। হিসাবের তথ্য মুছবে না, code দিয়ে আবার চালু করা যাবে।",
                             "Badge and premium features turn off. Your data is not deleted; the code can reactivate."))
                     .setPositiveButton(t("বন্ধ করুন", "Deactivate"), (d, w) -> {
-                        Gold.deactivate(this); render();
+                        Gold.deactivate(this);
+                        sp().edit().putBoolean("gold_request_sent", false).apply();
+                        render();
                     })
                     .setNegativeButton(t("বাতিল", "Cancel"), null).show());
             act.addView(off, lpW());
