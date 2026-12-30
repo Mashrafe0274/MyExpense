@@ -33,6 +33,7 @@ public class ReminderReceiver extends BroadcastReceiver {
     public static final String KIND_BILLS="bills";
     public static final String KIND_SUMMARY="summary";
     public static final String EXTRA_OPEN_NOTIFICATIONS="open_notifications";
+    public static final String EXTRA_OPEN_RECURRING="open_recurring";
     public static final String CH_REMINDERS="reminders";
 
     private static final int REQ_BILLS=301,REQ_SUMMARY=302;
@@ -99,23 +100,40 @@ public class ReminderReceiver extends BroadcastReceiver {
         int days=Prefs.billRemindDays(ctx);
         long now=System.currentTimeMillis();
 
-        for(Db.Recurring r:RecurringEngine.upcoming(ctx,days)){
-            String key="bill_notified_"+r.id+"_"+r.nextDate;
+        // Monthly bills (v3.2) use their own remindDays (up to 7);
+        // plain recurring uses the global setting.
+        for(Db.Recurring r:RecurringEngine.upcoming(ctx,Math.max(days,7))){
+            long signedDays=(Db.startOfDay(r.nextDate)-Db.startOfDay(now))
+                    /(24L*60*60*1000);
+            if(r.isBill()){
+                if(signedDays>Math.max(0,r.remindDays)) continue;
+            }else if(signedDays>days) continue;
+            // Before due: once per due date. Due/overdue bill: every
+            // morning until marked paid (key includes today).
+            String key="bill_notified_"+r.id+"_"+r.nextDate
+                    +(r.isBill()&&signedDays<=0?"_"+Db.startOfDay(now):"");
             if(sp.getBoolean(key,false)) continue;
             Db.Category cat=r.categoryId>0?db.getCategory(r.categoryId):null;
-            String what=(cat!=null?cat.icon+" "+cat.name
-                    :(r.note.isEmpty()?(bn?"নিয়মিত বিল":"Recurring bill"):r.note));
+            String what=!r.note.isEmpty()?r.note
+                    :(cat!=null?cat.icon+" "+cat.name
+                    :(bn?"নিয়মিত বিল":"Recurring bill"));
             Db.Account acc=db.getAccount(r.accountId);
             String money=Prefs.fmtMoney(ctx,r.amount,acc!=null?acc.currency:"BDT");
-            long inDays=Math.max(0,(Db.startOfDay(r.nextDate)-Db.startOfDay(now))
-                    /(24L*60*60*1000));
-            String when=inDays==0?(bn?"আজকেই":"today")
-                    :inDays==1?(bn?"আগামীকাল":"tomorrow")
-                    :(bn?Prefs.num(ctx,inDays)+" দিন পর":"in "+inDays+" days");
-            String title=bn?"🧾 বিলের সময় কাছাকাছি":"🧾 Bill coming up";
-            String body=what+" — "+money+" ("+when+")";
+            String when=signedDays<0
+                    ?(bn?"মেয়াদ পেরিয়ে গেছে, আজই পরিশোধ করুন"
+                        :"overdue — please pay today")
+                    :signedDays==0?(bn?"আজকেই পরিশোধের তারিখ":"due today")
+                    :signedDays==1?(bn?"আগামীকাল পরিশোধের তারিখ":"due tomorrow")
+                    :(bn?Prefs.num(ctx,signedDays)+" দিন পর পরিশোধের তারিখ"
+                        :"due in "+signedDays+" days");
+            String title=r.isBill()
+                    ?(bn?"🧾 মাসিক বিলের Reminder":"🧾 Monthly bill reminder")
+                    :(bn?"🧾 বিলের সময় কাছাকাছি":"🧾 Bill coming up");
+            String body=what+" — "+money+" ("+when+")"
+                    +(r.isBill()?(bn?"। পরিশোধ হলে অ্যাপে \"পরিশোধ হয়েছে\" চাপুন।"
+                        :". Tap Mark Paid in the app once paid."):"");
             db.addNotif(title,body);
-            notify(ctx,1000+(int)(r.id%500),title,body);
+            notify(ctx,1000+(int)(r.id%500),title,body,r.isBill());
             sp.edit().putBoolean(key,true).apply();
         }
         for(Db.Debt d:RecurringEngine.debtsDueSoon(ctx,days)){
@@ -210,6 +228,12 @@ public class ReminderReceiver extends BroadcastReceiver {
     /** System notification (in-app entry is added by callers). Silent
      *  when permission is missing — the in-app list still has it. */
     static void notify(Context ctx,int id,String title,String body){
+        notify(ctx,id,title,body,false);
+    }
+    /** openRecurring: tap goes to the Monthly Bills screen (mark paid)
+     *  instead of the notification list. */
+    static void notify(Context ctx,int id,String title,String body,
+                       boolean openRecurring){
         try{
             if(Build.VERSION.SDK_INT>=33
                     &&ctx.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
@@ -222,7 +246,8 @@ public class ReminderReceiver extends BroadcastReceiver {
                     CH_REMINDERS,"Reminders",NotificationManager.IMPORTANCE_DEFAULT));
             Intent open=new Intent(ctx,MainActivity.class);
             open.setFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP|Intent.FLAG_ACTIVITY_SINGLE_TOP);
-            open.putExtra(EXTRA_OPEN_NOTIFICATIONS,true);
+            if(openRecurring) open.putExtra(EXTRA_OPEN_RECURRING,true);
+            else open.putExtra(EXTRA_OPEN_NOTIFICATIONS,true);
             PendingIntent pi=PendingIntent.getActivity(ctx,id,open,
                     PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
             nm.notify(id,new Notification.Builder(ctx,CH_REMINDERS)

@@ -51,6 +51,9 @@ public class RecurringEngine {
         // commit together or not at all (no duplicates after a crash).
         db.inTransaction(()->{
         for(Db.Recurring r:db.listRecurring()){
+            // v3.2: monthly bills are reminder-only — never auto-post;
+            // the user marks them paid (expense added then).
+            if(r.isBill()) continue;
             if(r.active==0||r.nextDate<=0||r.nextDate>now) continue;
             Db.Account acc=db.getAccount(r.accountId);
             if(r.anchorDay<=0){

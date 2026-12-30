@@ -130,6 +130,7 @@ public class MainActivity extends Activity {
     Runnable undoDismiss = null;
     String curTab = "fiat"; // photo picker / share / voice: no re-lock
     boolean pendingQuickAdd = false, pendingOpenUpdate = false, pendingOpenNotifs = false;
+    boolean pendingOpenRecurring = false;
     boolean expandPrivacy = false, expandAbout = false;
 
     // ---------- per-screen state ----------
@@ -431,6 +432,8 @@ public class MainActivity extends Activity {
                     || in.getBooleanExtra("open_update", false);
             pendingOpenNotifs = in.getBooleanExtra(
                     ReminderReceiver.EXTRA_OPEN_NOTIFICATIONS, false);
+            pendingOpenRecurring = in.getBooleanExtra(
+                    ReminderReceiver.EXTRA_OPEN_RECURRING, false);
         }
         showSplash();
     }
@@ -488,12 +491,16 @@ public class MainActivity extends Activity {
                 || intent.getBooleanExtra("open_update", false);
         boolean on = intent.getBooleanExtra(
                 ReminderReceiver.EXTRA_OPEN_NOTIFICATIONS, false);
+        boolean orc = intent.getBooleanExtra(
+                ReminderReceiver.EXTRA_OPEN_RECURRING, false);
         if (!unlocked) {
             pendingQuickAdd |= qa; pendingOpenUpdate |= ou; pendingOpenNotifs |= on;
+            pendingOpenRecurring |= orc;
             return;
         }
         if (qa) openAdd("expense", 0);
         if (on) go("notifs");
+        if (orc) go("recurring");
         if (ou) {
             updateDismissedVersion = "";
             handler.postDelayed(() -> maybeShowUpdateSheet(true), 300);
@@ -1960,6 +1967,10 @@ public class MainActivity extends Activity {
             pendingOpenNotifs = false;
             handler.postDelayed(() -> go("notifs"), 250);
         }
+        if (pendingOpenRecurring) {
+            pendingOpenRecurring = false;
+            handler.postDelayed(() -> go("recurring"), 250);
+        }
         if (pendingOpenUpdate) {
             pendingOpenUpdate = false;
             updateDismissedVersion = "";
@@ -2328,7 +2339,7 @@ public class MainActivity extends Activity {
             {"👛", "My Wallet", t("Balance ও সব খাতা", "Balance & accounts"), "accounts"},
             {"🏷️", t("খাত (Categories)", "Categories"), t("খরচ-আয়ের খাত সাজান", "Organise heads"), "categories"},
             {"🎯", "Budget", t("মাসের খরচের সীমা", "Monthly spending limits"), "budgets"},
-            {"🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"), t("ভাড়া, বিলের Reminder", "Rent & bill reminders"), "recurring"},
+            {"🧾", t("মাসিক বিল Reminder", "Monthly Bill Reminders"), t("ইন্টারনেট, বিদ্যুৎ, ভাড়া — প্রতি মাসে মনে করিয়ে দেবে", "Internet, electricity, rent — monthly reminders"), "recurring"},
             {"🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"), t("লক্ষ্য ধরে টাকা জমান", "Save towards goals"), "goals"},
             {"💰", t("সঞ্চয় (Savings)", "Savings"), t("মাসিক লক্ষ্য, streak, graph", "Monthly goal, streak, graph"), "savings"},
             {"🤝", t("পাওনা-দেনা", "Debts & Loans"), t("ধার, Loan আর EMI", "Loans & EMI"), "debts"},
@@ -3457,8 +3468,10 @@ public class MainActivity extends Activity {
                 "", () -> go("analysis"));
         settingRow(explore, "🎯", "Budget", t("মাসের খরচের সীমা", "Monthly spending limits"),
                 "", () -> go("budgets"));
-        settingRow(explore, "🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"),
-                t("ভাড়া, বিলের Reminder", "Rent & bill reminders"), "", () -> go("recurring"));
+        settingRow(explore, "🧾", t("মাসিক বিল Reminder", "Monthly Bill Reminders"),
+                t("ইন্টারনেট, বিদ্যুৎ, ভাড়া — প্রতি মাসে মনে করিয়ে দেবে",
+                        "Internet, electricity, rent — monthly reminders"),
+                "", () -> go("recurring"));
         settingRow(explore, "🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"),
                 t("ঈদ, ভ্রমণ, জরুরি তহবিল", "Eid, travel, emergency fund"), "", () -> go("goals"));
         settingRow(explore, "🤝", t("পাওনা-দেনা", "Debts & Loans"),
@@ -3547,9 +3560,14 @@ public class MainActivity extends Activity {
                     11.5f, true, AMBER));
     }
     void homeAlerts(LinearLayout root, String month, double monthExpense) {
-        // due / overdue recurring bills within 3 days
+        // due / overdue: recurring within 3 days, monthly bills
+        // within their own remind window (overdue always shown)
         List<Db.Recurring> due = new ArrayList<>();
-        for (Db.Recurring r : RecurringEngine.upcoming(this, 3)) due.add(r);
+        for (Db.Recurring r : RecurringEngine.upcoming(this, 7)) {
+            long dd = daysBetween(today(), iso(r.nextDate));
+            if (r.isBill() ? dd <= Math.max(0, r.remindDays) : dd <= 3)
+                due.add(r);
+        }
         if (!due.isEmpty()) {
             LinearLayout c = card(root);
             c.addView(tv(t("⏰ বিলের সময় হয়ে এসেছে", "⏰ Bills coming up"), 15, true, TEXT));
@@ -3568,14 +3586,18 @@ public class MainActivity extends Activity {
                                 + dateShort(iso(r.nextDate)) + ")",
                         11.5f, false, d < 0 ? RED : AMBER));
                 line.addView(mid, lpWeight());
-                Button pay = btn(t("যোগ করুন", "Add"), true);
+                Button pay = btn(r.isBill()
+                        ? t("✅ পরিশোধ", "✅ Paid") : t("যোগ করুন", "Add"), true);
                 pay.setTextSize(ts(12.5f));
-                pay.setOnClickListener(v -> postRecurring(r));
+                pay.setOnClickListener(v -> {
+                    if (r.isBill()) markBillPaid(r); else postRecurring(r);
+                });
                 line.addView(pay);
                 c.addView(line, lpW());
             }
             gap(c, 8);
-            TextView all = tv(t("সব নিয়মিত বিল দেখুন ›", "See all recurring ›"), 12.5f, true, ACCENT2);
+            TextView all = tv(t("সব মাসিক বিল ও নিয়মিত হিসাব দেখুন ›",
+                    "See all monthly bills & recurring ›"), 12.5f, true, ACCENT2);
             all.setPadding(dp(4), dp(6), dp(4), dp(6));
             all.setOnClickListener(v -> go("recurring"));
             c.addView(all);
@@ -3609,10 +3631,11 @@ public class MainActivity extends Activity {
                     + money(avg) + t(") দ্বিগুণেরও বেশি।", ").");
         return null;
     }
-    void postRecurring(Db.Recurring r) {
+    void postRecurring(Db.Recurring r) { postRecurring(r, r.amount); }
+    void postRecurring(Db.Recurring r, double amount) {
         Db.Txn tx = new Db.Txn();
         tx.type = r.type == null ? "expense" : r.type;
-        tx.amount = r.amount;
+        tx.amount = amount;
         Db.Account acc = accountById(r.accountId);
         tx.currency = acc == null || acc.currency == null ? "BDT" : acc.currency;
         double liveRate = CurrencyRates.rateBdt(this, tx.currency);
@@ -3627,11 +3650,56 @@ public class MainActivity extends Activity {
             r.anchorDay = dayOfMonth(iso(r.nextDate));
         long base = r.nextDate <= 0 ? Db.parseDay(today()) : r.nextDate;
         r.nextDate = RecurringEngine.advance(base, r.periodDays, r.anchorDay);
+        if (r.isBill()) r.lastPaidDate = Db.parseDay(today());
         db().inTransaction(() -> { db().addTxn(tx); db().updateRecurring(r); });
         try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
-        toast(t("✅ হিসাব যোগ হয়েছে। পরের তারিখ: ", "✅ Entry added. Next date: ")
-                + dateShort(iso(r.nextDate)));
+        toast(r.isBill()
+                ? t("✅ পরিশোধ হয়েছে, খরচ যোগ হয়েছে। পরের বিল: ",
+                        "✅ Marked paid, expense added. Next bill: ")
+                        + dateShort(iso(r.nextDate))
+                : t("✅ হিসাব যোগ হয়েছে। পরের তারিখ: ", "✅ Entry added. Next date: ")
+                        + dateShort(iso(r.nextDate)));
         render();
+    }
+    /** Mark a monthly bill paid: amount can be adjusted for this
+     *  month only (electricity etc. varies); an expense entry is
+     *  added and the next reminder moves to the same date next month. */
+    void markBillPaid(Db.Recurring r) {
+        if (accountById(r.accountId) == null) {
+            toastLong(t("এই বিলের খাতাটি মুছে ফেলা হয়েছে — বিলটি বদলে নতুন খাতা বেছে নিন।",
+                    "This bill's account was deleted — edit the bill and choose an account."));
+            billDialog(r);
+            return;
+        }
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        String name = r.note == null || r.note.isEmpty()
+                ? categoryName(r.categoryId) : r.note;
+        box.addView(tv(billIcon(r.billType) + " " + name, 16, true, TEXT));
+        gap(box, 4);
+        long base = r.nextDate <= 0 ? Db.parseDay(today()) : r.nextDate;
+        long next = RecurringEngine.advance(base, 30,
+                r.anchorDay > 0 ? r.anchorDay : dayOfMonth(iso(base)));
+        box.addView(tv(t("খাতা: ", "Account: ") + accountName(r.accountId)
+                + t("\nপরের বিলের তারিখ: ", "\nNext bill date: ")
+                + dateLabel(iso(next)), 12.5f, false, MUTED));
+        gap(box, 12);
+        fieldLabel(box, t("এবার কত পরিশোধ করলেন (৳)", "Amount paid this time (BDT)"));
+        EditText amtEt = input("0", trimNum(r.amount), true);
+        box.addView(amtEt, lpW());
+        gap(box, 6);
+        box.addView(tv(t("পরিমাণ বদলালে শুধু এবারের খরচ বদলাবে; বিলের ঠিক করা পরিমাণ আগের মতোই থাকবে।",
+                "Changing it affects only this payment; the bill amount stays as set."),
+                11.5f, false, MUTED));
+        AppDialog dlg = appDialog(t("✅ পরিশোধ হয়েছে", "✅ Mark Paid"), box,
+                t("✅ পরিশোধ হয়েছে", "✅ Mark Paid"), null,
+                t("বাতিল", "Cancel"), null, null, null);
+        wireSaveButton(dlg, () -> {
+            double amount = parseD(amtEt.getText().toString());
+            if (amount <= 0)
+                return t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount.");
+            postRecurring(r, amount);
+            return null;
+        });
     }
 
     // ---------- ADD / EDIT TRANSACTION ----------
@@ -6003,20 +6071,64 @@ public class MainActivity extends Activity {
         if (days == 365) return t("প্রতি বছরে", "Yearly");
         return t("প্রতি ", "Every ") + bnNum(String.valueOf(days)) + t(" দিনে", " days");
     }
+    // ---------- MONTHLY BILLS (v3.2) ----------
+    // key, icon, Bangla name, English name, default category (Bangla)
+    static final String[][] BILL_TYPES = {
+        {"internet", "🌐", "ইন্টারনেট বিল", "Internet Bill", "মোবাইল ও ইন্টারনেট"},
+        {"electricity", "💡", "বিদ্যুৎ বিল", "Electricity Bill", "বিল"},
+        {"gas", "🔥", "গ্যাস বিল", "Gas Bill", "বিল"},
+        {"water", "💧", "পানি বিল", "Water Bill", "বিল"},
+        {"rent", "🏠", "বাসা ভাড়া", "House Rent", "বাসা ভাড়া"},
+        {"mobile", "📱", "মোবাইল রিচার্জ / প্যাকেজ", "Mobile Recharge / Package", "মোবাইল ও ইন্টারনেট"},
+        {"tv", "📺", "ডিশ / কেবল টিভি", "Dish / Cable TV", "বিল"},
+        {"education", "🎓", "স্কুল / কোচিং ফি", "School / Coaching Fee", "শিক্ষা"},
+        {"card", "💳", "ক্রেডিট কার্ড বিল", "Credit Card Bill", "বিল"},
+        {"emi", "🏦", "ঋণের কিস্তি (EMI)", "Loan EMI", "ঋণ পরিশোধ"},
+        {"subscription", "🎬", "সাবস্ক্রিপশন", "Subscription", "বিনোদন"},
+        {"other", "🧾", "অন্যান্য বিল", "Other Bill", "বিল"},
+    };
+    String[] billTypeDef(String key) {
+        for (String[] d : BILL_TYPES) if (d[0].equals(key)) return d;
+        return BILL_TYPES[BILL_TYPES.length - 1];
+    }
+    String billIcon(String key) { return billTypeDef(key == null ? "" : key)[1]; }
+    String billTypeLabel(String key) {
+        String[] d = billTypeDef(key == null ? "" : key);
+        return d[1] + " " + t(d[2], d[3]);
+    }
+    /** Default expense category for a bill type (created if deleted). */
+    long categoryForBill(String key) {
+        String want = billTypeDef(key)[4];
+        for (Db.Category c : db().listCategories("expense"))
+            if (c.name != null && c.name.trim().equals(want)) return c.id;
+        Db.Category cat = new Db.Category();
+        cat.name = want; cat.icon = billIcon(key);
+        cat.type = "expense"; cat.color = 0xFFF97316;
+        return db().addCategory(cat);
+    }
     void screenRecurring(LinearLayout root) {
+        List<Db.Recurring> all = db().listRecurring();
+        List<Db.Recurring> bills = new ArrayList<>();
+        List<Db.Recurring> autos = new ArrayList<>();
+        for (Db.Recurring r : all) (r.isBill() ? bills : autos).add(r);
+        Collections.sort(bills, (a, b) -> Long.compare(a.nextDate, b.nextDate));
+        Collections.sort(autos, (a, b) -> Long.compare(a.nextDate, b.nextDate));
+
+        // ---- monthly bill reminders ----
         LinearLayout head = card(root);
-        head.addView(tv(t("🔁 নিয়মিত বিল ও আয়", "🔁 Recurring Bills & Income"), 16, true, TEXT));
+        head.addView(tv(t("🧾 মাসিক বিল Reminder", "🧾 Monthly Bill Reminders"),
+                16, true, TEXT));
         gap(head, 4);
-        head.addView(tv(t("বাসা ভাড়া, বিদ্যুৎ বিল, ইন্টারনেট, বেতন — সময় হলে অ্যাপ মনে করিয়ে দেবে। \"যোগ করুন\" চাপলে হিসাবটা যোগ হয়ে পরের তারিখ বসে যাবে।",
-                "Rent, electricity, internet, salary — the app reminds you when due. Tap Add to record it and move to the next date."),
+        head.addView(tv(t("ইন্টারনেট, বিদ্যুৎ, গ্যাস, বাসা ভাড়া — একবার বসিয়ে রাখলেই প্রতি মাসে একই তারিখে অ্যাপ মনে করিয়ে দেবে। পরিশোধ হলে \"পরিশোধ হয়েছে\" চাপুন, খরচটা হিসাবেও যোগ হয়ে যাবে।",
+                "Internet, electricity, gas, rent — set once and the app reminds you on the same date every month. Tap Mark Paid when paid and the expense is recorded too."),
                 12.5f, false, MUTED));
         gap(head, 10);
-        Button add = btn(t("➕ নিয়মিত বিল/আয় যোগ করুন", "➕ Add Recurring"), true);
-        add.setOnClickListener(v -> recurringDialog(null));
-        head.addView(add, lpW());
+        Button addBill = btn(t("➕ মাসিক বিল যোগ করুন", "➕ Add Monthly Bill"), true);
+        addBill.setOnClickListener(v -> billDialog(null));
+        head.addView(addBill, lpW());
         toggleRow(head, "⏰", t("বিলের Reminder", "Bill reminders"),
-                t("মেয়াদের ৩ দিন আগে থেকে Home ও Notification-এ জানাবে",
-                        "Shows on Home & Notifications from 3 days before due"),
+                t("পরিশোধের তারিখের আগে ও তারিখ পার হলে Notification আসবে",
+                        "Notification before the due date, and after it passes until paid"),
                 Prefs.notifBills(this), () -> {
                     boolean on = !Prefs.notifBills(this);
                     sp().edit().putBoolean("notif_bills", on).apply();
@@ -6024,18 +6136,84 @@ public class MainActivity extends Activity {
                     try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
                     render();
                 });
-        List<Db.Recurring> list = db().listRecurring();
-        if (list.isEmpty()) {
-            emptyState(root, "🔁", t("এখনো কোনো নিয়মিত বিল নেই", "No recurring items yet"),
-                    t("প্রতি মাসের ভাড়া/বিল/বেতন একবার বসিয়ে রাখলেই আর ভুল হবে না।",
-                            "Add monthly rent/bills/salary once and never forget."),
-                    t("➕ যোগ করুন", "➕ Add Recurring"), () -> recurringDialog(null));
+        if (bills.isEmpty()) {
+            gap(head, 8);
+            head.addView(tv(t("এখনো কোনো মাসিক বিল বসানো নেই। যেমন: ইন্টারনেট বিল প্রতি মাসের ৫ তারিখে — একবার বসালেই আর ভুল হবে না।",
+                    "No monthly bills yet. E.g. internet bill on the 5th of every month — set it once and never forget."),
+                    12.5f, false, MUTED));
+        } else {
+            double monthTotal = 0;
+            for (Db.Recurring r : bills) if (r.active != 0) monthTotal += r.amount;
+            gap(head, 8);
+            head.addView(tv(t("📋 সব মাসিক বিল — মাসে মোট ", "📋 All monthly bills — total ")
+                    + money(monthTotal), 15, true, TEXT));
+            for (Db.Recurring r : bills) {
+                gap(head, 10);
+                LinearLayout line = row();
+                TextView ic = tv(billIcon(r.billType), 17, false, TEXT);
+                ic.setGravity(Gravity.CENTER);
+                ic.setBackground(roundBg(iconBg(), 0, 12));
+                ic.setLayoutParams(lp(dp(42), dp(42)));
+                line.addView(ic);
+                gapH(line, 11);
+                LinearLayout mid = col();
+                String name = r.note == null || r.note.isEmpty()
+                        ? t(billTypeDef(r.billType)[2], billTypeDef(r.billType)[3])
+                        : r.note;
+                mid.addView(tv(name + "  •  " + money(r.amount), 14, true,
+                        r.active != 0 ? TEXT : MUTED));
+                long d = r.nextDate <= 0 ? 999 : daysBetween(today(), iso(r.nextDate));
+                String dueText = r.active == 0 ? t("বন্ধ আছে (Paused)", "Paused")
+                        : d < 0 ? t("🚨 মেয়াদ পেরিয়েছে: ", "🚨 Overdue: ")
+                                + dateShort(iso(r.nextDate))
+                        : d == 0 ? t("⏰ আজই পরিশোধের তারিখ", "⏰ Due today")
+                        : t("পরিশোধের তারিখ: ", "Due: ") + dateShort(iso(r.nextDate))
+                                + " (" + bnNum(String.valueOf(d))
+                                + t(" দিন বাকি)", " days left)");
+                String sub = dueText + " • " + accountName(r.accountId);
+                if (r.lastPaidDate > 0)
+                    sub += "\n" + t("✅ শেষ পরিশোধ: ", "✅ Last paid: ")
+                            + dateShort(iso(r.lastPaidDate));
+                mid.addView(tv(sub, 11.5f, false,
+                        r.active != 0 && d < 0 ? RED
+                                : r.active != 0 && d <= Math.max(0, r.remindDays)
+                                        ? AMBER : MUTED));
+                line.addView(mid, lpWeight());
+                if (r.active != 0) {
+                    Button pay = btn(t("✅ পরিশোধ", "✅ Paid"), true);
+                    pay.setTextSize(ts(12.5f));
+                    pay.setOnClickListener(v -> markBillPaid(r));
+                    line.addView(pay);
+                }
+                line.setOnClickListener(v -> billDialog(r));
+                head.addView(line, lpW());
+            }
+            gap(head, 6);
+            head.addView(tv(t("বদলাতে বা বন্ধ করতে যেকোনো বিলে চাপ দিন।",
+                    "Tap any bill to edit or pause it."), 11.5f, false, MUTED));
+        }
+
+        // ---- auto recurring income/expense ----
+        LinearLayout c = card(root);
+        c.addView(tv(t("🔁 নিয়মিত বিল ও আয় (নিজে থেকে যোগ হয়)",
+                "🔁 Recurring Bills & Income (auto-added)"), 16, true, TEXT));
+        gap(c, 4);
+        c.addView(tv(t("বেতন বা নির্দিষ্ট খরচ — সময় হলেই হিসাবটা নিজে থেকে যোগ হয়ে পরের তারিখ বসে যাবে।",
+                "Salary or fixed expenses — recorded automatically when due, then moved to the next date."),
+                12.5f, false, MUTED));
+        gap(c, 10);
+        Button add = btn(t("➕ নিয়মিত বিল/আয় যোগ করুন", "➕ Add Recurring"), true);
+        add.setOnClickListener(v -> recurringDialog(null));
+        c.addView(add, lpW());
+        if (autos.isEmpty()) {
+            gap(c, 8);
+            c.addView(tv(t("এখনো কোনো নিয়মিত হিসাব নেই।",
+                    "No recurring items yet."), 12.5f, false, MUTED));
             return;
         }
-        Collections.sort(list, (a, b) -> Long.compare(a.nextDate, b.nextDate));
-        LinearLayout c = card(root);
+        gap(c, 8);
         c.addView(tv(t("📋 সব নিয়মিত হিসাব", "📋 All Recurring"), 15, true, TEXT));
-        for (Db.Recurring r : list) {
+        for (Db.Recurring r : autos) {
             gap(c, 10);
             LinearLayout line = row();
             boolean income = "income".equals(r.type);
@@ -6071,6 +6249,162 @@ public class MainActivity extends Activity {
         }
         c.addView(tv(t("বদলাতে বা বন্ধ করতে যেকোনোটিতে চাপ দিন।",
                 "Tap any item to edit or pause it."), 11.5f, false, MUTED));
+    }
+    void billDialog(Db.Recurring existing) {
+        if (db().listAccounts().isEmpty()) {
+            toastLong(t("আগে একটি খাতা বানান — বিল পরিশোধ হলে খরচটা সেই খাতা থেকে যাবে।",
+                    "Create an account first — the paid bill is recorded from it."));
+            go("accounts");
+            return;
+        }
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        final String[] typeKey = {existing == null || existing.billType == null
+                || existing.billType.isEmpty() ? "internet" : existing.billType};
+        fieldLabel(box, t("বিলের ধরন (Bill Type)", "Bill type"));
+        Button typeBtn = btn(billTypeLabel(typeKey[0]) + "  ▾", false);
+        box.addView(typeBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("নাম (যেমন: ইন্টারনেট বিল / কোম্পানির নাম)",
+                "Name (e.g. Internet bill / provider)"));
+        EditText nameEt = input(t("ইন্টারনেট বিল", "Internet bill"),
+                existing == null ? t(billTypeDef(typeKey[0])[2], billTypeDef(typeKey[0])[3])
+                        : existing.note, false);
+        box.addView(nameEt, lpW());
+        typeBtn.setOnClickListener(v -> {
+            String[] items = new String[BILL_TYPES.length];
+            int sel = 0;
+            for (int i = 0; i < BILL_TYPES.length; i++) {
+                items[i] = BILL_TYPES[i][1] + " " + t(BILL_TYPES[i][2], BILL_TYPES[i][3]);
+                if (BILL_TYPES[i][0].equals(typeKey[0])) sel = i;
+            }
+            showPicker(t("বিলের ধরন বেছে নিন", "Choose bill type"), items, sel, idx -> {
+                String oldLabel = t(billTypeDef(typeKey[0])[2], billTypeDef(typeKey[0])[3]);
+                typeKey[0] = BILL_TYPES[idx][0];
+                typeBtn.setText(billTypeLabel(typeKey[0]) + "  ▾");
+                String cur = nameEt.getText().toString().trim();
+                if (cur.isEmpty() || cur.equals(oldLabel))
+                    nameEt.setText(t(BILL_TYPES[idx][2], BILL_TYPES[idx][3]));
+                if ("other".equals(typeKey[0])) nameEt.requestFocus();
+            });
+        });
+        gap(box, 12);
+        fieldLabel(box, t("পরিমাণ (Amount, ৳)", "Amount (BDT)"));
+        EditText amtEt = input("0", existing == null ? "" : trimNum(existing.amount), true);
+        box.addView(amtEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("পরিশোধের তারিখ (Due Date)", "Due date"));
+        final String[] dateSel = {existing == null || existing.nextDate <= 0
+                ? today() : iso(existing.nextDate)};
+        Button dateBtn = btn("📅  " + dateLabel(dateSel[0]) + "  ▾", false);
+        dateBtn.setOnClickListener(v -> pickDate(dateSel[0], iso -> {
+            dateSel[0] = iso;
+            dateBtn.setText("📅  " + dateLabel(iso) + "  ▾");
+        }));
+        box.addView(dateBtn, lpW());
+        gap(box, 6);
+        box.addView(tv(t("প্রতি মাসে এই একই তারিখে Reminder আসবে। ৩১ তারিখ বাছলে ছোট মাসে মাসের শেষ দিনে আসবে।",
+                "You will be reminded on this same date every month. Picking the 31st reminds on the last day of shorter months."),
+                11.5f, false, MUTED));
+        gap(box, 12);
+        fieldLabel(box, t("কতদিন আগে মনে করিয়ে দেবে (Reminder)", "Remind me"));
+        int[] remindDays = {0, 1, 3, 7};
+        String[] remindLabels = {
+            t("⏰ তারিখের দিন সকালে", "⏰ On the due date morning"),
+            t("⏰ ১ দিন আগে", "⏰ 1 day before"),
+            t("⏰ ৩ দিন আগে", "⏰ 3 days before"),
+            t("⏰ ৭ দিন আগে", "⏰ 7 days before"),
+        };
+        final int[] remindSel = {2};
+        if (existing != null)
+            for (int i = 0; i < remindDays.length; i++)
+                if (remindDays[i] == existing.remindDays) remindSel[0] = i;
+        Button remindBtn = btn(remindLabels[remindSel[0]] + "  ▾", false);
+        remindBtn.setOnClickListener(v -> showPicker(
+                t("কতদিন আগে মনে করিয়ে দেবে", "Remind me"), remindLabels,
+                remindSel[0], idx -> {
+                    remindSel[0] = idx;
+                    remindBtn.setText(remindLabels[idx] + "  ▾");
+                }));
+        box.addView(remindBtn, lpW());
+        gap(box, 6);
+        box.addView(tv(t("তারিখ পার হয়ে গেলে পরিশোধ না করা পর্যন্ত প্রতিদিন সকালে মনে করিয়ে দেবে।",
+                "If the date passes, it reminds every morning until you mark it paid."),
+                11.5f, false, MUTED));
+        gap(box, 12);
+        fieldLabel(box, t("কোন খাতা থেকে পরিশোধ হবে (Account)", "Paid from account"));
+        final long[] accSel = {existing == null
+                ? db().listAccounts().get(0).id : existing.accountId};
+        Button accBtn = btn(accountName(accSel[0]) + "  ▾", false);
+        accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
+                id -> { accSel[0] = id; accBtn.setText(accountName(id) + "  ▾"); }));
+        box.addView(accBtn, lpW());
+        final boolean[] activeSel = {existing == null || existing.active != 0};
+        if (existing != null) {
+            gap(box, 6);
+            toggleRow(box, "⏰", t("Reminder চালু", "Reminder active"),
+                    t("বন্ধ রাখলে মনে করিয়ে দেবে না", "Paused bills do not remind"),
+                    activeSel[0], () -> {
+                        activeSel[0] = !activeSel[0];
+                        toast(activeSel[0] ? t("চালু হবে (Save চাপুন)", "Will activate (tap Save)")
+                                : t("বন্ধ হবে (Save চাপুন)", "Will pause (tap Save)"));
+                    });
+        }
+        AppDialog dlg = appDialog(existing == null
+                        ? t("🧾 মাসিক বিল যোগ করুন", "🧾 Add Monthly Bill")
+                        : t("✏️ মাসিক বিল বদলান", "✏️ Edit Monthly Bill"), sv,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null, null, null);
+        wireSaveButton(dlg, () -> {
+            double amount = parseD(amtEt.getText().toString());
+            if (amount <= 0)
+                return t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount.");
+            String name = nameEt.getText().toString().trim();
+            if (name.isEmpty())
+                return t("বিলের নাম লিখুন।", "Write the bill name.");
+            if (accSel[0] == 0 || accountById(accSel[0]) == null)
+                return t("খাতা বেছে নিন।", "Choose an account.");
+            Db.Recurring r = existing == null ? new Db.Recurring() : existing;
+            r.type = "expense";
+            r.amount = amount;
+            r.accountId = accSel[0];
+            r.categoryId = categoryForBill(typeKey[0]);
+            r.note = name;
+            r.periodDays = 30;
+            r.nextDate = Db.parseDay(dateSel[0]);
+            r.anchorDay = dayOfMonth(dateSel[0]);
+            r.active = activeSel[0] ? 1 : 0;
+            r.billType = typeKey[0];
+            r.autoPost = 0;
+            r.remindDays = remindDays[remindSel[0]];
+            if (existing == null) db().addRecurring(r); else db().updateRecurring(r);
+            maybeAskNotifPermission();
+            try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+            toast(t("✅ Save হয়েছে। প্রতি মাসে ", "✅ Saved. Reminder every month on ")
+                    + dateShort(dateSel[0])
+                    + t(" তারিখে Reminder আসবে।", "."));
+            render();
+            return null;
+        });
+        if (existing != null) {
+            gap(box, 14);
+            Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> {
+                dlg.dismiss();
+                confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
+                        t("মাসিক বিলটা মুছে যাবে, Reminder আর আসবে না।",
+                                "This monthly bill will be deleted and reminders will stop."),
+                        () -> {
+                            Db.Recurring snapshot = db().getRecurring(existing.id);
+                            db().deleteRecurring(existing.id); render();
+                            showUndo(t("মাসিক বিল মুছে ফেলা হয়েছে।", "Monthly bill deleted."),
+                                    () -> db().restoreRecurring(snapshot));
+                        });
+            });
+            box.addView(del, lpW());
+        }
     }
     void recurringDialog(Db.Recurring existing) {
         if (db().listAccounts().isEmpty()) {
@@ -8263,9 +8597,10 @@ public class MainActivity extends Activity {
                 Math.min(255, (int) (Color.green(color) * f)),
                 Math.min(255, (int) (Color.blue(color) * f)));
     }
-    // Ultra-premium realistic gold badge (v3.1): polished multi-band
-    // metallic gold, double bevel rim, faceted gem crown, embossed
-    // lettering, sparkles and a slow light sweep (phase 0..1).
+    // Crisp vector Gold badge (v3.2, Facebook/Telegram-premium style):
+    // clean gold pill, flat crown mark, one hairline rim, bold dark
+    // lettering and a mini verified rosette — no sparkles or texture,
+    // so it stays sharp at every size. phase 0..1 = light sweep.
     void drawGoldBadge(Canvas c, RectF r, String label) {
         drawGoldBadge(c, r, label, 0.35f);
     }
@@ -8273,206 +8608,101 @@ public class MainActivity extends Activity {
         float u = r.height() / 30f;
         float rad = r.height() / 2f;
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        // layered soft shadow + warm gold glow
-        p.setColor(Color.argb(55, 120, 70, 0));
-        c.drawRoundRect(new RectF(r.left - 1.5f * u, r.top + 2.6f * u,
-                r.right + 1.5f * u, r.bottom + 4.2f * u), rad, rad, p);
-        p.setColor(Color.argb(85, 0, 0, 0));
-        c.drawRoundRect(new RectF(r.left, r.top + 1.8f * u,
-                r.right, r.bottom + 2.6f * u), rad, rad, p);
-        // polished metal: dark bronze edges, bright mirror band
+        // soft shadow
+        p.setColor(Color.argb(70, 90, 55, 0));
+        c.drawRoundRect(new RectF(r.left, r.top + 1.6f * u,
+                r.right, r.bottom + 2.2f * u), rad, rad, p);
+        // clean gold fill
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
-                new int[]{Color.parseColor("#9A6206"), Color.parseColor("#FFD94D"),
-                        Color.parseColor("#FFF8D6"), Color.parseColor("#FFC21F"),
-                        Color.parseColor("#FFE873"), Color.parseColor("#C07F08"),
-                        Color.parseColor("#FFDF6B")},
-                new float[]{0f, 0.18f, 0.38f, 0.55f, 0.72f, 0.9f, 1f},
-                android.graphics.Shader.TileMode.CLAMP));
+                new int[]{Color.parseColor("#F7CE5B"), Color.parseColor("#FFDE7A"),
+                        Color.parseColor("#F0B52A")},
+                new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
         p.setShader(null);
         c.save();
         android.graphics.Path clip = new android.graphics.Path();
         clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
         c.clipPath(clip);
-        // vertical sheen: bright top, deep bottom (cylindrical metal)
+        // gentle top highlight
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
-                new int[]{Color.argb(165, 255, 255, 255), Color.argb(25, 255, 255, 255),
-                        Color.argb(0, 120, 70, 0), Color.argb(105, 110, 60, 0)},
-                new float[]{0f, 0.42f, 0.62f, 1f},
-                android.graphics.Shader.TileMode.CLAMP));
+                new int[]{Color.argb(110, 255, 255, 255), Color.argb(0, 255, 255, 255)},
+                new float[]{0f, 0.55f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawRect(r, p);
         p.setShader(null);
-        // travelling light sweep
-        float sweepX = r.left - r.width() * 0.35f + phase * r.width() * 1.7f;
+        // subtle travelling light sweep
+        float sweepX = r.left - r.width() * 0.3f + phase * r.width() * 1.6f;
         p.setShader(new android.graphics.LinearGradient(
-                sweepX - 16 * u, r.top, sweepX + 16 * u, r.bottom,
-                new int[]{Color.argb(0, 255, 255, 255), Color.argb(150, 255, 255, 240),
+                sweepX - 10 * u, r.top, sweepX + 10 * u, r.bottom,
+                new int[]{Color.argb(0, 255, 255, 255), Color.argb(80, 255, 255, 245),
                         Color.argb(0, 255, 255, 255)},
                 new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         android.graphics.Path sweep = new android.graphics.Path();
-        sweep.moveTo(sweepX - 13 * u, r.bottom);
-        sweep.lineTo(sweepX + 3 * u, r.top);
-        sweep.lineTo(sweepX + 17 * u, r.top);
+        sweep.moveTo(sweepX - 9 * u, r.bottom);
+        sweep.lineTo(sweepX + 1 * u, r.top);
+        sweep.lineTo(sweepX + 11 * u, r.top);
         sweep.lineTo(sweepX + 1 * u, r.bottom);
         sweep.close();
         c.drawPath(sweep, p);
         p.setShader(null);
-        // fine brushed-metal lines
-        p.setStrokeWidth(0.45f * u);
-        for (int i = 1; i < 7; i++) {
-            float y = r.top + r.height() * i / 7f;
-            p.setColor(Color.argb(i % 2 == 0 ? 26 : 16, 255, 255, 255));
-            c.drawLine(r.left, y, r.right, y, p);
-        }
         c.restore();
-        // double bevel rim: dark bronze outside, cream hairline, bronze inlay
+        // rim: bronze edge + inner hairline
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.7f * u);
-        p.setColor(Color.parseColor("#6E4203"));
+        p.setStrokeWidth(1.3f * u);
+        p.setColor(Color.parseColor("#9A6206"));
         c.drawRoundRect(r, rad, rad, p);
-        RectF in1 = new RectF(r.left + 1.8f * u, r.top + 1.8f * u,
-                r.right - 1.8f * u, r.bottom - 1.8f * u);
-        p.setStrokeWidth(1.1f * u);
-        p.setColor(Color.argb(235, 255, 248, 205));
-        c.drawRoundRect(in1, in1.height() / 2, in1.height() / 2, p);
-        RectF in2 = new RectF(r.left + 3.4f * u, r.top + 3.4f * u,
-                r.right - 3.4f * u, r.bottom - 3.4f * u);
-        p.setStrokeWidth(0.7f * u);
-        p.setColor(Color.argb(150, 122, 77, 5));
-        c.drawRoundRect(in2, in2.height() / 2, in2.height() / 2, p);
+        RectF in = new RectF(r.left + 1.7f * u, r.top + 1.7f * u,
+                r.right - 1.7f * u, r.bottom - 1.7f * u);
+        p.setStrokeWidth(0.8f * u);
+        p.setColor(Color.argb(160, 255, 250, 220));
+        c.drawRoundRect(in, in.height() / 2, in.height() / 2, p);
         p.setStyle(Paint.Style.FILL);
-        // faceted crown with gems
-        float cx = r.left + 17.5f * u, cy = r.centerY() + 0.5f * u;
+        // flat crown mark (deep bronze on gold, crisp silhouette)
+        float cx = r.left + 17.5f * u, cy = r.centerY();
+        p.setColor(Color.parseColor("#6E4203"));
         android.graphics.Path crown = new android.graphics.Path();
-        crown.moveTo(cx - 9.5f * u, cy + 5.5f * u);
-        crown.lineTo(cx - 10.5f * u, cy - 5.5f * u);
-        crown.lineTo(cx - 4.2f * u, cy - 1.2f * u);
-        crown.lineTo(cx, cy - 8.5f * u);
-        crown.lineTo(cx + 4.2f * u, cy - 1.2f * u);
-        crown.lineTo(cx + 10.5f * u, cy - 5.5f * u);
-        crown.lineTo(cx + 9.5f * u, cy + 5.5f * u);
+        crown.moveTo(cx - 9f * u, cy + 6.5f * u);
+        crown.lineTo(cx - 10f * u, cy - 5f * u);
+        crown.lineTo(cx - 4f * u, cy - 0.5f * u);
+        crown.lineTo(cx, cy - 8f * u);
+        crown.lineTo(cx + 4f * u, cy - 0.5f * u);
+        crown.lineTo(cx + 10f * u, cy - 5f * u);
+        crown.lineTo(cx + 9f * u, cy + 6.5f * u);
         crown.close();
-        p.setColor(Color.argb(90, 60, 35, 0));
-        c.save(); c.translate(0, 1.1f * u); c.drawPath(crown, p); c.restore();
-        p.setShader(new android.graphics.LinearGradient(cx - 10 * u, cy - 9 * u,
-                cx + 10 * u, cy + 8 * u,
-                new int[]{Color.parseColor("#FFF6B8"), Color.parseColor("#FFC21F"),
-                        Color.parseColor("#A86E06")},
-                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawPath(crown, p);
-        p.setShader(null);
-        // crown facets
-        p.setColor(Color.argb(70, 255, 255, 255));
-        android.graphics.Path facet = new android.graphics.Path();
-        facet.moveTo(cx, cy - 8.5f * u); facet.lineTo(cx + 4.2f * u, cy - 1.2f * u);
-        facet.lineTo(cx, cy + 5.5f * u); facet.close();
-        c.drawPath(facet, p);
-        p.setColor(Color.argb(55, 110, 60, 0));
-        facet.reset();
-        facet.moveTo(cx, cy - 8.5f * u); facet.lineTo(cx - 4.2f * u, cy - 1.2f * u);
-        facet.lineTo(cx, cy + 5.5f * u); facet.close();
-        c.drawPath(facet, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.05f * u);
-        p.setColor(Color.parseColor("#5E3A02"));
-        c.drawPath(crown, p);
-        // crown base band
-        p.setStyle(Paint.Style.FILL);
-        RectF band = new RectF(cx - 9.5f * u, cy + 5.5f * u, cx + 9.5f * u, cy + 8.6f * u);
-        p.setShader(new android.graphics.LinearGradient(band.left, band.top, band.left, band.bottom,
-                new int[]{Color.parseColor("#FFE873"), Color.parseColor("#B87708")},
-                null, android.graphics.Shader.TileMode.CLAMP));
-        c.drawRoundRect(band, 1.4f * u, 1.4f * u, p);
-        p.setShader(null);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.8f * u);
-        p.setColor(Color.parseColor("#5E3A02"));
-        c.drawRoundRect(band, 1.4f * u, 1.4f * u, p);
-        p.setStyle(Paint.Style.FILL);
-        // gold balls on the points, with highlight
-        float[][] balls = {{-10.5f, -7.2f, 2.1f}, {0f, -10.2f, 2.5f}, {10.5f, -7.2f, 2.1f}};
-        for (float[] b : balls) {
-            p.setShader(new android.graphics.RadialGradient(
-                    cx + (b[0] - 0.7f) * u, cy + (b[1] - 0.7f) * u, b[2] * 1.6f * u,
-                    new int[]{Color.parseColor("#FFFEF2"), Color.parseColor("#FFD94D"),
-                            Color.parseColor("#9A6206")},
-                    new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
-            c.drawCircle(cx + b[0] * u, cy + b[1] * u, b[2] * u, p);
-        }
-        p.setShader(null);
-        // gems: ruby centre, emerald + sapphire sides, each with a glint
-        float[][] gems = {{0f, 1.8f, 2.2f}, {-5.8f, 3f, 1.6f}, {5.8f, 3f, 1.6f}};
-        int[] gemCols = {Color.parseColor("#D90429"), Color.parseColor("#059669"),
-                Color.parseColor("#2563EB")};
-        for (int i = 0; i < gems.length; i++) {
-            float gx = cx + gems[i][0] * u, gy = cy + gems[i][1] * u, gr = gems[i][2] * u;
-            p.setColor(Color.argb(200, 255, 248, 205));
-            c.drawCircle(gx, gy, gr * 1.25f, p);
-            p.setColor(gemCols[i]);
-            c.drawCircle(gx, gy, gr, p);
-            p.setColor(Color.argb(220, 255, 255, 255));
-            c.drawCircle(gx - gr * 0.35f, gy - gr * 0.4f, gr * 0.32f, p);
-        }
-        // embossed label: cream lift, bronze depth, dark extra-bold face
+        c.drawCircle(cx - 10f * u, cy - 7.2f * u, 2f * u, p);
+        c.drawCircle(cx, cy - 10.2f * u, 2.4f * u, p);
+        c.drawCircle(cx + 10f * u, cy - 7.2f * u, 2f * u, p);
+        RectF band = new RectF(cx - 9f * u, cy + 7.6f * u,
+                cx + 9f * u, cy + 10f * u);
+        c.drawRoundRect(band, 1.2f * u, 1.2f * u, p);
+        // three clean gem dots cut into the crown
+        p.setColor(Color.parseColor("#FFDE7A"));
+        c.drawCircle(cx, cy + 2.6f * u, 1.9f * u, p);
+        c.drawCircle(cx - 5.6f * u, cy + 3.8f * u, 1.4f * u, p);
+        c.drawCircle(cx + 5.6f * u, cy + 3.8f * u, 1.4f * u, p);
+        // bold dark lettering, single crisp pass
         p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         p.setTextSize(13.5f * u);
-        p.setLetterSpacing(0.01f);
-        float tx = r.left + 33.5f * u;
-        float ty = r.centerY() + 4.9f * u;
-        p.setColor(Color.argb(190, 255, 252, 225));
-        c.drawText(label, tx, ty + 0.9f * u, p);
-        p.setColor(Color.argb(150, 90, 52, 0));
-        c.drawText(label, tx, ty - 0.55f * u, p);
-        p.setColor(Color.parseColor("#331D00"));
-        p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(0.55f * u);
-        c.drawText(label, tx, ty, p);
-        p.setStyle(Paint.Style.FILL);
-        c.drawText(label, tx, ty, p);
+        p.setLetterSpacing(0.015f);
+        p.setColor(Color.parseColor("#3A2200"));
+        c.drawText(label, r.left + 33.5f * u, r.centerY() + 4.9f * u, p);
         p.setLetterSpacing(0f);
-        // diamond stud + sparkles
-        float dx = r.right - 8.5f * u, dy = r.centerY() + 5.5f * u;
-        p.setColor(Color.parseColor("#FFF8D6"));
-        android.graphics.Path dia = new android.graphics.Path();
-        dia.moveTo(dx, dy - 2.6f * u); dia.lineTo(dx + 1.9f * u, dy);
-        dia.lineTo(dx, dy + 2.6f * u); dia.lineTo(dx - 1.9f * u, dy);
-        dia.close();
-        c.drawPath(dia, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.6f * u);
-        p.setColor(Color.parseColor("#8A5A00"));
-        c.drawPath(dia, p);
-        p.setStyle(Paint.Style.FILL);
-        drawSparkle(c, r.right - 9.5f * u, r.top + 7.5f * u, 4.4f * u, 255);
-        drawSparkle(c, r.left + 30.5f * u, r.top + 6f * u, 2.4f * u, 200);
-        drawSparkle(c, r.right - 17f * u, r.bottom - 6f * u, 2.6f * u, 170);
+        // mini verified rosette at the right end
+        drawVerifiedSeal(c, r.right - 10.5f * u, r.centerY(), 6.4f * u, "gold");
     }
-    void drawSparkle(Canvas c, float sx, float sy, float s, int alpha) {
-        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(Color.argb(alpha, 255, 255, 255));
-        android.graphics.Path star = new android.graphics.Path();
-        star.moveTo(sx, sy - s); star.lineTo(sx + s * 0.28f, sy - s * 0.28f);
-        star.lineTo(sx + s, sy); star.lineTo(sx + s * 0.28f, sy + s * 0.28f);
-        star.lineTo(sx, sy + s); star.lineTo(sx - s * 0.28f, sy + s * 0.28f);
-        star.lineTo(sx - s, sy); star.lineTo(sx - s * 0.28f, sy - s * 0.28f);
-        star.close();
-        c.drawPath(star, p);
-        p.setColor(Color.argb(alpha, 255, 240, 180));
-        c.drawCircle(sx, sy, s * 0.22f, p);
-    }
-
-    // Elegant platinum Member badge for normal users — same layout and
-    // polish as Gold, without the premium gold extras.
+    // Elegant platinum Member badge for normal users — same clean
+    // vector layout as Gold, without the premium gold extras.
     void drawMemberBadge(Canvas c, RectF r, String label) {
         float u = r.height() / 30f;
         float rad = r.height() / 2f;
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        p.setColor(Color.argb(80, 0, 0, 0));
-        c.drawRoundRect(new RectF(r.left, r.top + 1.8f * u, r.right,
-                r.bottom + 2.6f * u), rad, rad, p);
+        p.setColor(Color.argb(70, 0, 0, 0));
+        c.drawRoundRect(new RectF(r.left, r.top + 1.6f * u, r.right,
+                r.bottom + 2.2f * u), rad, rad, p);
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
-                new int[]{Color.parseColor("#E5E7EB"), Color.parseColor("#FFFFFF"),
-                        Color.parseColor("#A7F3D0"), Color.parseColor("#D1D5DB"),
-                        Color.parseColor("#F9FAFB")},
-                new float[]{0f, 0.3f, 0.55f, 0.8f, 1f},
-                android.graphics.Shader.TileMode.CLAMP));
+                new int[]{Color.parseColor("#F8FAFC"), Color.parseColor("#E2E8F0"),
+                        Color.parseColor("#CBD5E1")},
+                new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
         p.setShader(null);
         c.save();
@@ -8480,34 +8710,28 @@ public class MainActivity extends Activity {
         clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
         c.clipPath(clip);
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
-                new int[]{Color.argb(140, 255, 255, 255), Color.argb(0, 255, 255, 255),
-                        Color.argb(70, 6, 78, 59)},
-                new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+                new int[]{Color.argb(110, 255, 255, 255), Color.argb(0, 255, 255, 255)},
+                new float[]{0f, 0.55f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawRect(r, p);
         p.setShader(null);
         c.restore();
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.5f * u);
+        p.setStrokeWidth(1.3f * u);
         p.setColor(Color.parseColor("#065F46"));
         c.drawRoundRect(r, rad, rad, p);
-        RectF in1 = new RectF(r.left + 1.8f * u, r.top + 1.8f * u,
-                r.right - 1.8f * u, r.bottom - 1.8f * u);
-        p.setStrokeWidth(1f * u);
-        p.setColor(Color.argb(230, 255, 255, 255));
-        c.drawRoundRect(in1, in1.height() / 2, in1.height() / 2, p);
+        RectF in = new RectF(r.left + 1.7f * u, r.top + 1.7f * u,
+                r.right - 1.7f * u, r.bottom - 1.7f * u);
+        p.setStrokeWidth(0.8f * u);
+        p.setColor(Color.argb(170, 255, 255, 255));
+        c.drawRoundRect(in, in.height() / 2, in.height() / 2, p);
         p.setStyle(Paint.Style.FILL);
-        // emerald star medallion
+        // flat emerald medallion with a white star
         float cx = r.left + 17.5f * u, cy = r.centerY();
-        p.setShader(new android.graphics.RadialGradient(cx - 3 * u, cy - 3 * u, 14 * u,
-                new int[]{Color.parseColor("#6EE7B7"), Color.parseColor("#059669"),
-                        Color.parseColor("#064E3B")},
-                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        p.setShader(new android.graphics.LinearGradient(cx, cy - 10 * u, cx, cy + 10 * u,
+                new int[]{Color.parseColor("#10B981"), Color.parseColor("#047857")},
+                null, android.graphics.Shader.TileMode.CLAMP));
         c.drawCircle(cx, cy, 9.5f * u, p);
         p.setShader(null);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1f * u);
-        p.setColor(Color.parseColor("#064E3B"));
-        c.drawCircle(cx, cy, 9.5f * u, p);
-        p.setStyle(Paint.Style.FILL);
         p.setColor(Color.WHITE);
         android.graphics.Path star = new android.graphics.Path();
         for (int i = 0; i < 10; i++) {
@@ -8521,18 +8745,10 @@ public class MainActivity extends Activity {
         c.drawPath(star, p);
         p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         p.setTextSize(13.5f * u);
-        p.setLetterSpacing(0.01f);
-        float tx = r.left + 33.5f * u;
-        float ty = r.centerY() + 4.9f * u;
-        p.setColor(Color.argb(190, 255, 255, 255));
-        c.drawText(label, tx, ty + 0.9f * u, p);
+        p.setLetterSpacing(0.015f);
         p.setColor(Color.parseColor("#06392B"));
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.55f * u);
-        c.drawText(label, tx, ty, p);
-        p.setStyle(Paint.Style.FILL);
-        c.drawText(label, tx, ty, p);
+        c.drawText(label, r.left + 33.5f * u, r.centerY() + 4.9f * u, p);
         p.setLetterSpacing(0f);
-        drawSparkle(c, r.right - 9.5f * u, r.top + 7.5f * u, 3.6f * u, 220);
     }
     class MemberBadgeView extends View {
         final String label;
@@ -8565,7 +8781,7 @@ public class MainActivity extends Activity {
         float u = heightPx / 30f;
         p.setTextSize(13.5f * u);
         p.setLetterSpacing(0.01f);
-        return 33.5f * u + p.measureText(label) + 16 * u;
+        return 33.5f * u + p.measureText(label) + 20 * u;
     }
     class GoldBadgeView extends View {
         final String label;
@@ -8608,63 +8824,51 @@ public class MainActivity extends Activity {
             if (animOn() && isShown()) postInvalidateDelayed(60);
         }
     }
-    // Premium verified seal (v3.1): gold scalloped rim, deep sapphire
-    // radial core, gloss and a bold white tick — drawn, not an emoji.
+    // Crisp vector verified seal (v3.2, Facebook/Telegram style):
+    // smooth 12-bump rosette in the chosen colour with a clean bold
+    // tick — flat, sharp at small sizes, no gloss or rim clutter.
     void drawVerifiedSeal(Canvas c, float cx, float cy, float r) {
         drawVerifiedSeal(c, cx, cy, r, verifiedColorKey());
     }
     void drawVerifiedSeal(Canvas c, float cx, float cy, float r, String colorKey) {
         String[] pal = verifiedPalette(colorKey);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        // smooth rosette: radius modulated by cos(12θ), densely sampled
         android.graphics.Path seal = new android.graphics.Path();
-        int bumps = 12;
-        for (int i = 0; i < bumps * 2; i++) {
-            double ang = Math.PI * i / bumps - Math.PI / 2;
-            float rad = (i % 2 == 0) ? r : r * 0.87f;
+        int steps = 180;
+        for (int i = 0; i <= steps; i++) {
+            double ang = 2 * Math.PI * i / steps - Math.PI / 2;
+            float rad = r * (0.925f + 0.075f * (float) Math.cos(12 * (ang + Math.PI / 2)));
             float x = cx + (float) Math.cos(ang) * rad;
             float y = cy + (float) Math.sin(ang) * rad;
             if (i == 0) seal.moveTo(x, y); else seal.lineTo(x, y);
         }
         seal.close();
-        // shadow
-        p.setColor(Color.argb(80, 0, 0, 0));
-        c.save(); c.translate(0, r * 0.09f); c.drawPath(seal, p); c.restore();
-        // gold rim
+        // soft shadow
+        p.setColor(Color.argb(55, 0, 0, 0));
+        c.save(); c.translate(0, r * 0.06f); c.drawPath(seal, p); c.restore();
+        // flat colour with a gentle diagonal light falloff
         p.setShader(new android.graphics.LinearGradient(cx - r, cy - r, cx + r, cy + r,
-                new int[]{Color.parseColor("#FFF3A6"), Color.parseColor("#E8A90C"),
-                        Color.parseColor("#8A5A00")},
-                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+                new int[]{Color.parseColor(pal[3]), Color.parseColor(pal[4]),
+                        Color.parseColor(pal[4]), Color.parseColor(pal[5])},
+                new float[]{0f, 0.35f, 0.7f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
         c.drawPath(seal, p);
         p.setShader(null);
-        // sapphire core
-        p.setShader(new android.graphics.RadialGradient(
-                cx - r * 0.35f, cy - r * 0.4f, r * 1.55f,
-                new int[]{Color.parseColor(pal[3]), Color.parseColor(pal[4]),
-                        Color.parseColor(pal[5])},
-                new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
-        c.drawCircle(cx, cy, r * 0.80f, p);
-        p.setShader(null);
+        // hairline darker edge keeps the rosette crisp on any background
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1f, r * 0.07f));
-        p.setColor(Color.argb(220, 255, 248, 205));
-        c.drawCircle(cx, cy, r * 0.80f, p);
-        // gloss
-        p.setStyle(Paint.Style.FILL);
-        p.setColor(Color.argb(90, 255, 255, 255));
-        c.drawOval(new RectF(cx - r * 0.55f, cy - r * 0.72f,
-                cx + r * 0.25f, cy - r * 0.25f), p);
-        // tick with depth shadow
-        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(0.8f, r * 0.045f));
+        p.setColor(Color.parseColor(pal[5]));
+        c.drawPath(seal, p);
+        // bold tick, exact vector geometry
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
-        p.setStrokeWidth(r * 0.26f);
-        android.graphics.Path tick = new android.graphics.Path();
-        tick.moveTo(cx - r * 0.44f, cy + r * 0.03f);
-        tick.lineTo(cx - r * 0.13f, cy + r * 0.36f);
-        tick.lineTo(cx + r * 0.48f, cy - r * 0.36f);
-        p.setColor(Color.argb(110, 2, 32, 54));
-        c.save(); c.translate(0, r * 0.07f); c.drawPath(tick, p); c.restore();
+        p.setStrokeWidth(r * 0.27f);
         p.setColor(Color.parseColor(pal[6]));
+        android.graphics.Path tick = new android.graphics.Path();
+        tick.moveTo(cx - r * 0.43f, cy + r * 0.02f);
+        tick.lineTo(cx - r * 0.14f, cy + r * 0.33f);
+        tick.lineTo(cx + r * 0.47f, cy - r * 0.35f);
         c.drawPath(tick, p);
         p.setStyle(Paint.Style.FILL);
     }
@@ -10174,7 +10378,7 @@ public class MainActivity extends Activity {
             {"📊 Insights Analysis বিশ্লেষণ", "analysis"}, {"👛 My Wallet Accounts খাতা balance", "accounts"},
             {"🛡️ Security password fingerprint", "security"}, {"❓ Help & Support সাহায্য", "help"},
             {"🏷️ Categories খাত", "categories"}, {"🎯 Budget বাজেট", "budgets"},
-            {"🔁 Recurring বিল", "recurring"}, {"🐷 Goals সঞ্চয় লক্ষ্য", "goals"},
+            {"🧾 মাসিক বিল Reminder internet electricity bill পরিশোধ", "recurring"}, {"🔁 Recurring বিল", "recurring"}, {"🐷 Goals সঞ্চয় লক্ষ্য", "goals"},
             {"🤝 Debts পাওনা দেনা loan emi", "debts"}, {"🕌 Zakat যাকাত", "zakat"},
             {"📄 Reports রিপোর্ট csv pdf", "reports"}, {"🗓️ Calendar ক্যালেন্ডার", "calendar"},
             {"💱 Currencies মুদ্রা dollar btc sol rate দাম", "currencies"},
@@ -10423,8 +10627,8 @@ public class MainActivity extends Activity {
         LinearLayout rem = card(root);
         rem.addView(tv(t("⏰ Reminder", "⏰ Reminders"), 16, true, TEXT));
         toggleRow(rem, "🔔", t("বিলের Reminder", "Bill reminders"),
-                t("নিয়মিত বিল/দেনার মেয়াদের আগে জানাবে",
-                        "Alerts before recurring bills / debts are due"),
+                t("মাসিক বিলের তারিখের আগে ও পার হলে, আর দেনার মেয়াদের আগে জানাবে",
+                        "Alerts before monthly bill dates, after they pass until paid, and before debts are due"),
                 Prefs.notifBills(this), () -> {
                     boolean on = !Prefs.notifBills(this);
                     sp().edit().putBoolean("notif_bills", on).apply();
@@ -11345,9 +11549,12 @@ public class MainActivity extends Activity {
         featureRow(c, "🎯", "Budget",
                 t("মোট ও খাত অনুযায়ী, ৮০%/১০০% সতর্কতা, দৈনিক খরচের সীমা",
                         "Total & per-category, 80%/100% warnings, daily spend limit"), "budgets");
+        featureRow(c, "🧾", t("মাসিক বিল Reminder", "Monthly Bill Reminders"),
+                t("ইন্টারনেট, বিদ্যুৎ, গ্যাস, বাসা ভাড়া — ধরন, তারিখ আর পরিমাণ একবার বসালেই প্রতি মাসে একই তারিখে Notification, পরিশোধ হলে এক চাপে খরচ যোগ",
+                        "Internet, electricity, gas, rent — set type, date & amount once for a notification on the same date every month; one tap Mark Paid records the expense"), "recurring");
         featureRow(c, "🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"),
-                t("ভাড়া, বিল, বেতনের Reminder, মেয়াদ পারের সতর্কতা",
-                        "Rent, bill & salary reminders, overdue alerts"), "recurring");
+                t("ভাড়া, বিল, বেতন নিজে থেকে যোগ, মেয়াদ পারের সতর্কতা",
+                        "Rent, bills & salary auto-added, overdue alerts"), "recurring");
         featureRow(c, "🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"),
                 t("ঈদ, ভ্রমণ, জরুরি তহবিল, বড় কেনাকাটার পরিকল্পনা",
                         "Eid, travel, emergency fund, big-purchase plans"), "goals");

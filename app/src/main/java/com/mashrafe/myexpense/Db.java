@@ -71,6 +71,14 @@ public class Db {
         /** Day-of-month anchor for monthly/quarterly/yearly (31 -> Feb 28
          *  -> Mar 31, no drift). 0 = derive from nextDate. */
         public int anchorDay;
+        /** v3.2 monthly bill reminder: billType key ("internet",
+         *  "electricity", ... "other"; "" = plain recurring),
+         *  autoPost 0 = reminder-only bill (never auto-posted; the
+         *  user taps Mark Paid), remindDays = notify this many days
+         *  before the due date, lastPaidDate = when last marked paid. */
+        public String billType=""; public int autoPost=1;
+        public int remindDays=3; public long lastPaidDate;
+        public boolean isBill(){ return autoPost==0; }
     }
     public static class Goal{
         public long id; public String name=""; public double target,saved;
@@ -95,7 +103,7 @@ public class Db {
     private SQLiteDatabase db(){ return helper.getWritableDatabase(); }
 
     private static class Helper extends SQLiteOpenHelper{
-        Helper(Context c){ super(c,"myexpense.db",null,3); }
+        Helper(Context c){ super(c,"myexpense.db",null,4); }
         @Override public void onCreate(SQLiteDatabase d){
             d.execSQL("CREATE TABLE accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"name TEXT,type TEXT,currency TEXT,opening REAL,"
@@ -114,7 +122,9 @@ public class Db {
             d.execSQL("CREATE TABLE recurring(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"type TEXT,amount REAL,account_id INTEGER,category_id INTEGER,"
                     +"note TEXT,period_days INTEGER,next_date INTEGER,active INTEGER,"
-                    +"anchor_day INTEGER DEFAULT 0)");
+                    +"anchor_day INTEGER DEFAULT 0,bill_type TEXT,"
+                    +"auto_post INTEGER DEFAULT 1,remind_days INTEGER DEFAULT 3,"
+                    +"last_paid_date INTEGER DEFAULT 0)");
             d.execSQL("CREATE TABLE goals(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"name TEXT,target REAL,saved REAL,deadline INTEGER)");
             d.execSQL("CREATE TABLE debts(id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -125,6 +135,14 @@ public class Db {
             seedCategories(d);
         }
         @Override public void onUpgrade(SQLiteDatabase d,int oldV,int newV){
+            if(oldV<4){
+                for(String sql:new String[]{
+                        "ALTER TABLE recurring ADD COLUMN bill_type TEXT",
+                        "ALTER TABLE recurring ADD COLUMN auto_post INTEGER DEFAULT 1",
+                        "ALTER TABLE recurring ADD COLUMN remind_days INTEGER DEFAULT 3",
+                        "ALTER TABLE recurring ADD COLUMN last_paid_date INTEGER DEFAULT 0"})
+                    try{ d.execSQL(sql); }catch(Exception ignored){}
+            }
             if(oldV<3){
                 for(String sql:new String[]{
                         "ALTER TABLE txns ADD COLUMN to_amount REAL DEFAULT 0",
@@ -541,6 +559,10 @@ public class Db {
         v.put("note",nz(r.note)); v.put("period_days",Math.max(1,r.periodDays));
         v.put("next_date",r.nextDate); v.put("active",r.active!=0?1:0);
         v.put("anchor_day",r.anchorDay);
+        v.put("bill_type",nz(r.billType));
+        v.put("auto_post",r.autoPost!=0?1:0);
+        v.put("remind_days",Math.max(0,Math.min(30,r.remindDays)));
+        v.put("last_paid_date",r.lastPaidDate);
         return v;
     }
     private static Recurring readRecurring(Cursor c){
@@ -550,10 +572,17 @@ public class Db {
         r.note=nz(c.getString(5)); r.periodDays=Math.max(1,c.getInt(6));
         r.nextDate=c.getLong(7); r.active=c.getInt(8);
         if(c.getColumnCount()>9) r.anchorDay=c.getInt(9);
+        if(c.getColumnCount()>13){
+            r.billType=nz(c.getString(10));
+            r.autoPost=c.isNull(11)?1:c.getInt(11);
+            r.remindDays=c.isNull(12)?3:c.getInt(12);
+            r.lastPaidDate=c.getLong(13);
+        }
         return r;
     }
     private static final String REC_COLS="id,type,amount,account_id,category_id,"
-            +"note,period_days,next_date,active,anchor_day";
+            +"note,period_days,next_date,active,anchor_day,bill_type,auto_post,"
+            +"remind_days,last_paid_date";
     public synchronized long addRecurring(Recurring r){
         r.id=db().insert("recurring",null,values(r)); return r.id;
     }
@@ -836,6 +865,9 @@ public class Db {
                 o.put("note",r.note); o.put("periodDays",r.periodDays);
                 o.put("nextDate",r.nextDate); o.put("active",r.active);
                 o.put("anchorDay",r.anchorDay);
+                o.put("billType",r.billType); o.put("autoPost",r.autoPost);
+                o.put("remindDays",r.remindDays);
+                o.put("lastPaidDate",r.lastPaidDate);
                 arr.put(o);
             }
             root.put("recurring",arr);
@@ -956,6 +988,10 @@ public class Db {
                 r.periodDays=o.optInt("periodDays",30);
                 r.nextDate=o.optLong("nextDate",0); r.active=o.optInt("active",1);
                 r.anchorDay=o.optInt("anchorDay",0);
+                r.billType=o.optString("billType","");
+                r.autoPost=o.optInt("autoPost",1);
+                r.remindDays=o.optInt("remindDays",3);
+                r.lastPaidDate=o.optLong("lastPaidDate",0);
                 ContentValues v=values(r);
                 if(o.optLong("id",0)>0) v.put("id",o.optLong("id"));
                 d.insertOrThrow("recurring",null,v);
