@@ -14,7 +14,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 
 - প্রতিবার অ্যাপ খুললে Welcome splash — logo, My Expense নাম ও Welcome লেখা, ৪.৫ সেকেন্ডে ভরা progress line, সুন্দর transition, চাপ দিলেই skip (তারপর আগের মতো Password Lock / অ্যাপ)
 - আয় / খরচ / Transfer — একাধিক Account (নগদ, ব্যাংক, মোবাইল ব্যাংকিং, কার্ড), প্রতিটির আলাদা Balance
-- Category (বাংলা নাম + emoji, নিজে যোগ/বদল করা যায়), Note, পরিবারের সদস্য, রসিদের ছবি
+- Category (বাংলা নাম + emoji, নিজে যোগ/বদল করা যায়), Note; 👑 পরিবারের সদস্য অনুযায়ী হিসাব ও রসিদের ছবি (Gold)
 - একাধিক Currency (BDT-তে রূপান্তরের Rate সহ), সব Report BDT-তে
 - মাসিক Budget (Category অনুযায়ী), Budget শেষ হলে সতর্কবার্তা
 - নিয়মিত আয়/খরচ (Recurring) — তারিখ এলে নিজে থেকে যোগ হয়, বিলের আগাম Reminder
@@ -23,10 +23,20 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - প্রতিদিনের সারসংক্ষেপ Notification (চাইলে), অ্যাপের ভেতরে Notification তালিকা
 - Bangla + English ভাষা (Expense, Budget, Report-এর মতো শব্দ English-এই থাকে)
 - Appearance: Dark / Mid Theme / Light / System; Accent Color, Text Size, Font
-- ঐচ্ছিক Fingerprint/PIN App Lock
-- Backup Export/Import (JSON ফাইল), নিজের বেছে দেওয়া ফোল্ডারে Auto Backup (প্রতিদিন/সাপ্তাহিক)
+- ঐচ্ছিক PIN/Password App Lock; 👑 Fingerprint দিয়ে খোলা ও গোপন Mode (Gold)
+- Backup Export/Import (JSON ফাইল) ও Encrypted Backup; 👑 নিজের বেছে দেওয়া ফোল্ডারে Auto Backup (প্রতিদিন/সাপ্তাহিক, Gold)
 - App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup
 - Privacy Policy ও Developer Info স্ক্রিন
+
+**Feature পেজ (v4.2-এ নতুন করে সাজানো):** সব Feature পেজ, Gold Member
+পেজ, Gold benefits Dialog, Welcome Intro-র শেষ পেজ ও About-এ Feature-গুলো
+Category অনুযায়ী সাজানো (খাতা ও হিসাব, মুদ্রা ও লাইভ দাম, Budget/বিল/সঞ্চয়,
+যাকাত/ঈদ/রমজান, Analysis/History/রিপোর্ট, Profile ও Verified Badge,
+Theme/Widget/ভাষা, নিরাপত্তা/Backup, Membership)। প্রতিটি সারিতে Feature-এর
+নাম, **🆓 Normal/Free**-তে কেমন আর **👑 Premium/Gold**-এ কেমন — ছোট করে
+পাশাপাশি; ✅ মানে আছে, 👑 মানে শুধু Premium-এ বাড়তি (সোনালি করে চিহ্নিত),
+— মানে নেই। উপরে "সহজ কথায়" সারসংক্ষেপও আছে। বাংলা/English দুটোতেই,
+Dark/Mid/Light-এ মানানসই রঙে। Gold Code সম্পূর্ণ ফ্রি — কোনো টাকা লাগবে না।
 
 ## সত্যি কথা / Honest limitations
 
@@ -73,7 +83,7 @@ Base64 বানানো: `printf '1. ...\n2. ...\n' | base64 -w0` (UTF-8 numbe
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.1 (Build 32).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.2 (Build 33).
 
 ## Developer
 
