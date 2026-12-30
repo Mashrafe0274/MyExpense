@@ -6503,8 +6503,8 @@ public class MainActivity extends Activity {
             gap(head, 10);
             boolean goldBound = !sp().getString("gold_username", "").isEmpty();
             fieldLabel(head, t("Username — আপনার আলাদা পরিচয়", "Username — your unique identity"));
-            EditText usernameEt = input(t("যেমন mashrafe02 (ইংরেজি ছোট হরফ, সংখ্যা, . _)",
-                    "e.g. mashrafe02 (small letters, digits, . _)"),
+            EditText usernameEt = input(t("যেমন user123 (ইংরেজি ছোট হরফ, সংখ্যা, . _)",
+                    "e.g. user123 (small letters, digits, . _)"),
                     Gold.username(this), false);
             if (goldBound) usernameEt.setEnabled(false);
             head.addView(usernameEt, lpW());
@@ -6844,8 +6844,8 @@ public class MainActivity extends Activity {
                 req.addView(nameEt, lpW());
                 gap(req, 10);
                 fieldLabel(req, t("Username — আপনার আলাদা পরিচয়", "Username — your unique identity"));
-                EditText usernameEt = input(t("যেমন mashrafe02 (ইংরেজি ছোট হরফ, সংখ্যা, . _)",
-                        "e.g. mashrafe02 (small letters, digits, . _)"),
+                EditText usernameEt = input(t("যেমন user123 (ইংরেজি ছোট হরফ, সংখ্যা, . _)",
+                        "e.g. user123 (small letters, digits, . _)"),
                         Gold.username(this), false);
                 req.addView(usernameEt, lpW());
                 gap(req, 10);
@@ -6862,8 +6862,8 @@ public class MainActivity extends Activity {
                     String nm = nameEt.getText().toString().trim();
                     String un = Gold.normalizeUsername(usernameEt.getText().toString());
                     if (!Gold.validUsername(un)) {
-                        toastLong(t("আগে ঠিক Username লিখুন: ৩–২০ অক্ষর, ইংরেজি ছোট হরফ/সংখ্যা/. /_ দিয়ে, যেমন mashrafe02।",
-                                "Enter a valid username first: 3-20 chars, small letters/digits/. /_, e.g. mashrafe02."));
+                        toastLong(t("আগে ঠিক Username লিখুন: ৩–২০ অক্ষর, ইংরেজি ছোট হরফ/সংখ্যা/. /_ দিয়ে, যেমন user123।",
+                                "Enter a valid username first: 3-20 chars, small letters/digits/. /_, e.g. user123."));
                         return;
                     }
                     if (Gold.isRevoked(un)) {
