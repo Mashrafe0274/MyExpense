@@ -8625,7 +8625,12 @@ public class MainActivity extends Activity {
         c.drawRoundRect(new RectF(r.left, r.top + 1.6f * u,
                 r.right, r.bottom + 2.2f * u), rad, rad, p);
         // bright shiny gold fill (v3.3): luminous top band into rich
-        // gold — stays bright on Dark, Mid and Light backgrounds
+        // gold — stays bright on Dark, Mid and Light backgrounds.
+        // v3.5: reset alpha after the translucent shadow. Paint alpha
+        // multiplies shader colours, so leaving it at 70 made the gold
+        // blend into dark backgrounds (fine on Light, dull/invisible
+        // on Dark). The fill itself must be fully opaque.
+        p.setAlpha(255);
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
                 new int[]{Color.parseColor("#FFF6B7"), Color.parseColor("#FFE45C"),
                         Color.parseColor("#FFC400"), Color.parseColor("#FFD93D"),
@@ -8733,6 +8738,7 @@ public class MainActivity extends Activity {
         p.setColor(Color.argb(70, 0, 0, 0));
         c.drawRoundRect(new RectF(r.left, r.top + 1.6f * u, r.right,
                 r.bottom + 2.2f * u), rad, rad, p);
+        p.setAlpha(255); // opaque fill; shadow alpha must not tint it
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
                 new int[]{Color.parseColor("#F8FAFC"), Color.parseColor("#E2E8F0"),
                         Color.parseColor("#CBD5E1")},
@@ -8896,7 +8902,9 @@ public class MainActivity extends Activity {
         p.setColor(Color.argb(55, 0, 0, 0));
         c.save(); c.translate(0, r * 0.06f); c.drawPath(seal, p); c.restore();
         // bright shiny fill: light top-left, vivid colour dominates,
-        // deeper shade only at the very bottom-right corner
+        // deeper shade only at the very bottom-right corner.
+        // Reset alpha after glow/shadow so the seal stays vivid on Dark.
+        p.setAlpha(255);
         p.setShader(new android.graphics.LinearGradient(cx - r, cy - r, cx + r, cy + r,
                 new int[]{Color.parseColor(pal[3]), Color.parseColor(pal[4]),
                         Color.parseColor(pal[4]), Color.parseColor(pal[5])},
@@ -11638,8 +11646,8 @@ public class MainActivity extends Activity {
                 t("Balance যোগ আর হিসাব যোগ — দুই জায়গাতেই সব অপশন: মোবাইল ব্যাংকিং ১০টি (বিকাশ, নগদ, রকেট, উপায়, শিওরক্যাশ…), বাংলাদেশের সব ৫৯ ব্যাংক, ডিজিটাল এক্সচেঞ্জ/ক্রিপ্টো ১০টি, ওয়ালেট ৭টি (Payoneer, Wise, PayPal…), নগদ, কার্ড ও Custom — বাংলা/English খোঁজা যায়",
                         "Add Balance and Add Entry both show every option: 10 mobile banking (bKash, Nagad, Rocket, Upay, SureCash…), all 59 Bangladesh banks, 10 digital exchanges/crypto, 7 wallets (Payoneer, Wise, PayPal…), cash, card & custom — Bangla/English search"), "add");
         featureRow(c, "👑", t("Verified / Gold badge-এ চাপ দিন", "Tap the Verified / Gold badge"),
-                t("Profile-এ নামের পাশের ঘূর্ণায়মান ঝকঝকে Verified seal বা সোনালি Gold Member badge-এ চাপ দিলেই সব premium সুবিধার তালিকা খুলবে (badge-এর shine/spin Animation setting থেকে বন্ধ করা যায়)",
-                        "Tap the gently spinning shiny Verified seal beside your name or the Gold Member badge in Profile to see every premium benefit (badge shine/spin follows the Animation setting)"), "gold");
+                t("Profile-এ নামের পাশের ঘূর্ণায়মান ঝকঝকে Verified seal বা উজ্জ্বল সোনালি Gold Member badge-এ (Dark/Light সব mode-এই স্পষ্ট) চাপ দিলেই সব premium সুবিধার তালিকা খুলবে (badge-এর shine/spin Animation setting থেকে বন্ধ করা যায়)",
+                        "Tap the gently spinning shiny Verified seal beside your name or the bright Gold Member badge (clear in Dark and Light modes) in Profile to see every premium benefit (badge shine/spin follows the Animation setting)"), "gold");
         featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
                 t("নিজের মতো আইকন আর রং দিয়ে সাজান, Other বাছলে নতুন খাত তৈরি হয়",
                         "Your own icons and colours; Other creates a new category"), "categories");
