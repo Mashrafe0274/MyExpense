@@ -722,15 +722,39 @@ public class MainActivity extends Activity {
             if (resId != 0) icon = getResources().getDrawable(resId, getTheme());
             if (icon == null) icon = getPackageManager().getApplicationIcon(getPackageName());
             if (icon != null) {
+                // v1.6: the logo artwork itself is dark emerald, so on the
+                // app's dark-green surfaces it blended in and was hard to
+                // see. Always present it on a contrasting light-cream/gold
+                // rounded plaque with a strong gold border, in every theme.
+                FrameLayout plaque = new FrameLayout(this);
+                plaque.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+                GradientDrawable plaqueBg = new GradientDrawable(
+                        GradientDrawable.Orientation.TL_BR,
+                        new int[]{Color.parseColor("#FFFDF4"),
+                                Color.parseColor("#F7E7B0"),
+                                Color.parseColor("#E9CF7E")});
+                plaqueBg.setCornerRadius(dp(sizeDp * 0.28f));
+                plaqueBg.setStroke(Math.max(dp(2f), dp(sizeDp * 0.045f)),
+                        Color.parseColor("#B8912A"));
+                plaque.setBackground(plaqueBg);
+                plaque.setElevation(dp(3f));
                 ImageView iv = new ImageView(this);
                 iv.setImageDrawable(icon);
-                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
-                iv.setAdjustViewBounds(true);
-                iv.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
-                iv.setBackground(roundBg(CARD, BORDER, sizeDp * 0.24f));
-                int p = dp(sizeDp * 0.08f);
-                iv.setPadding(p, p, p, p);
-                return iv;
+                iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                final float innerRadius = dp(sizeDp * 0.20f);
+                iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                    @Override public void getOutline(View v,
+                            android.graphics.Outline outline) {
+                        outline.setRoundRect(0, 0, v.getWidth(),
+                                v.getHeight(), innerRadius);
+                    }
+                });
+                iv.setClipToOutline(true);
+                int m = Math.max(dp(3f), dp(sizeDp * 0.09f));
+                FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(-1, -1);
+                ip.setMargins(m, m, m, m);
+                plaque.addView(iv, ip);
+                return plaque;
             }
         } catch (Exception ignored) {}
         return new MonogramView(sizeDp);
@@ -745,10 +769,11 @@ public class MainActivity extends Activity {
             super.onDraw(c);
             float w = getWidth(), h = getHeight();
             Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-            p.setColor(Color.parseColor("#062015"));
-            c.drawRoundRect(new RectF(0, 0, w, h), w * 0.24f, w * 0.24f, p);
-            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(w * 0.03f);
-            p.setColor(Color.parseColor("#EAB308"));
+            // v1.6: light plaque so the mark contrasts on dark surfaces.
+            p.setColor(Color.parseColor("#FFF6DC"));
+            c.drawRoundRect(new RectF(0, 0, w, h), w * 0.28f, w * 0.28f, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(w * 0.045f);
+            p.setColor(Color.parseColor("#B8912A"));
             c.drawRoundRect(new RectF(w * 0.05f, h * 0.05f, w * 0.95f, h * 0.95f),
                     w * 0.2f, w * 0.2f, p);
             // shield-ish M strokes
