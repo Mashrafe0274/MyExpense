@@ -89,7 +89,7 @@ public class ExpenseWidget extends AppWidgetProvider {
                     (bn?"এই মাসের খরচ • ":"This month • ")+month);
             v.setTextViewText(R.id.widget_total,mask!=null?mask:fmtMain(ctx,exp));
             v.setTextViewText(R.id.widget_income,
-                    (bn?"আয় ":"Income ")+mask!=null?mask:fmtMain(ctx,inc));
+                    (bn?"আয় ":"Income ")+(mask!=null?mask:fmtMain(ctx,inc)));
         }
         v.setTextViewText(R.id.widget_add,bn?"+ যোগ করুন":"+ Add");
 

@@ -120,6 +120,9 @@ public class MainActivity extends Activity {
     long stoppedAt = 0;
     boolean externalIntent = false;
     boolean profileEditing = false, balanceRevealed = false;
+    String pendingBackupPassword = ""; // memory only, never saved
+    View undoBar = null;
+    Runnable undoDismiss = null;
     String curTab = "fiat"; // photo picker / share / voice: no re-lock
     boolean pendingQuickAdd = false, pendingOpenUpdate = false, pendingOpenNotifs = false;
     boolean expandPrivacy = false, expandAbout = false;
@@ -174,7 +177,18 @@ public class MainActivity extends Activity {
         return bnNum(String.valueOf(sec / 60)) + t(" মিনিট ", " min ")
                 + bnNum(String.valueOf(sec % 60)) + t(" সেকেন্ড", " sec");
     }
-    int iconBg() { return Color.parseColor(themeDark ? "#0E4530" : "#F3E5BE"); }
+    int iconBg() {
+        // Accent-tinted icon background so accent changes show everywhere.
+        return blend(ACCENT, themeDark ? Color.parseColor("#06231A")
+                : Color.WHITE, themeDark ? 0.22f : 0.16f);
+    }
+    static int blend(int fg, int bg, float fgAmount) {
+        float a = Math.max(0f, Math.min(1f, fgAmount));
+        return Color.rgb(
+                Math.round(Color.red(fg) * a + Color.red(bg) * (1 - a)),
+                Math.round(Color.green(fg) * a + Color.green(bg) * (1 - a)),
+                Math.round(Color.blue(fg) * a + Color.blue(bg) * (1 - a)));
+    }
 
     void refreshUiCache() {
         String key = Prefs.textScale(this) + "|" + Prefs.font(this);
@@ -198,11 +212,16 @@ public class MainActivity extends Activity {
         MUTED = Prefs.mutedColor(this);
         ACCENT = Prefs.accentColor(this);
         ACCENT2 = Prefs.accent2Color(this);
-        ONACCENT = Color.parseColor("#2A1E00");
+        double lum = (0.299 * Color.red(ACCENT) + 0.587 * Color.green(ACCENT)
+                + 0.114 * Color.blue(ACCENT)) / 255.0;
+        ONACCENT = lum > 0.62 ? Color.parseColor("#1F1600") : Color.WHITE;
         RED = Prefs.expenseColor(this);
         AMBER = Color.parseColor(themeDark ? "#FBBF24" : "#D97706");
-        GOLD = Color.parseColor(themeDark ? "#D4AF37" : "#B8912A");
-        GOLD2 = Color.parseColor(themeDark ? "#F0D98C" : "#8A6D1F");
+        // v2.5: GOLD/GOLD2 are the app-wide accent slots (legacy names).
+        // They must follow the chosen accent everywhere — buttons,
+        // icons, borders, charts, highlights — not stay gold.
+        GOLD = ACCENT;
+        GOLD2 = ACCENT2;
         INCOME = Prefs.incomeColor(this);
         try {
             android.view.Window win = getWindow();
@@ -259,10 +278,14 @@ public class MainActivity extends Activity {
         // Re-lock after >1 minute in background (not for picker/share/voice).
         // Auto-lock only when lock is ON and a time is set; exactly the
         // seconds chosen (0 = as soon as you return). No time set = never.
-        if (splashDone && unlocked && lockOn() && stoppedAt > 0 && !externalIntent
+        long lockAfterMs = sp().getInt("lock_after_sec", 0) * 1000L;
+        // Picker/share/voice gets a short grace only — returning hours
+        // later still re-locks (audit fix).
+        long threshold = externalIntent ? Math.max(lockAfterMs, 120_000L)
+                : lockAfterMs;
+        if (splashDone && unlocked && lockOn() && stoppedAt > 0
                 && sp().contains("lock_after_sec")
-                && System.currentTimeMillis() - stoppedAt
-                        >= sp().getInt("lock_after_sec", 0) * 1000L) {
+                && System.currentTimeMillis() - stoppedAt >= threshold) {
             unlocked = false;
             showLock("unlock");
         }
@@ -272,7 +295,7 @@ public class MainActivity extends Activity {
     @Override protected void onPause() { super.onPause(); resumed = false; }
     @Override protected void onStop() {
         super.onStop();
-        if (unlocked && !externalIntent) stoppedAt = System.currentTimeMillis();
+        if (unlocked) stoppedAt = System.currentTimeMillis();
     }
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
@@ -356,8 +379,10 @@ public class MainActivity extends Activity {
                 : gradBg(Color.parseColor("#FFFFFF"), Color.parseColor("#FFF6DC"), BORDER, radius);
     }
     GradientDrawable goldBg(float radius) {
-        return gradBg(Color.parseColor("#F0D98C"), Color.parseColor("#C49A2E"),
-                Color.parseColor("#F7E7B0"), radius);
+        // Primary-button gradient in the chosen accent colour.
+        return gradBg(blend(ACCENT, Color.WHITE, 0.38f),
+                blend(ACCENT, Color.BLACK, 0.78f),
+                blend(ACCENT, Color.WHITE, 0.55f), radius);
     }
     TextView tv(String s, float size, boolean bold, int color) {
         TextView v = new TextView(this);
@@ -452,6 +477,42 @@ public class MainActivity extends Activity {
     }
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     void toastLong(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    /** Undo bar after a delete (v2.5): 8 seconds to bring it back. */
+    void showUndo(String message, java.util.function.BooleanSupplier restore) {
+        dismissUndo();
+        if (contentHost == null) { toast(message); return; }
+        LinearLayout bar = row();
+        bar.setBackground(roundBg(Color.parseColor(themeDark ? "#1F2937" : "#111827"),
+                GOLD, 16));
+        pad(bar, 14, 10, 8, 10);
+        bar.setElevation(dp(8));
+        TextView msg = tv(message, 13, true, Color.WHITE);
+        bar.addView(msg, lpWeight());
+        Button undo = btn(t("↩ ফিরিয়ে আনুন", "↩ Undo"), true);
+        undo.setOnClickListener(v -> {
+            dismissUndo();
+            boolean ok = restore.getAsBoolean();
+            toast(ok ? t("✅ ফিরিয়ে আনা হয়েছে।", "✅ Restored.")
+                    : t("ফিরিয়ে আনা যায়নি।", "Could not restore."));
+            render();
+        });
+        bar.addView(undo);
+        FrameLayout.LayoutParams lp = new FrameLayout.LayoutParams(-1, -2);
+        lp.gravity = Gravity.BOTTOM;
+        lp.leftMargin = dp(12); lp.rightMargin = dp(12);
+        lp.bottomMargin = dp(86);
+        undoBar = bar;
+        contentHost.addView(bar, lp);
+        undoDismiss = this::dismissUndo;
+        handler.postDelayed(undoDismiss, 8000);
+    }
+    void dismissUndo() {
+        if (undoDismiss != null) handler.removeCallbacks(undoDismiss);
+        undoDismiss = null;
+        if (undoBar != null && undoBar.getParent() instanceof ViewGroup)
+            ((ViewGroup) undoBar.getParent()).removeView(undoBar);
+        undoBar = null;
+    }
     void infoDialog(String title, String body) {
         new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setMessage(body)
                 .setPositiveButton(t("ঠিক আছে", "OK"), null).show();
@@ -672,8 +733,18 @@ public class MainActivity extends Activity {
      *  2026-12-30) — tapping it hides/shows balances across the whole app. */
     LinearLayout balanceRow(String amount, float size, int color, boolean withEye) {
         LinearLayout r = row();
-        r.addView(tv(amount, size, true, color));
-        if (withEye) { gapH(r, 6); r.addView(eyeBtn()); }
+        TextView amt = tv(amount, size, true, color);
+        r.addView(amt);
+        if (withEye) {
+            gapH(r, 6); r.addView(eyeBtn());
+            // Wallet Total Balance: tapping the amount itself (or the
+            // eye) toggles hide/show everywhere. Settings Privacy
+            // Mode stays as it is.
+            amt.setOnClickListener(v -> toggleBalances());
+            amt.setContentDescription(t("Balance লুকাতে/দেখাতে চাপ দিন",
+                    "Tap to hide/show balance"));
+            r.setOnClickListener(v -> toggleBalances());
+        }
         return r;
     }
     String money(double v) {
@@ -734,6 +805,54 @@ public class MainActivity extends Activity {
     int weekStartDay() {
         int d = sp().getInt("week_start_day", Calendar.SUNDAY);
         return d < 1 || d > 7 ? Calendar.SUNDAY : d;
+    }
+    /** Weekly holidays: multiple days selectable (Calendar 1=Sun..7=Sat).
+     *  Default Friday+Saturday (Bangladesh weekend). Stored as CSV. */
+    java.util.Set<Integer> weeklyHolidays() {
+        java.util.Set<Integer> out = new java.util.HashSet<>();
+        String raw = sp().getString("weekly_holidays", "6,7");
+        if (raw != null) for (String part : raw.split(",")) {
+            int d = parseIntSafe(part.trim(), 0);
+            if (d >= 1 && d <= 7) out.add(d);
+        }
+        return out;
+    }
+    boolean isHoliday(String iso) {
+        return weeklyHolidays().contains(calOf(iso).get(Calendar.DAY_OF_WEEK));
+    }
+    String weeklyHolidaysLabel() {
+        java.util.Set<Integer> days = weeklyHolidays();
+        if (days.isEmpty()) return t("নেই", "None");
+        StringBuilder sb = new StringBuilder();
+        for (int d = 1; d <= 7; d++) if (days.contains(d)) {
+            if (sb.length() > 0) sb.append(", ");
+            sb.append(weekDayName(d, false));
+        }
+        return sb.toString();
+    }
+    void pickWeeklyHolidays() {
+        String[] days = new String[7];
+        boolean[] checked = new boolean[7];
+        java.util.Set<Integer> current = weeklyHolidays();
+        for (int i = 0; i < 7; i++) {
+            days[i] = weekDayName(i + 1, true);
+            checked[i] = current.contains(i + 1);
+        }
+        new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("🏖️ সাপ্তাহিক ছুটি — যেকোনো কয়েকদিন বেছে নিন",
+                        "🏖️ Weekly holidays — pick any days"))
+                .setMultiChoiceItems(days, checked,
+                        (d, which, isChecked) -> checked[which] = isChecked)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+                    StringBuilder sb = new StringBuilder();
+                    for (int i = 0; i < 7; i++) if (checked[i]) {
+                        if (sb.length() > 0) sb.append(",");
+                        sb.append(i + 1);
+                    }
+                    sp().edit().putString("weekly_holidays", sb.toString()).apply();
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
     }
     String weekDayName(int dow, boolean full) {
         String[] bnF = {"রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার"};
@@ -1034,11 +1153,36 @@ public class MainActivity extends Activity {
         return Prefs.lockEnabled(this);
     }
     void verifyPasswordThen(String title, Runnable ok) {
-        inputDialogChecked(title, "", false, val -> {
-            if (!pinMatches(val))
-                return t("Password ভুল হয়েছে।", "Wrong password.");
-            ok.run();
-            return null;
+        LinearLayout box = col(); pad(box, 20, 8, 20, 0);
+        EditText et = input(t("Password লিখুন", "Enter password"), "", false);
+        et.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(et, lpW());
+        TextView err = tv("", 12.5f, true, RED);
+        err.setVisibility(View.GONE);
+        gap(box, 8); box.addView(err, lpW());
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(title).setView(box)
+                .setPositiveButton(t("ঠিক আছে", "OK"), null)
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            long wait = lockoutRemainingMs();
+            String error;
+            if (wait > 0) {
+                error = t("অনেকবার ভুল হয়েছে — ", "Too many wrong tries — wait ")
+                        + bnNum(String.valueOf((wait + 999) / 1000))
+                        + t(" সেকেন্ড অপেক্ষা করুন।", " seconds.");
+            } else if (!pinMatches(et.getText().toString())) {
+                recordLockFailure();
+                error = t("Password ভুল হয়েছে।", "Wrong password.");
+            } else {
+                clearLockFailures();
+                dlg.dismiss();
+                ok.run();
+                return;
+            }
+            err.setText("⚠️ " + error);
+            err.setVisibility(View.VISIBLE);
         });
     }
     void lockToggleRow(LinearLayout sec) {
@@ -1921,6 +2065,20 @@ public class MainActivity extends Activity {
                 || n.equalsIgnoreCase("Other") || n.equalsIgnoreCase("Other Income");
     }
     /** 'Other' + custom name -> find or create that category, return its id. */
+    /** Actual custom categories (non-default names) — deleting one
+     *  frees a slot again (audit fix; old counter never decremented). */
+    int customCategoryCount() {
+        java.util.Set<String> defaults = new java.util.HashSet<>(
+                java.util.Arrays.asList("খাবার","বাজার","যাতায়াত","বাসা ভাড়া",
+                "বিল","মোবাইল ও ইন্টারনেট","চিকিৎসা","শিক্ষা","পোশাক","কেনাকাটা",
+                "বিনোদন","পরিবার","দান ও যাকাত","ঋণ পরিশোধ","অন্যান্য","বেতন",
+                "ব্যবসা","ফ্রিল্যান্স","ভাড়া আয়","বিনিয়োগ লাভ","উপহার","অন্যান্য আয়"));
+        int n = 0;
+        for (String type : new String[]{"expense", "income"})
+            for (Db.Category c : db().listCategories(type))
+                if (c.name == null || !defaults.contains(c.name.trim())) n++;
+        return n;
+    }
     long resolveCustomCategory(String name, String type) {
         String n = name == null ? "" : name.trim();
         if (n.isEmpty()) return 0;
@@ -1928,7 +2086,7 @@ public class MainActivity extends Activity {
             if (c.name != null && c.name.trim().equalsIgnoreCase(n)) return c.id;
         // v1.9: "Other — write your own" must not bypass the free
         // 10-custom-category limit (caller keeps the Other category).
-        if (!isGold() && sp().getInt("custom_cat_count", 0) >= 10) return 0;
+        if (!isGold() && customCategoryCount() >= 10) return 0;
         Db.Category cat = new Db.Category();
         cat.name = n;
         cat.icon = "income".equals(type) ? "💰" : "📦";
@@ -2356,12 +2514,14 @@ public class MainActivity extends Activity {
         del.setOnClickListener(v -> {
             dlg.dismiss();
             confirmDialog(t("মুছে ফেলবেন?", "Delete this entry?"),
-                    t("এই হিসাবটা মুছে যাবে। ফিরিয়ে আনা যাবে না।",
-                            "This entry will be deleted and cannot be restored."),
+                    t("এই হিসাবটা মুছে যাবে। মুছার পর কিছুক্ষণ ফিরিয়ে আনার সুযোগ থাকবে।",
+                            "This entry will be deleted. You can undo for a few seconds."),
                     () -> {
+                        Db.Txn snapshot = db().getTxn(tx.id);
                         db().deleteTxn(tx.id);
-                        toast(t("মুছে ফেলা হয়েছে।", "Deleted."));
                         render();
+                        showUndo(t("হিসাব মুছে ফেলা হয়েছে।", "Entry deleted."),
+                                () -> db().restoreTxn(snapshot));
                     });
         });
         gap(box, 12);
@@ -2371,10 +2531,9 @@ public class MainActivity extends Activity {
         try {
             Bitmap bmp = null;
             if (receipt.startsWith("content://") || receipt.startsWith("file://")) {
-                InputStream is = getContentResolver().openInputStream(Uri.parse(receipt));
-                if (is != null) { bmp = BitmapFactory.decodeStream(is); is.close(); }
+                bmp = decodeUriBitmap(Uri.parse(receipt), 1600);
             } else {
-                bmp = BitmapFactory.decodeFile(receipt);
+                bmp = decodeUriBitmap(Uri.fromFile(new File(receipt)), 1600);
             }
             if (bmp == null) {
                 toast(t("রসিদের ছবি পাওয়া যায়নি।", "Receipt photo not found."));
@@ -3259,13 +3418,15 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             del.setTextColor(RED);
             del.setOnClickListener(v -> confirmDialog(
                     t("মুছে ফেলবেন?", "Delete this entry?"),
-                    t("এই হিসাবটা মুছে যাবে। ফিরিয়ে আনা যাবে না।",
-                            "This entry will be deleted and cannot be restored."),
+                    t("এই হিসাবটা মুছে যাবে। মুছার পর কিছুক্ষণ ফিরিয়ে আনার সুযোগ থাকবে।",
+                            "This entry will be deleted. You can undo for a few seconds."),
                     () -> {
+                        Db.Txn snapshot = db().getTxn(editTxnId);
                         db().deleteTxn(editTxnId);
                         editTxnId = 0;
-                        toast(t("মুছে ফেলা হয়েছে।", "Deleted."));
                         onBackPressed();
+                        showUndo(t("হিসাব মুছে ফেলা হয়েছে।", "Entry deleted."),
+                                () -> db().restoreTxn(snapshot));
                     }));
             root.addView(del, lpW());
         }
@@ -3345,16 +3506,29 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                     "Enter a valid amount (more than 0)."));
             return;
         }
-        if (fAccountId == 0) {
+        if (amount > 1e12) {
+            toastLong(t("পরিমাণ অনেক বড়।", "Amount is too large."));
+            return;
+        }
+        if (fAccountId == 0 || accountById(fAccountId) == null) {
             toastLong(t("খাতা বেছে নিন।", "Choose an account."));
             return;
         }
-        if (!fType.equals("transfer") && fCategoryId == 0) {
-            toastLong(t("খাত (Category) বেছে নিন।", "Choose a category."));
+        if (!fType.equals("transfer")) {
+            Db.Category chosenCat = categoryById(fCategoryId);
+            if (fCategoryId == 0 || chosenCat == null
+                    || !fType.equals(chosenCat.type)) {
+                toastLong(t("খাত (Category) বেছে নিন।", "Choose a category."));
+                return;
+            }
+        }
+        // Gold gate re-checked at save (currency chips alone are not enough).
+        if (editTxnId == 0 && !isGold() && !Gold.freeCurrency(fCurrency)) {
+            requireGold("সব currency/crypto", "All currencies/crypto");
             return;
         }
         if (fType.equals("transfer")) {
-            if (fToAccountId == 0) {
+            if (fToAccountId == 0 || accountById(fToAccountId) == null) {
                 toastLong(t("কোন খাতায় যাবে, তা বেছে নিন।", "Choose the destination account."));
                 return;
             }
@@ -3384,6 +3558,11 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         // BDT: 2 decimals; foreign/crypto: 8 (0.00125 BTC must survive).
         double scale = "BDT".equals(fCurrency) ? 100.0 : 100000000.0;
         tx.amount = Math.round(amount * scale) / scale;
+        if (tx.amount <= 0 || !Double.isFinite(tx.amount)) {
+            toastLong(t("পরিমাণ খুব ছোট — Save করা যাচ্ছে না।",
+                    "Amount is too small to save."));
+            return;
+        }
         tx.rate = rate;
         tx.currency = fCurrency;
         tx.accountId = fAccountId;
@@ -3449,7 +3628,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
 
     // ---------- voice entry ----------
     static final int REQ_VOICE = 61, REQ_RECEIPT = 62, REQ_EXPORT = 63,
-            REQ_IMPORT = 64, REQ_AUTO_FOLDER = 65;
+            REQ_IMPORT = 64, REQ_AUTO_FOLDER = 65, REQ_EXPORT_ENC = 67;
     void startVoiceEntry() {
         Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
         i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
@@ -3496,9 +3675,20 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             {"বিশ", "20"}, {"পঞ্চাশ", "50"}, {"একশো", "100"}, {"দুইশো", "200"},
             {"তিনশো", "300"}, {"চারশো", "400"}, {"পাঁচশো", "500"}, {"হাজার", "1000"},
         };
-        for (String[] w : words)
-            if (s.contains(w[0])) return parseD(w[1]);
-        return Double.NaN;
+        // Longest match first: পাঁচশো (500) must win over পাঁচ (5).
+        java.util.Arrays.sort(words,
+                (a, b) -> Integer.compare(b[0].length(), a[0].length()));
+        double total = 0;
+        String rest = s;
+        for (String[] w : words) {
+            if (rest.contains(w[0])) {
+                double v = parseD(w[1]);
+                if (v >= 1000 && total > 0 && total < 100) total *= v;
+                else total += v;
+                rest = rest.replace(w[0], " ");
+            }
+        }
+        return total > 0 ? total : Double.NaN;
     }
     void pickReceiptPhoto() {
         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
@@ -3763,8 +3953,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         gap(head, 3);
         head.addView(balanceRow(moneyMain(totalBalanceBdt()), 32, Color.parseColor("#123524"), true), lpW());
         gap(head, 4);
-        head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
-                "Balances update automatically from your entries. Tap an account to edit or delete it."),
+        head.addView(tv(t("Balance-এর অঙ্কে বা চোখের আইকনে চাপ দিলে লুকাবে/দেখাবে। প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
+                "Tap the balance amount or the eye icon to hide/show it. Balances update automatically from your entries. Tap an account to edit or delete it."),
                 12, false, Color.parseColor("#5C4A12")));
         boolean hasForeign = false;
         for (Db.Account a : accounts) {
@@ -4074,6 +4264,19 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                     if (name.isEmpty()) {
                         return t("খাতার নাম লিখুন।", "Enter an account name.");
                     }
+                    // Changing currency after entries exist would silently
+                    // reinterpret history — block it (audit fix).
+                    if (existing != null && existing.currency != null
+                            && !existing.currency.equals(curList.get(curSel[0]))) {
+                        boolean hasTxns = false;
+                        for (Db.Txn tx : db().listTxns(null, null))
+                            if (tx.accountId == existing.id
+                                    || tx.toAccountId == existing.id) {
+                                hasTxns = true; break;
+                            }
+                        if (hasTxns) return t("এই খাতায় হিসাব আছে — এখন currency বদলানো যাবে না। নতুন খাতা বানান।",
+                                "This account has entries — currency cannot be changed now. Create a new account.");
+                    }
                     Db.Account a = existing == null ? new Db.Account() : existing;
                     a.name = name;
                     String customType = customTypeEt.getText().toString().trim();
@@ -4124,9 +4327,11 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                         t("খাতাটা মুছে যাবে। এই খাতার হিসাবগুলো History-তে থেকে যাবে, কিন্তু ব্যালেন্সে আর যোগ হবে না।",
                                 "The account will be deleted. Its entries stay in History but no longer count in balances."),
                         () -> {
+                            Db.Account snapshot = db().getAccount(existing.id);
                             db().deleteAccount(existing.id);
-                            toast(t("খাতা মুছে ফেলা হয়েছে।", "Account deleted."));
                             render();
+                            showUndo(t("খাতা মুছে ফেলা হয়েছে।", "Account deleted."),
+                                    () -> db().restoreAccount(snapshot));
                         });
             });
             box.addView(del, lpW());
@@ -4197,7 +4402,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
     }
     void categoryDialog(Db.Category existing, String type) {
         if (existing == null && !isGold()
-                && sp().getInt("custom_cat_count", 0) >= 10) {
+                && customCategoryCount() >= 10) {
             requireGold("সীমাহীন নিজের খাত (সাধারণদের ১০টি পর্যন্ত)",
                     "Unlimited custom categories (free: up to 10)");
             return;
@@ -4351,9 +4556,11 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                         t("খাতটা মুছে যাবে। আগের হিসাবগুলো History-তে থাকবে।",
                                 "The category will be deleted. Past entries stay in History."),
                         () -> {
+                            Db.Category snapshot = db().getCategory(existing.id);
                             db().deleteCategory(existing.id);
-                            toast(t("খাত মুছে ফেলা হয়েছে।", "Category deleted."));
                             render();
+                            showUndo(t("খাত মুছে ফেলা হয়েছে।", "Category deleted."),
+                                    () -> db().restoreCategory(snapshot));
                         });
             });
             box.addView(del, lpW());
@@ -4414,7 +4621,12 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             del.setOnClickListener(v -> confirmDialog(
                     t("Budget মুছে ফেলবেন?", "Delete budget?"),
                     t("মোট Budget-টা মুছে যাবে।", "The total budget will be deleted."),
-                    () -> { db().deleteBudget(tb.id); render(); }));
+                    () -> {
+                        Db.Budget snapshot = db().getBudgetById(tb.id);
+                        db().deleteBudget(tb.id); render();
+                        showUndo(t("Budget মুছে ফেলা হয়েছে।", "Budget deleted."),
+                                () -> db().restoreBudget(snapshot));
+                    }));
             br.addView(del, lpWeight());
             total.addView(br, lpW());
         }
@@ -4453,7 +4665,12 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                         t("Budget মুছে ফেলবেন?", "Delete budget?"),
                         categoryName(cat.id) + t("-এর Budget মুছে যাবে।",
                                 " budget will be deleted."),
-                        () -> { db().deleteBudget(fcb.id); render(); }));
+                        () -> {
+                            Db.Budget snapshot = db().getBudgetById(fcb.id);
+                            db().deleteBudget(fcb.id); render();
+                            showUndo(t("Budget মুছে ফেলা হয়েছে।", "Budget deleted."),
+                                    () -> db().restoreBudget(snapshot));
+                        }));
                 br.addView(del);
                 cc.addView(br);
             } else {
@@ -4772,7 +4989,12 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 dlg.dismiss();
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
                         t("নিয়মিত হিসাবটা মুছে যাবে।", "This recurring item will be deleted."),
-                        () -> { db().deleteRecurring(existing.id); render(); });
+                        () -> {
+                            Db.Recurring snapshot = db().getRecurring(existing.id);
+                            db().deleteRecurring(existing.id); render();
+                            showUndo(t("নিয়মিত হিসাব মুছে ফেলা হয়েছে।", "Recurring deleted."),
+                                    () -> db().restoreRecurring(snapshot));
+                        });
             });
             box.addView(del, lpW());
         }
@@ -4990,7 +5212,12 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 dlg.dismiss();
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this goal?"),
                         t("লক্ষ্যটা মুছে যাবে।", "This goal will be deleted."),
-                        () -> { db().deleteGoal(existing.id); render(); });
+                        () -> {
+                            Db.Goal snapshot = db().getGoal(existing.id);
+                            db().deleteGoal(existing.id); render();
+                            showUndo(t("লক্ষ্য মুছে ফেলা হয়েছে।", "Goal deleted."),
+                                    () -> db().restoreGoal(snapshot));
+                        });
             });
             box.addView(del, lpW());
         }
@@ -5274,7 +5501,12 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
                         t("এই পাওনা/দেনার হিসাবটা মুছে যাবে।",
                                 "This debt record will be deleted."),
-                        () -> { db().deleteDebt(existing.id); render(); });
+                        () -> {
+                            Db.Debt snapshot = db().getDebt(existing.id);
+                            db().deleteDebt(existing.id); render();
+                            showUndo(t("পাওনা/দেনা মুছে ফেলা হয়েছে।", "Debt record deleted."),
+                                    () -> db().restoreDebt(snapshot));
+                        });
             });
             box.addView(del, lpW());
         }
@@ -5406,7 +5638,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 String date = addDays(wkStart, i);
                 tapDates[i] = date;
                 vals[i] = db().sumBdt("expense", date, date);
-                labels[i] = weekDayName(calOf(date).get(Calendar.DAY_OF_WEEK), false);
+                labels[i] = (isHoliday(date) ? "🏖️" : "")
+                        + weekDayName(calOf(date).get(Calendar.DAY_OF_WEEK), false);
             }
         } else if (analysisTab.equals("year")) {
             chartTitle = t("📊 মাস অনুযায়ী খরচ (গত ১২ মাস)", "📊 Monthly expense (last 12 months)");
@@ -5447,6 +5680,17 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 11.5f, false, MUTED));
         gap(chartCard, 8);
         BarChart chart = new BarChart(vals, labels);
+        if (analysisTab.equals("week")) {
+            chart.colors = new int[7];
+            for (int i = 0; i < 7; i++)
+                chart.colors[i] = isHoliday(tapDates[i]) ? RED
+                        : tapDates[i].equals(today()) ? GOLD2
+                        : vals[i] > 0 ? GOLD : BORDER;
+            chartCard.addView(tv(t("🏖️ লাল বার = সাপ্তাহিক ছুটি (" + weeklyHolidaysLabel() + ")",
+                    "🏖️ Red bars = weekly holidays (" + weeklyHolidaysLabel() + ")"),
+                    11.5f, true, RED));
+            gap(chartCard, 4);
+        }
         chart.highlight = analysisTab.equals("week")
                 ? (int) daysBetween(weekStartDate(today()), today())
                 : analysisTab.equals("month") ? dayOfMonth(today()) - 1 : 11;
@@ -5622,8 +5866,11 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         for (int i = 0; i < 7; i++)
             wd[i] = weekDayName((weekStartDay() - 1 + i) % 7 + 1, false);
         LinearLayout head = row();
-        for (String d : wd) {
-            TextView v = tv(d, 11.5f, true, MUTED);
+        for (int i = 0; i < wd.length; i++) {
+            int dow = (weekStartDay() - 1 + i) % 7 + 1;
+            boolean hol = weeklyHolidays().contains(dow);
+            TextView v = tv((hol ? "🏖️" : "") + wd[i], 11.5f, true,
+                    hol ? RED : MUTED);
             v.setGravity(Gravity.CENTER);
             head.addView(v, lpWeight());
         }
@@ -5658,11 +5905,14 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                     Double inc = dailyInc.get(Db.parseDay(date));
                     double expV = exp == null ? 0 : exp;
                     boolean isToday = date.equals(today());
-                    int bg = isToday ? iconBg() : BG;
-                    int stroke = isToday ? ACCENT : BORDER;
+                    boolean hol = isHoliday(date);
+                    int bg = isToday ? iconBg()
+                            : hol ? blend(RED, BG, themeDark ? 0.18f : 0.10f) : BG;
+                    int stroke = isToday ? ACCENT : hol ? RED : BORDER;
                     cell.setBackground(roundBg(bg, stroke, 12));
-                    TextView dv = tv(bnNum(String.valueOf(day)), 13.5f, isToday,
-                            isToday ? ACCENT2 : TEXT);
+                    TextView dv = tv((hol ? "🏖️" : "") + bnNum(String.valueOf(day)),
+                            13.5f, isToday || hol,
+                            isToday ? ACCENT2 : hol ? RED : TEXT);
                     dv.setGravity(Gravity.CENTER);
                     cell.addView(dv);
                     TextView av = tv(expV > 0 ? "-" + num(expV)
@@ -5682,8 +5932,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             c.addView(rowV);
         }
         gap(c, 4);
-        c.addView(tv(t("লাল/হলুদ সংখ্যা = সেই দিনের খরচ, সবুজ = আয়। দিনে চাপ দিলে বিস্তারিত।",
-                "Red/amber = that day's expense, green = income. Tap a day for details."),
+        c.addView(tv(t("🏖️ = সাপ্তাহিক ছুটি (" + weeklyHolidaysLabel() + ")। লাল/হলুদ সংখ্যা = সেই দিনের খরচ, সবুজ = আয়। দিনে চাপ দিলে বিস্তারিত।",
+                "🏖️ = weekly holiday (" + weeklyHolidaysLabel() + "). Red/amber = that day's expense, green = income. Tap a day for details."),
                 11.5f, false, MUTED));
         double monthExp = db().sumBdt("expense", monthStart(calMonth), monthEnd(calMonth));
         double monthInc = db().sumBdt("income", monthStart(calMonth), monthEnd(calMonth));
@@ -5713,6 +5963,72 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         Button useBalance = btn(t("💰 খাতার মোট ব্যালেন্স বসান (", "💰 Use total balance (")
                 + money(balance) + ")", false);
         head.addView(useBalance, lpW());
+
+        // v2.5: Hijri zakat reminder
+        LinearLayout rem = card(root);
+        rem.addView(tv(t("🌙 যাকাতের Reminder (হিজরি তারিখ)", "🌙 Zakat Reminder (Hijri date)"),
+                15.5f, true, TEXT));
+        gap(rem, 4);
+        rem.addView(tv(t("আজ: ", "Today: ") + HijriUtil.formatToday(bn())
+                + t("। চাঁদ দেখার উপর ভিত্তি করে স্থানীয় তারিখ একদিন এদিক-ওদিক হতে পারে।",
+                    ". Local moon sighting can shift the date by a day."),
+                12.5f, false, MUTED));
+        int zMonth = sp().getInt("zakat_reminder_month", 9);
+        int zDay = sp().getInt("zakat_reminder_day", 1);
+        int zBefore = sp().getInt("zakat_reminder_before", 7);
+        java.time.chrono.HijrahDate nextZ = HijriUtil.nextOccurrence(zMonth, zDay);
+        long zDays = HijriUtil.daysUntil(nextZ);
+        gap(rem, 6);
+        rem.addView(tv(t("পরের যাকাতের তারিখ: ", "Next zakat date: ")
+                + HijriUtil.format(nextZ, bn())
+                + " (" + HijriUtil.toGregorian(nextZ) + ") • "
+                + (zDays == 0 ? t("আজকেই", "today")
+                        : bnNum(String.valueOf(zDays)) + t(" দিন বাকি", " days left")),
+                13, true, GOLD2));
+        toggleRow(rem, "🔔", t("যাকাতের Reminder চালু", "Zakat reminder on"),
+                t("হিজরি তারিখ এলেই জানিয়ে দেবে", "Notifies you on your Hijri date"),
+                sp().getBoolean("zakat_reminder_on", false), () -> {
+                    sp().edit().putBoolean("zakat_reminder_on",
+                            !sp().getBoolean("zakat_reminder_on", false)).apply();
+                    try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+                    render();
+                });
+        String[] monthNames = bn() ? HijriUtil.MONTHS_BN : HijriUtil.MONTHS_EN;
+        settingRow(rem, "🌙", t("হিজরি মাস", "Hijri month"), "",
+                monthNames[Math.max(1, Math.min(12, zMonth)) - 1],
+                () -> showPicker(t("হিজরি মাস বেছে নিন", "Pick Hijri month"),
+                        monthNames, zMonth - 1, idx -> {
+                            sp().edit().putInt("zakat_reminder_month", idx + 1)
+                                    .remove("zakat_reminder_last_year").apply();
+                            render();
+                        }));
+        String[] dayNames = new String[30];
+        for (int i = 0; i < 30; i++) dayNames[i] = bnNum(String.valueOf(i + 1));
+        settingRow(rem, "📅", t("হিজরি তারিখ (দিন)", "Hijri day"), "",
+                bnNum(String.valueOf(zDay)),
+                () -> showPicker(t("হিজরি তারিখ বেছে নিন", "Pick Hijri day"),
+                        dayNames, zDay - 1, idx -> {
+                            sp().edit().putInt("zakat_reminder_day", idx + 1)
+                                    .remove("zakat_reminder_last_year").apply();
+                            render();
+                        }));
+        int[] beforeOpts = {0, 1, 7, 30};
+        String[] beforeLabels = {t("সেদিনই", "On the day"),
+                t("১ দিন আগে", "1 day before"), t("৭ দিন আগে", "7 days before"),
+                t("৩০ দিন আগে", "30 days before")};
+        int beforeSel = 2;
+        for (int i = 0; i < beforeOpts.length; i++)
+            if (beforeOpts[i] == zBefore) beforeSel = i;
+        final int beforeSelF = beforeSel;
+        settingRow(rem, "⏰", t("কতদিন আগে জানাবে", "Remind me"), "",
+                beforeLabels[beforeSelF],
+                () -> showPicker(t("কতদিন আগে জানাবে", "Remind me"),
+                        beforeLabels, beforeSelF, idx -> {
+                            sp().edit().putInt("zakat_reminder_before",
+                                    beforeOpts[idx])
+                                    .remove("zakat_reminder_last_year").apply();
+                            render();
+                        }));
 
         LinearLayout form = card(root);
         String[][] fields = {
@@ -5870,7 +6186,12 @@ bal.setOnClickListener(v -> goRoot("accounts"));
     }
     String csvCell(String s) {
         if (s == null) s = "";
-        if (s.contains(",") || s.contains("\"") || s.contains("\n"))
+        // Neutralize spreadsheet formula injection.
+        String trimmed = s.trim();
+        if (!trimmed.isEmpty() && "=+-@\t\r".indexOf(trimmed.charAt(0)) >= 0)
+            s = "'" + s;
+        if (s.contains(",") || s.contains("\"") || s.contains("\n")
+                || s.contains("\r"))
             return "\"" + s.replace("\"", "\"\"") + "\"";
         return s;
     }
@@ -5881,6 +6202,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                         monthStart(reportMonth), monthEnd(reportMonth)));
                 Collections.reverse(txns);
                 StringBuilder sb = new StringBuilder();
+                sb.append("\uFEFF"); // UTF-8 BOM so Bangla opens right in Excel
                 sb.append("Date,Type,Category,Account,To Account,Amount,Currency,Rate,Amount BDT,Note,Member\n");
                 for (Db.Txn tx : txns) {
                     sb.append(csvCell(iso(tx.date))).append(',')
@@ -6065,9 +6387,14 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         Button delRead = btn(t("পড়াগুলো মুছুন", "Delete read"), false);
         delRead.setTextSize(ts(12.5f));
         delRead.setOnClickListener(v -> {
+            java.util.List<Db.Notif> snapshot = new java.util.ArrayList<>();
+            for (Db.Notif x : db().listNotifs()) if (x.read != 0) snapshot.add(x);
             int n = db().deleteReadNotifs();
-            toast(bnNum(String.valueOf(n)) + t("টি মুছে ফেলা হয়েছে।", " deleted."));
             render();
+            showUndo(bnNum(String.valueOf(n)) + t("টি মুছে ফেলা হয়েছে।", " deleted."),
+                    () -> { boolean ok = true;
+                        for (Db.Notif x : snapshot) ok &= db().restoreNotif(x);
+                        return ok; });
         });
         br.addView(delRead, lpWeight());
         gapH(br, 7);
@@ -6077,7 +6404,15 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         delAll.setOnClickListener(v -> confirmDialog(
                 t("সব নোটিফিকেশন মুছবেন?", "Delete all notifications?"),
                 t("সব নোটিফিকেশন মুছে যাবে।", "All notifications will be deleted."),
-                () -> { db().deleteAllNotifs(); render(); }));
+                () -> {
+                    java.util.List<Db.Notif> snapshot = db().listNotifs();
+                    db().deleteAllNotifs(); render();
+                    showUndo(t("সব নোটিফিকেশন মুছে ফেলা হয়েছে।",
+                            "All notifications deleted."),
+                            () -> { boolean ok = true;
+                        for (Db.Notif x : snapshot) ok &= db().restoreNotif(x);
+                        return ok; });
+                }));
         br.addView(delAll, lpWeight());
         head.addView(br, lpW());
         if (notifs.isEmpty()) {
@@ -6106,7 +6441,11 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             }
             Button del = btn("🗑️", false);
             del.setTextSize(ts(13));
-            del.setOnClickListener(v -> { db().deleteNotif(n.id); render(); });
+            del.setOnClickListener(v -> {
+                db().deleteNotif(n.id); render();
+                showUndo(t("নোটিফিকেশন মুছে ফেলা হয়েছে।", "Notification deleted."),
+                        () -> db().restoreNotif(n));
+            });
             line.addView(del);
             c.addView(line, lpW());
             c.setOnClickListener(v -> {
@@ -6133,8 +6472,14 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         return t("দাম হালনাগাদ: ", "Updated ") + when;
     }
     boolean ratesFetching = false;
+    long lastRateAttempt = 0;
     void refreshRates(boolean announce) {
         if (ratesFetching) return;
+        // Backoff: automatic refresh at most every 10 minutes, so a
+        // failed (offline) fetch cannot loop render->fetch->render.
+        if (!announce && System.currentTimeMillis() - lastRateAttempt < 600_000L)
+            return;
+        lastRateAttempt = System.currentTimeMillis();
         ratesFetching = true;
         if (announce) toast(t("💱 লাইভ দাম আনা হচ্ছে…", "💱 Fetching live prices…"));
         CurrencyRates.fetchAll(this, (ok, updated, error) -> {
@@ -6289,8 +6634,9 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         c.addView(tv(t("দাম অফলাইনে শেষ আনা (cached) দামই ব্যবহার হয়। কোনো মুদ্রার দাম ভুল মনে হলে ⋯ থেকে হাতে বসিয়ে (Manual override) রাখতে পারবেন।",
                 "Offline, the last cached price is used. If a price looks wrong, set a manual override from ⋯."),
                 11.5f, false, MUTED));
-        // fetch on open if stale
-        if (CurrencyRates.isStale(this) && !ratesFetching)
+        // fetch on open if stale (respecting the auto-refresh toggle)
+        if (CurrencyRates.autoRefreshOn(this)
+                && CurrencyRates.isStale(this) && !ratesFetching)
             handler.postDelayed(() -> refreshRates(false), 400);
     }
     void currencyMenuDialog(CurrencyRates.Cur cur) {
@@ -6508,6 +6854,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         return v;
     }
     String initials(String name) {
+        if (name == null || name.trim().isEmpty()) return "👤";
         String[] parts = name.trim().split("\\s+");
         String s = parts[0].substring(0, 1).toUpperCase(Locale.US);
         if (parts.length > 1)
@@ -6618,7 +6965,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
     String memberId() {
         String seed = Gold.username(this);
         if (seed.isEmpty()) seed = Prefs.name(this);
-        int h = Math.abs((seed + "|myexpense").hashCode());
+        int h = ((seed + "|myexpense").hashCode()) & 0x7fffffff;
         return String.format(Locale.US, "ME %04d %04d", h % 10000, (h / 10000) % 10000);
     }
     class MemberCardView extends View {
@@ -6648,6 +6995,126 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         return Color.rgb(Math.min(255, (int) (Color.red(color) * f)),
                 Math.min(255, (int) (Color.green(color) * f)),
                 Math.min(255, (int) (Color.blue(color) * f)));
+    }
+    // Realistic shiny gold badge: metallic gradient, bevel, gloss,
+    // sparkle and a drawn crown (not an emoji), like the approved mockup.
+    void drawGoldBadge(Canvas c, RectF r, String label) {
+        float u = r.height() / 30f;
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        RectF shadow = new RectF(r.left, r.top + 2.2f * u, r.right, r.bottom + 2.2f * u);
+        p.setColor(Color.argb(95, 0, 0, 0));
+        c.drawRoundRect(shadow, r.height() / 2, r.height() / 2, p);
+        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
+                new int[]{Color.parseColor("#FFF6BF"), Color.parseColor("#F7DC7A"),
+                        Color.parseColor("#D9A92E"), Color.parseColor("#8A5A08"),
+                        Color.parseColor("#F3D36B")},
+                new float[]{0f, 0.28f, 0.58f, 0.82f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+        p.setShader(null);
+        // gloss sweep across the top half
+        c.save();
+        android.graphics.Path clip = new android.graphics.Path();
+        clip.addRoundRect(r, r.height() / 2, r.height() / 2,
+                android.graphics.Path.Direction.CW);
+        c.clipPath(clip);
+        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.centerY(),
+                Color.argb(190, 255, 255, 255), Color.argb(0, 255, 255, 255),
+                android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(r.left, r.top, r.right, r.centerY() + 2 * u, p);
+        p.setShader(null);
+        p.setColor(Color.argb(70, 255, 255, 255));
+        android.graphics.Path shine = new android.graphics.Path();
+        shine.moveTo(r.left + r.width() * 0.55f, r.top);
+        shine.lineTo(r.left + r.width() * 0.72f, r.top);
+        shine.lineTo(r.left + r.width() * 0.52f, r.bottom);
+        shine.lineTo(r.left + r.width() * 0.38f, r.bottom);
+        shine.close();
+        c.drawPath(shine, p);
+        c.restore();
+        // bevel strokes
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.5f * u);
+        p.setColor(Color.parseColor("#7A4D05"));
+        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+        RectF inner = new RectF(r.left + 2 * u, r.top + 2 * u,
+                r.right - 2 * u, r.bottom - 2 * u);
+        p.setStrokeWidth(1f * u);
+        p.setColor(Color.argb(220, 255, 246, 191));
+        c.drawRoundRect(inner, inner.height() / 2, inner.height() / 2, p);
+        p.setStyle(Paint.Style.FILL);
+        // crown
+        float cx = r.left + 17 * u, cy = r.centerY();
+        android.graphics.Path crown = new android.graphics.Path();
+        crown.moveTo(cx - 9 * u, cy + 6 * u);
+        crown.lineTo(cx - 10 * u, cy - 5 * u);
+        crown.lineTo(cx - 4 * u, cy - 1 * u);
+        crown.lineTo(cx, cy - 8 * u);
+        crown.lineTo(cx + 4 * u, cy - 1 * u);
+        crown.lineTo(cx + 10 * u, cy - 5 * u);
+        crown.lineTo(cx + 9 * u, cy + 6 * u);
+        crown.close();
+        p.setShader(new android.graphics.LinearGradient(cx, cy - 9 * u, cx, cy + 8 * u,
+                new int[]{Color.parseColor("#FFF3A6"), Color.parseColor("#C98A12")},
+                null, android.graphics.Shader.TileMode.CLAMP));
+        c.drawPath(crown, p);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.1f * u);
+        p.setColor(Color.parseColor("#6B4303"));
+        c.drawPath(crown, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.parseColor("#FFF6BF"));
+        c.drawCircle(cx - 10 * u, cy - 7 * u, 2 * u, p);
+        c.drawCircle(cx, cy - 10 * u, 2.3f * u, p);
+        c.drawCircle(cx + 10 * u, cy - 7 * u, 2 * u, p);
+        p.setColor(Color.parseColor("#B91C1C"));
+        c.drawCircle(cx, cy + 2.5f * u, 2 * u, p);
+        p.setColor(Color.parseColor("#0F766E"));
+        c.drawCircle(cx - 5.5f * u, cy + 3.5f * u, 1.5f * u, p);
+        c.drawCircle(cx + 5.5f * u, cy + 3.5f * u, 1.5f * u, p);
+        // embossed label
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(11.5f * u);
+        float tx = r.left + 32 * u;
+        float ty = r.centerY() + 4.2f * u;
+        p.setColor(Color.argb(170, 255, 248, 210));
+        c.drawText(label, tx, ty + 1 * u, p);
+        p.setColor(Color.parseColor("#4A2C00"));
+        c.drawText(label, tx, ty, p);
+        // sparkle
+        float sx = r.right - 9 * u, sy = r.top + 7 * u;
+        p.setColor(Color.WHITE);
+        android.graphics.Path star = new android.graphics.Path();
+        star.moveTo(sx, sy - 4 * u); star.lineTo(sx + 1.2f * u, sy - 1.2f * u);
+        star.lineTo(sx + 4 * u, sy); star.lineTo(sx + 1.2f * u, sy + 1.2f * u);
+        star.lineTo(sx, sy + 4 * u); star.lineTo(sx - 1.2f * u, sy + 1.2f * u);
+        star.lineTo(sx - 4 * u, sy); star.lineTo(sx - 1.2f * u, sy - 1.2f * u);
+        star.close();
+        c.drawPath(star, p);
+    }
+    float goldBadgeWidth(String label, float heightPx) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        float u = heightPx / 30f;
+        p.setTextSize(11.5f * u);
+        return 32 * u + p.measureText(label) + 15 * u;
+    }
+    class GoldBadgeView extends View {
+        final String label;
+        GoldBadgeView(String label) {
+            super(MainActivity.this);
+            this.label = label;
+            setContentDescription(label);
+        }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int h = dp(34);
+            int w = Math.round(goldBadgeWidth(label, h));
+            setMeasuredDimension(w, h);
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            drawGoldBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3), label);
+        }
     }
     void drawMemberCard(Canvas c, float w, float h, boolean back) {
         float u = w / 360f; // design units
@@ -6696,20 +7163,13 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         p.setTextSize(9.5f * u); p.setColor(Color.parseColor("#F0D98C"));
         c.drawText(t("হিসাব সহজে, খরচ বুঝে", "TRACK EASILY · SPEND WISELY"),
                 pad + 56 * u, pad + 37 * u, p);
-        // badge pill top-right
-        String badge = isGold() ? "👑 GOLD · VERIFIED ✔"
-                : t("সদস্য", "MEMBER");
-        p.setTextSize(9.5f * u); p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        float bw = p.measureText(badge) + 20 * u;
-        RectF br = new RectF(w - pad - bw, pad, w - pad, pad + 24 * u);
-        p.setColor(Color.argb(46, 212, 175, 55));
-        c.drawRoundRect(br, 12 * u, 12 * u, p);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.2f * u);
-        p.setColor(Color.parseColor("#D4AF37"));
-        c.drawRoundRect(br, 12 * u, 12 * u, p);
-        p.setStyle(Paint.Style.FILL); p.setColor(Color.parseColor("#F0D98C"));
-        p.setTextAlign(Paint.Align.CENTER);
-        c.drawText(badge, br.centerX(), br.centerY() + 3.5f * u, p);
+        // realistic shiny gold badge pill top-right (v2.5)
+        String badge = isGold() ? "Gold Member" : t("সদস্য", "Member");
+        float bh = 30 * u;
+        float bw = goldBadgeWidth(badge, bh);
+        RectF br = new RectF(w - pad - bw, pad - 2 * u, w - pad, pad - 2 * u + bh);
+        drawGoldBadge(c, br, badge);
+        p.setStyle(Paint.Style.FILL);
         p.setTextAlign(Paint.Align.LEFT);
         if (!back) drawCardFront(c, w, h, u, pad, p);
         else drawCardBack(c, w, h, u, pad, p);
@@ -6776,8 +7236,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         String name = Prefs.isNameSet(this) ? Prefs.name(this)
                 : t("নাম বসান", "Your name");
         if (isGold()) name += " ✔";
-        p.setTextSize(14.5f * u);
-        c.drawText(ellipsize(p, name, w * 0.52f), pad + 74 * u, y + 20 * u, p);
+        p.setTextSize(18.5f * u);
+        c.drawText(ellipsize(p, name, w * 0.50f), pad + 74 * u, y + 21 * u, p);
         p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
         p.setTextSize(10.5f * u); p.setColor(Color.parseColor("#F0D98C"));
         String un = Gold.username(this);
@@ -7009,12 +7469,23 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         hr.addView(avatarView(72));
         gapH(hr, 14);
         LinearLayout mid = col();
-        mid.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
-                : t("নাম বসান", "Add your name"), 20, true, TEXT));
+        LinearLayout detailNameRow = row();
+        detailNameRow.setGravity(Gravity.CENTER_VERTICAL);
+        TextView detailName = tv(Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("নাম বসান", "Add your name"), 24, true, TEXT);
+        detailName.setSingleLine(true);
+        detailName.setMaxWidth(dp(isGold() ? 150 : 230));
+        detailName.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        detailNameRow.addView(detailName);
+        if (isGold()) {
+            gapH(detailNameRow, 7);
+            detailNameRow.addView(new GoldBadgeView("Gold Member"));
+        }
+        mid.addView(detailNameRow, lpW());
         if (!Gold.username(this).isEmpty())
             mid.addView(tv("@" + Gold.username(this), 13, true, GOLD2));
         mid.addView(tv(isGold()
-                ? "👑 Gold Member • Verified ✔"
+                ? t("Verified ✔ — সব premium feature চালু", "Verified ✔ — all premium features on")
                 : t("সাধারণ Member", "Free Member"), 12.5f, true, GOLD2));
         hr.addView(mid, lpWeight());
         head.addView(hr, lpW());
@@ -7058,11 +7529,58 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 "Name, photo, email and phone are fully optional — nothing is pre-filled, and they stay on your phone."),
                 11.5f, false, MUTED));
     }
+    void profileIdentityHeader(LinearLayout root) {
+        // v2.5: big bold name like the mockup, realistic gold badge beside it
+        LinearLayout head = card(root);
+        head.setBackground(cardBg(22));
+        head.setGravity(Gravity.CENTER_HORIZONTAL);
+        head.addView(avatarView(88));
+        gap(head, 10);
+        LinearLayout nameRow = row();
+        nameRow.setGravity(Gravity.CENTER);
+        TextView nameTv = tv(Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("আপনার নাম", "Your name"), 27, true, TEXT);
+        nameTv.setSingleLine(true);
+        nameTv.setMaxWidth(dp(isGold() ? 185 : 300));
+        nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        nameRow.addView(nameTv);
+        if (isGold()) {
+            gapH(nameRow, 8);
+            nameRow.addView(new GoldBadgeView("Gold Member"));
+        }
+        head.addView(nameRow, lpW());
+        String email = sp().getString("profile_email", "");
+        String phone = sp().getString("profile_phone", "");
+        String un = Gold.username(this);
+        if (!un.isEmpty()) {
+            gap(head, 3);
+            head.addView(tv("@" + un, 13.5f, true, GOLD2));
+        }
+        if (!email.isEmpty()) {
+            gap(head, 3);
+            head.addView(tv("✉️ " + email, 13, false, MUTED));
+        }
+        if (!phone.isEmpty()) {
+            gap(head, 2);
+            head.addView(tv("☎️ " + phone, 13, false, MUTED));
+        }
+        if (!isGold()) {
+            gap(head, 10);
+            GoldBadgeView premium = new GoldBadgeView("Gold Member");
+            premium.setOnClickListener(v -> go("gold"));
+            head.addView(premium);
+            gap(head, 4);
+            head.addView(tv(t("Verified badge আর premium feature পেতে চাপ দিন",
+                    "Tap for the Verified badge & premium features"),
+                    11.5f, false, MUTED));
+        }
+    }
     void screenProfile(LinearLayout root) {
         String month = thisMonth();
         String email = sp().getString("profile_email", "");
         String phone = sp().getString("profile_phone", "");
 
+        profileIdentityHeader(root);
         // v2.4: beautiful member card (small edit icon, no big button)
         memberCardSection(root);
         if (profileEditing) {
@@ -7177,7 +7695,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                     "Tap here for the Verified badge & all premium features"),
                 12, false, MUTED));
         goldRow.addView(goldMid, lpWeight());
-        goldRow.addView(pill(isGold() ? "✔ Verified" : "🔒 Premium"));
+        goldRow.addView(new GoldBadgeView(isGold() ? "Gold Member" : "Premium"));
         gapH(goldRow, 4);
         goldRow.addView(tv("›", 24, true, GOLD));
         goldCard.addView(goldRow, lpW());
@@ -8301,6 +8819,10 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                                 render();
                             });
                 });
+        settingRow(more, "🏖️", t("সাপ্তাহিক ছুটি", "Weekly holidays"),
+                t("একাধিক দিন বেছে নেওয়া যাবে — Calendar ও সাপ্তাহিক Analysis-এ চিহ্নিত থাকবে",
+                        "Pick multiple days — marked in Calendar & weekly analysis"),
+                weeklyHolidaysLabel(), this::pickWeeklyHolidays);
         settingRow(more, "💱", t("প্রধান মুদ্রা (Main Currency)", "Main Currency"),
                 t("হিসাবের মূল মুদ্রা", "Base currency for totals"),
                 Prefs.currency(this),
@@ -8400,17 +8922,17 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         settingRow(more, "🗑️", t("সব তথ্য মুছে ফেলুন", "Delete all data"),
                 t("Password লাগবে — ফিরিয়ে আনা যাবে না",
                         "Password required — cannot be undone"),
-                "", () -> inputDialogChecked(t("নিশ্চিত করতে Password দিন", "Enter password to confirm"),
-                        "", false, v -> {
-                            if (!pinMatches(v))
-                                return t("❌ Password মেলেনি। কিছুই মোছা হয়নি।",
-                                        "❌ Wrong password. Nothing was deleted.");
-                            confirmDialog(t("সব তথ্য মুছবেন?", "Delete all data?"),
-                                    t("সব হিসাব, খাতা, খাত, Budget, লক্ষ্য, দেনা, রসিদের ছবি, নাম-ছবি, নিজের মুদ্রা — সব মুছে যাবে। শুধু Password আর Gold Member activation থাকবে। Backup না থাকলে ফিরিয়ে আনা যাবে না।",
-                                            "Everything goes: entries, accounts, categories, budgets, goals, debts, receipt photos, name/photo, custom currencies. Only your password and Gold activation stay. No backup = no way back."),
-                                    this::wipeAllData);
-                            return null;
-                        }));
+                "", () -> {
+                    Runnable confirmWipe = () -> confirmDialog(
+                            t("সব তথ্য মুছবেন?", "Delete all data?"),
+                            t("সব হিসাব, খাতা, খাত, Budget, লক্ষ্য, দেনা, রসিদের ছবি, নাম-ছবি, নিজের মুদ্রা — সব মুছে যাবে। শুধু Password আর Gold Member activation থাকবে। Backup না থাকলে ফিরিয়ে আনা যাবে না।",
+                                    "Everything goes: entries, accounts, categories, budgets, goals, debts, receipt photos, name/photo, custom currencies. Only your password and Gold activation stay. No backup = no way back."),
+                            this::wipeAllData);
+                    if (pinSet()) verifyPasswordThen(
+                            t("নিশ্চিত করতে Password দিন", "Enter password to confirm"),
+                            confirmWipe);
+                    else confirmWipe.run(); // no password set: confirm only
+                });
 
         // backup
         LinearLayout bk = card(root);
@@ -8422,6 +8944,9 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         settingRow(bk, "💾", t("Backup বের করুন (Export)", "Export Backup"),
                 t("সব হিসাব ফাইলে সেভ করুন", "Save all data to a file"), "",
                 this::exportBackup);
+        settingRow(bk, "🔐", t("Password দিয়ে Encrypted Backup", "Encrypted Backup (password)"),
+                t("Password ছাড়া কেউ Backup পড়তে পারবে না", "Nobody can read it without the password"), "",
+                this::exportEncryptedBackup);
         settingRow(bk, "📂", t("Backup ফিরিয়ে আনুন (Import)", "Import Backup"),
                 t("আগের Backup ফাইল থেকে হিসাব ফেরত আনুন", "Restore from a backup file"),
                 "", this::importBackup);
@@ -8660,6 +9185,58 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             externalIntent = false;
             toast(t("ফাইল সেভ করা যাচ্ছে না।", "Cannot save file."));
         }
+    }
+    void exportEncryptedBackup() {
+        LinearLayout box = col(); pad(box, 20, 8, 20, 0);
+        box.addView(tv(t("এই Password দিয়ে Backup ফাইল lock হবে। Password ভুলে গেলে Backup আর খোলা যাবে না — নিরাপদ জায়গায় লিখে রাখুন।",
+                "This password locks the backup file. If you forget it, the backup cannot be opened — keep it somewhere safe."),
+                12.5f, false, MUTED));
+        gap(box, 10);
+        fieldLabel(box, t("Backup Password (কমপক্ষে ৬ অক্ষর)", "Backup password (at least 6 characters)"));
+        EditText pw = input(t("Password লিখুন", "Enter password"), "", false);
+        pw.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(pw, lpW());
+        gap(box, 10);
+        fieldLabel(box, t("আবার একই Password", "Same password again"));
+        EditText pw2 = input(t("আবার লিখুন", "Enter again"), "", false);
+        pw2.setInputType(InputType.TYPE_CLASS_TEXT
+                | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        box.addView(pw2, lpW());
+        TextView err = tv("", 12.5f, true, RED);
+        err.setVisibility(View.GONE);
+        gap(box, 8); box.addView(err, lpW());
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("🔐 Encrypted Backup", "🔐 Encrypted Backup"))
+                .setView(box)
+                .setPositiveButton(t("ফাইল সেভ করুন", "Save file"), null)
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String p1 = pw.getText().toString();
+            String p2 = pw2.getText().toString();
+            String error = p1.length() < 6
+                    ? t("Password কমপক্ষে ৬ অক্ষর হতে হবে।", "Password must be at least 6 characters.")
+                    : !p1.equals(p2)
+                    ? t("দুই Password মেলেনি।", "Passwords do not match.") : null;
+            if (error != null) {
+                err.setText("⚠️ " + error); err.setVisibility(View.VISIBLE);
+                return;
+            }
+            pendingBackupPassword = p1;
+            dlg.dismiss();
+            Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            i.setType("application/json");
+            i.putExtra(Intent.EXTRA_TITLE,
+                    BackupUtil.suggestedEncryptedBackupName());
+            externalIntent = true;
+            try { startActivityForResult(i, REQ_EXPORT_ENC); }
+            catch (Exception e) {
+                externalIntent = false;
+                pendingBackupPassword = "";
+                toast(t("ফাইল সেভ করা যাচ্ছে না।", "Cannot save file."));
+            }
+        });
     }
     void importBackup() {
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
@@ -8910,7 +9487,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         Calendar now = Calendar.getInstance();
         String weekKey = weekStartDate(today());
         if (!weekKey.equals(sp().getString("summary_week_done", ""))) {
-            String from = addDays(today(), -7);
+            String from = addDays(today(), -6);
             double inc = db().sumBdt("income", from, today());
             double exp = db().sumBdt("expense", from, today());
             if (inc > 0 || exp > 0) {
@@ -9024,10 +9601,10 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 t("মাসিক লক্ষ্য, badge, streak, graph, আয়ের % সঞ্চয়, সেরা মাস, জরুরি তহবিল",
                         "Monthly goal, badge, streak, graph, % of income, best month, emergency fund"), "savings");
         featureRow(c, "👤", t("Profile", "Profile"),
-                t("সুন্দর Member Card (চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details, Gold Member উপরে",
-                        "Beautiful member card (tap to flip, colours, download/share), small edit icon, Profile Details in Settings, Gold Member near the top"), "profile");
+                t("বড় bold নামের পাশে ঝকঝকে সোনালি Gold Member badge, সুন্দর Member Card (চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details",
+                        "Shiny gold Gold Member badge beside your big bold name, beautiful member card (tap to flip, colours, download/share), small edit icon, Profile Details in Settings"), "profile");
         featureRow(c, "🕌", t("👑 যাকাত হিসাব", "👑 Zakat Calculator"),
-                t("নিসাবসহ ২.৫% হিসাব", "2.5% with nisab check"), "zakat");
+                t("নিসাবসহ ২.৫% হিসাব, হিজরি তারিখে যাকাতের Reminder", "2.5% with nisab check, Hijri-date zakat reminder"), "zakat");
         featureRow(c, "🌙", t("👑 ঈদ ও রমজান বাজেট", "👑 Eid & Ramadan Budget"),
                 t("ঈদ/রমজানের আলাদা বাজেট পরিকল্পনা", "Separate Eid/Ramadan budget planning"), "savings");
         featureRow(c, "👨‍👩‍👧", t("👑 পরিবারের সদস্য অনুযায়ী হিসাব", "👑 Family member tracking"),
@@ -9042,8 +9619,14 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 t("মাসের খরচ এক নজরে, দ্রুত হিসাব যোগ; 👑 Balance-সহ সব ধরন",
                         "Month spending at a glance, quick add; 👑 all types incl. balance"), "settings");
         featureRow(c, "💾", "Backup",
-                t("Export/Import সবার জন্য; 👑 Auto Backup Folder, নিজে নিজে backup",
-                        "Export/import for everyone; 👑 auto-backup folder"), "settings");
+                t("Export/Import সবার জন্য, Password দিয়ে Encrypted Backup; 👑 Auto Backup Folder",
+                        "Export/import for everyone, password-encrypted backup; 👑 auto-backup folder"), "settings");
+        featureRow(c, "↩️", t("মুছলে ফিরিয়ে আনা (Undo)", "Undo Delete"),
+                t("হিসাব, খাতা, খাত, Budget, লক্ষ্য, দেনা মুছলে ৮ সেকেন্ডের মধ্যে ফিরিয়ে আনা যাবে",
+                        "Deleted entries, accounts, categories, budgets, goals & debts can be restored within 8 seconds"), "history");
+        featureRow(c, "🏖️", t("সাপ্তাহিক ছুটি", "Weekly holidays"),
+                t("একাধিক দিন (শুক্র/শনি ইত্যাদি) বেছে নিন — Calendar ও সাপ্তাহিক Analysis-এ 🏖️ চিহ্ন থাকবে",
+                        "Pick multiple days (Fri/Sat etc.) — marked 🏖️ in Calendar & weekly analysis"), "settings");
         featureRow(c, "🎨", t("Theme ও সাজ", "Themes & Appearance"),
                 t("Dark/Mid/Light/System, Accent Color (👑 সোনালি), Text Size, বাংলা/English, সংখ্যা ও তারিখের ধরন",
                         "Dark/Mid/Light/System, accent colour (👑 gold), text size, Bangla/English, number & date formats"), "settings");
@@ -9298,40 +9881,25 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 }).start();
                 break;
             }
+            case REQ_EXPORT_ENC: {
+                String pw = pendingBackupPassword;
+                pendingBackupPassword = "";
+                if (uri == null || pw.isEmpty()) return;
+                new Thread(() -> {
+                    boolean ok = BackupUtil.exportEncryptedToUri(this, uri, pw);
+                    handler.post(() -> toastLong(ok
+                            ? t("✅ Encrypted Backup সেভ হয়েছে। Password মনে রাখুন।",
+                                    "✅ Encrypted backup saved. Remember the password.")
+                            : t("Encrypted Backup সেভ করা যায়নি।",
+                                    "Could not save encrypted backup.")));
+                }).start();
+                break;
+            }
             case REQ_IMPORT: {
                 if (uri == null) return;
                 new Thread(() -> {
                     String text = BackupUtil.readUri(this, uri);
-                    handler.post(() -> {
-                        if (text == null
-                                || BackupUtil.validateBackupJson(text) != null) {
-                            toastLong(t("এই ফাইলটা My Expense-এর Backup নয়।",
-                                    "This file is not a My Expense backup."));
-                            return;
-                        }
-                        BackupUtil.Summary s = BackupUtil.summarize(text);
-                        confirmDialog(t("Backup ফিরিয়ে আনবেন?", "Restore this backup?"),
-                                t("বর্তমান সব হিসাব বদলে Backup-এর হিসাব আসবে।\n\nখাতা: ",
-                                        "Current data will be replaced by the backup.\n\nAccounts: ")
-                                        + bnNum(String.valueOf(s.accounts))
-                                        + t("টি • হিসাব: ", " • Entries: ")
-                                        + bnNum(String.valueOf(s.txns))
-                                        + t("টি • Budget: ", " • Budgets: ")
-                                        + bnNum(String.valueOf(s.budgets))
-                                        + t("টি", ""),
-                                () -> new Thread(() -> {
-                                    boolean ok = BackupUtil.importJson(this, text);
-                                    handler.post(() -> {
-                                        toastLong(ok
-                                                ? t("✅ Backup ফিরিয়ে আনা হয়েছে।",
-                                                        "✅ Backup restored.")
-                                                : t("Backup ফিরিয়ে আনা যায়নি।",
-                                                        "Could not restore backup."));
-                                        if (ok) { stack.clear(); screen = "home"; }
-                                        render();
-                                    });
-                                }).start());
-                    });
+                    handler.post(() -> handleImportText(text));
                 }).start();
                 break;
             }
@@ -9347,6 +9915,74 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 break;
             }
         }
+    }
+    void handleImportText(String text) {
+        if (text == null || BackupUtil.validateBackupJson(text) != null) {
+            toastLong(t("এই ফাইলটা My Expense-এর Backup নয়।",
+                    "This file is not a My Expense backup."));
+            return;
+        }
+        if (BackupUtil.isEncryptedBackup(text)) {
+            LinearLayout box = col(); pad(box, 20, 8, 20, 0);
+            box.addView(tv(t("এই Backup Password দিয়ে lock করা। খুলতে Password দিন।",
+                    "This backup is password-locked. Enter the password to open it."),
+                    12.5f, false, MUTED));
+            gap(box, 10);
+            EditText pw = input(t("Backup Password", "Backup password"), "", false);
+            pw.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+            box.addView(pw, lpW());
+            TextView err = tv("", 12.5f, true, RED);
+            err.setVisibility(View.GONE);
+            gap(box, 8); box.addView(err, lpW());
+            AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                    .setTitle(t("🔐 Encrypted Backup", "🔐 Encrypted Backup"))
+                    .setView(box)
+                    .setPositiveButton(t("খুলুন", "Unlock"), null)
+                    .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String password = pw.getText().toString();
+                new Thread(() -> {
+                    String plain = BackupUtil.decryptBackupJson(text, password);
+                    handler.post(() -> {
+                        if (plain == null) {
+                            err.setText(t("⚠️ Password মেলেনি। আবার চেষ্টা করুন।",
+                                    "⚠️ Wrong password. Try again."));
+                            err.setVisibility(View.VISIBLE);
+                            return;
+                        }
+                        dlg.dismiss();
+                        confirmRestoreBackup(plain);
+                    });
+                }).start();
+            });
+            return;
+        }
+        confirmRestoreBackup(text);
+    }
+    void confirmRestoreBackup(String text) {
+        BackupUtil.Summary s = BackupUtil.summarize(text);
+        confirmDialog(t("Backup ফিরিয়ে আনবেন?", "Restore this backup?"),
+                t("বর্তমান সব হিসাব বদলে Backup-এর হিসাব আসবে।\n\nখাতা: ",
+                        "Current data will be replaced by the backup.\n\nAccounts: ")
+                        + bnNum(String.valueOf(s.accounts))
+                        + t("টি • হিসাব: ", " • Entries: ")
+                        + bnNum(String.valueOf(s.txns))
+                        + t("টি • Budget: ", " • Budgets: ")
+                        + bnNum(String.valueOf(s.budgets))
+                        + t("টি", ""),
+                () -> new Thread(() -> {
+                    boolean ok = BackupUtil.importJson(this, text);
+                    handler.post(() -> {
+                        toastLong(ok
+                                ? t("✅ Backup ফিরিয়ে আনা হয়েছে।",
+                                        "✅ Backup restored.")
+                                : t("Backup ফিরিয়ে আনা যায়নি।",
+                                        "Could not restore backup."));
+                        if (ok) { stack.clear(); screen = "home"; }
+                        render();
+                    });
+                }).start());
     }
     @Override public void onRequestPermissionsResult(int rc, String[] p, int[] g) {
         super.onRequestPermissionsResult(rc, p, g);

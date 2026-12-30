@@ -79,6 +79,7 @@ public class ReminderReceiver extends BroadcastReceiver {
                 else{
                     try{ RecurringEngine.processDue(app); }catch(Exception ignored){}
                     if(Prefs.notifBills(app)) checkBills(app);
+                    try{ checkZakat(app); }catch(Exception ignored){}
                     try{
                         if(BackupUtil.isAutoBackupDue(app)) BackupUtil.writeAutoBackup(app);
                     }catch(Exception ignored){}
@@ -144,6 +145,48 @@ public class ReminderReceiver extends BroadcastReceiver {
             notify(ctx,3000+(int)(b.id%500),title,body);
             sp.edit().putBoolean(key,true).apply();
         }
+    }
+
+    /** Hijri zakat reminder (v2.5): once per Hijri year, on the
+     *  chosen reminder day (or catch-up before the zakat date). */
+    private void checkZakat(Context ctx){
+        SharedPreferences sp=Prefs.sp(ctx);
+        if(!sp.getBoolean("zakat_reminder_on",false)) return;
+        if(!Gold.isGold(ctx)) return;
+        int month=sp.getInt("zakat_reminder_month",9);
+        int day=sp.getInt("zakat_reminder_day",1);
+        int before=sp.getInt("zakat_reminder_before",7);
+        java.time.chrono.HijrahDate target=
+                HijriUtil.nextOccurrence(month,day);
+        long days=HijriUtil.daysUntil(target);
+        // Catch-up: phone off through the window -> still remind
+        // within 7 days after the zakat date.
+        java.time.chrono.HijrahDate thisYear=HijriUtil.of(
+                HijriUtil.year(HijriUtil.today()),month,day);
+        long thisYearDays=HijriUtil.daysUntil(thisYear);
+        if(thisYearDays<0&&thisYearDays>=-7
+                &&sp.getInt("zakat_reminder_last_year",0)
+                        !=HijriUtil.year(thisYear)){
+            target=thisYear; days=thisYearDays;
+        }
+        int targetYear=HijriUtil.year(target);
+        if(days>before) return;
+        if(sp.getInt("zakat_reminder_last_year",0)==targetYear) return;
+        boolean bn=Prefs.bn(ctx);
+        String title=bn?"🕌 যাকাতের সময় কাছাকাছি":"🕌 Zakat date is near";
+        String body=(bn?"আপনার যাকাতের তারিখ: ":"Your zakat date: ")
+                +HijriUtil.format(target,bn)
+                +" ("+HijriUtil.toGregorian(target)+")"
+                +(days==0?(bn?" — আজকেই।":" — today.")
+                        :days<0?(bn?" — তারিখ পার হয়ে গেছে।"
+                            :" — the date has passed.")
+                        :(bn?" — আর "+Prefs.num(ctx,days)+" দিন বাকি।"
+                            :" — "+days+" days left."))
+                +(bn?" যাকাত হিসাব পেজে গিয়ে হিসাবটা দেখে নিন।"
+                    :" Open the Zakat Calculator to check your amount.");
+        Db.get(ctx).addNotif(title,body);
+        notify(ctx,3950,title,body);
+        sp.edit().putInt("zakat_reminder_last_year",targetYear).apply();
     }
 
     private void sendSummary(Context ctx){

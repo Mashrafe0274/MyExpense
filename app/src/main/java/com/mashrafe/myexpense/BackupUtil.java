@@ -25,6 +25,12 @@ import java.util.Date;
 import java.util.List;
 import java.util.Locale;
 
+import javax.crypto.Cipher;
+import javax.crypto.SecretKeyFactory;
+import javax.crypto.spec.GCMParameterSpec;
+import javax.crypto.spec.PBEKeySpec;
+import javax.crypto.spec.SecretKeySpec;
+
 /**
  * Backup export/import + auto-backup to a user-chosen folder (SAF).
  *
@@ -112,6 +118,100 @@ public class BackupUtil {
         }
     }
 
+    // ---------------- encrypted backup (v2.5) ----------------
+    // AES-256-GCM, key from the user's backup password via
+    // PBKDF2-HmacSHA256 (120k rounds, random 16-byte salt, 12-byte IV).
+    // Wrapper JSON carries only salt/iv/ciphertext — no readable data.
+    private static final int PBKDF2_ROUNDS=120000;
+    private static javax.crypto.SecretKey deriveKey(String password,byte[] salt)
+            throws Exception{
+        return deriveKey(password,salt,PBKDF2_ROUNDS);
+    }
+    private static javax.crypto.SecretKey deriveKey(String password,byte[] salt,
+                                                    int rounds)
+            throws Exception{
+        PBEKeySpec spec=new PBEKeySpec(password.toCharArray(),salt,
+                rounds,256);
+        byte[] key=SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256")
+                .generateSecret(spec).getEncoded();
+        spec.clearPassword();
+        return new SecretKeySpec(key,"AES");
+    }
+    public static boolean isEncryptedBackup(String text){
+        try{
+            JSONObject root=new JSONObject(text);
+            return APP_ID.equals(root.optString("app",""))
+                    &&root.optBoolean("encrypted",false)
+                    &&!root.optString("data","").isEmpty();
+        }catch(Exception e){ return false; }
+    }
+    /** Encrypted wrapper JSON, or null. Password is never stored. */
+    public static String encryptedBackupJson(Context ctx,String password){
+        if(password==null||password.length()<6) return null;
+        String plain=backupJson(ctx);
+        if(plain==null) return null;
+        try{
+            java.security.SecureRandom rnd=new java.security.SecureRandom();
+            byte[] salt=new byte[16],iv=new byte[12];
+            rnd.nextBytes(salt); rnd.nextBytes(iv);
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.ENCRYPT_MODE,deriveKey(password,salt),
+                    new GCMParameterSpec(128,iv));
+            byte[] encrypted=cipher.doFinal(plain.getBytes(StandardCharsets.UTF_8));
+            JSONObject root=new JSONObject();
+            root.put("app",APP_ID); root.put("version",2);
+            root.put("encrypted",true);
+            root.put("kdf","PBKDF2-HmacSHA256");
+            root.put("iterations",PBKDF2_ROUNDS);
+            root.put("exportedAt",System.currentTimeMillis());
+            root.put("salt",android.util.Base64.encodeToString(
+                    salt,android.util.Base64.NO_WRAP));
+            root.put("iv",android.util.Base64.encodeToString(
+                    iv,android.util.Base64.NO_WRAP));
+            root.put("data",android.util.Base64.encodeToString(
+                    encrypted,android.util.Base64.NO_WRAP));
+            return root.toString();
+        }catch(Exception e){ return null; }
+    }
+    /** Plain backup JSON, or null when the password is wrong/corrupt. */
+    public static String decryptBackupJson(String text,String password){
+        if(password==null||password.isEmpty()) return null;
+        try{
+            JSONObject root=new JSONObject(text);
+            byte[] salt=android.util.Base64.decode(
+                    root.optString("salt",""),android.util.Base64.DEFAULT);
+            byte[] iv=android.util.Base64.decode(
+                    root.optString("iv",""),android.util.Base64.DEFAULT);
+            byte[] encrypted=android.util.Base64.decode(
+                    root.optString("data",""),android.util.Base64.DEFAULT);
+            int rounds=root.optInt("iterations",PBKDF2_ROUNDS);
+            if(rounds<10000||rounds>600000||salt.length<8||salt.length>64
+                    ||iv.length!=12) return null;
+            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+            cipher.init(Cipher.DECRYPT_MODE,deriveKey(password,salt,rounds),
+                    new GCMParameterSpec(128,iv));
+            String plain=new String(cipher.doFinal(encrypted),
+                    StandardCharsets.UTF_8);
+            return validateBackupJson(plain)==null?plain:null;
+        }catch(Exception e){ return null; }
+    }
+    public static boolean exportEncryptedToUri(Context ctx,Uri uri,
+                                               String password){
+        String json=encryptedBackupJson(ctx,password);
+        if(json==null||uri==null) return false;
+        try(OutputStream out=ctx.getContentResolver().openOutputStream(uri,"wt")){
+            if(out==null) return false;
+            out.write(json.getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            return true;
+        }catch(Exception e){ return false; }
+    }
+    public static String suggestedEncryptedBackupName(){
+        return "my-expense-encrypted-backup-"
+                +new SimpleDateFormat("yyyyMMdd-HHmmss",Locale.US)
+                        .format(new Date())+".json";
+    }
+
     public static class Summary{
         public long exportedAt; public int accounts,categories,txns,
                 budgets,recurring,goals,debts;
@@ -121,14 +221,40 @@ public class BackupUtil {
      *  null when the backup looks valid. */
     public static String validateBackupJson(String text){
         if(text==null||text.trim().isEmpty()) return "empty";
+        if(isEncryptedBackup(text)) return null; // password checked on decrypt
         try{
             JSONObject root=new JSONObject(text);
             JSONObject data=root.optJSONObject("data");
             JSONObject body=data!=null?data:root;
-            String app=body.optString("app",root.optString("app",""));
-            if(!app.isEmpty()&&!APP_ID.equals(app)) return "wrong_app";
-            if(!body.has("accounts")&&!body.has("txns")&&!body.has("categories"))
-                return "no_data";
+            if(!APP_ID.equals(body.optString("app",root.optString("app",""))))
+                return "wrong_app";
+            int version=body.optInt("version",root.optInt("version",1));
+            if(version<1||version>2) return "bad_version";
+            // All core sections must be present as arrays of objects —
+            // a malformed file must never wipe existing data.
+            for(String key:new String[]{"accounts","categories","txns",
+                    "budgets","recurring","goals","debts","notifs"}){
+                Object v=body.opt(key);
+                boolean core=key.equals("accounts")||key.equals("categories")
+                        ||key.equals("txns");
+                if(v==null){ if(core) return "no_data"; continue; }
+                if(!(v instanceof JSONArray)) return "bad_json";
+                JSONArray arr=(JSONArray)v;
+                if(arr.length()>200000) return "too_big";
+                for(int i=0;i<arr.length();i++){
+                    JSONObject o=arr.optJSONObject(i);
+                    if(o==null) return "bad_json";
+                    java.util.Iterator<String> keys=o.keys();
+                    while(keys.hasNext()){
+                        Object val=o.opt(keys.next());
+                        if(val instanceof Number){
+                            double d=((Number)val).doubleValue();
+                            if(!Double.isFinite(d)||Math.abs(d)>1e15)
+                                return "bad_number";
+                        }
+                    }
+                }
+            }
             return null;
         }catch(Exception e){
             return "bad_json";
@@ -154,10 +280,17 @@ public class BackupUtil {
     }
 
     /** Replace all data (+ whitelisted settings) from backup text. */
+    private static String pendingProfilePhoto="";
     public static boolean importJson(Context ctx,String text){
         if(validateBackupJson(text)!=null) return false;
+        pendingProfilePhoto="";
         text=restoreReceiptFiles(ctx,text);
-        if(!Db.get(ctx).importJson(text)) return false;
+        if(!Db.get(ctx).importJson(text)){ pendingProfilePhoto=""; return false; }
+        if(!pendingProfilePhoto.isEmpty()){
+            Prefs.sp(ctx).edit().putString("user_photo_uri",
+                    Uri.fromFile(new File(pendingProfilePhoto)).toString()).apply();
+            pendingProfilePhoto="";
+        }
         try{
             JSONObject root=new JSONObject(text);
             JSONObject settings=root.optJSONObject("settings");
@@ -166,14 +299,20 @@ public class BackupUtil {
                 for(String k:SETTING_KEYS){
                     if(!settings.has(k)) continue;
                     Object v=settings.get(k);
-                    if(v instanceof Number&&("summary_hour".equals(k)
+                    boolean intKey="summary_hour".equals(k)
                             ||"bill_remind_days".equals(k)
-                            ||"custom_cat_count".equals(k)))
-                        ed.putInt(k,((Number)v).intValue());
-                    else ed.putString(k,String.valueOf(v));
+                            ||"custom_cat_count".equals(k);
+                    if(intKey){
+                        if(v instanceof Number)
+                            ed.putInt(k,((Number)v).intValue());
+                        // wrong type: skip, never store a String for getInt
+                    }else if(v instanceof String){
+                        ed.putString(k,(String)v);
+                    }
                 }
                 for(String k:SETTING_BOOL_KEYS)
-                    if(settings.has(k)) ed.putBoolean(k,settings.optBoolean(k,false));
+                    if(settings.opt(k) instanceof Boolean)
+                        ed.putBoolean(k,settings.optBoolean(k,false));
                 java.util.Iterator<String> it=settings.keys();
                 while(it.hasNext()){
                     String k=it.next();
@@ -202,17 +341,25 @@ public class BackupUtil {
             JSONObject root=new JSONObject(text);
             JSONObject receipts=root.optJSONObject("receipts");
             if(receipts==null||receipts.length()==0) return text;
-            File dir=new File(ctx.getFilesDir(),"receipts");
+            // Unique folder: never overwrite existing receipt files.
+            File dir=new File(new File(ctx.getFilesDir(),"receipts"),
+                    "restore-"+System.currentTimeMillis());
             if(!dir.exists()) dir.mkdirs();
             java.util.Map<String,String> byName=new java.util.HashMap<>();
             java.util.Iterator<String> it=receipts.keys();
+            long totalBytes=0; int fileCount=0;
             while(it.hasNext()){
                 String name=it.next();
                 String safe=new File(name).getName(); // no path traversal
-                if(safe.isEmpty()) continue;
+                if(safe.isEmpty()||++fileCount>200) continue;
                 try{
+                    String b64=receipts.optString(name,"");
+                    if(b64.length()>12*1024*1024) continue; // ~8MB decoded cap
                     byte[] bytes=android.util.Base64.decode(
-                            receipts.optString(name,""),android.util.Base64.DEFAULT);
+                            b64,android.util.Base64.DEFAULT);
+                    totalBytes+=bytes.length;
+                    if(bytes.length>8L*1024*1024||totalBytes>64L*1024*1024)
+                        continue;
                     File out=new File(dir,safe);
                     try(FileOutputStream fos=new FileOutputStream(out)){
                         fos.write(bytes);
@@ -233,9 +380,7 @@ public class BackupUtil {
                     t.put("receipt",""); // dead path from another phone
             }
             String pp=root.optString("profilePhoto","");
-            if(byName.containsKey(pp))
-                Prefs.sp(ctx).edit().putString("user_photo_uri",
-                        Uri.fromFile(new File(byName.get(pp))).toString()).apply();
+            if(byName.containsKey(pp)) pendingProfilePhoto=byName.get(pp);
             return root.toString();
         }catch(Exception e){
             return text;

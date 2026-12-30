@@ -461,9 +461,15 @@ public class UpdateChecker {
                 String apkUrl=""; long apkSize=0; String apkDigest="";
                 JSONArray assets=o.optJSONArray("assets");
                 if(assets!=null){
+                    // Prefer the exact expected APK name over any .apk.
+                    for(int pass=0;pass<2&&apkUrl.isEmpty();pass++)
                     for(int i=0;i<assets.length();i++){
                         JSONObject a=assets.getJSONObject(i);
-                        if(a.optString("name","").toLowerCase().endsWith(".apk")){
+                        String assetName=a.optString("name","");
+                        boolean match=pass==0
+                                ? assetName.equals("MyExpense.apk")
+                                : assetName.toLowerCase().endsWith(".apk");
+                        if(match){
                             apkUrl=a.optString("browser_download_url","");
                             // Expected size + SHA-256 digest from GitHub, so a
                             // corrupted/truncated download is detected exactly

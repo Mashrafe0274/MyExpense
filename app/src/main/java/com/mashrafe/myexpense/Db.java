@@ -701,6 +701,41 @@ public class Db {
         return db().delete("notifs",null,null);
     }
 
+    // ---------------- undo restore (v2.5, same id) ----------------
+    private boolean restoreRow(String table,long id,ContentValues v){
+        if(id<=0) return false;
+        v.put("id",id);
+        return db().insertWithOnConflict(table,null,v,
+                SQLiteDatabase.CONFLICT_IGNORE)>0;
+    }
+    public synchronized boolean restoreAccount(Account a){
+        return a!=null&&restoreRow("accounts",a.id,values(a)); }
+    public synchronized boolean restoreCategory(Category a){
+        return a!=null&&restoreRow("categories",a.id,values(a)); }
+    public synchronized boolean restoreTxn(Txn t){
+        return t!=null&&restoreRow("txns",t.id,values(t)); }
+    public synchronized boolean restoreBudget(Budget b){
+        return b!=null&&restoreRow("budgets",b.id,values(b)); }
+    public synchronized boolean restoreRecurring(Recurring r){
+        return r!=null&&restoreRow("recurring",r.id,values(r)); }
+    public synchronized boolean restoreGoal(Goal g){
+        return g!=null&&restoreRow("goals",g.id,values(g)); }
+    public synchronized boolean restoreDebt(Debt d){
+        return d!=null&&restoreRow("debts",d.id,values(d)); }
+    public synchronized boolean restoreNotif(Notif n){
+        if(n==null) return false;
+        ContentValues v=new ContentValues();
+        v.put("date",n.date); v.put("title",nz(n.title));
+        v.put("body",nz(n.body)); v.put("is_read",n.read!=0?1:0);
+        return restoreRow("notifs",n.id,v);
+    }
+    public synchronized Budget getBudgetById(long id){
+        try(Cursor c=db().rawQuery("SELECT "+BUDGET_COLS
+                +" FROM budgets WHERE id=?",new String[]{String.valueOf(id)})){
+            return c.moveToFirst()?readBudget(c):null;
+        }
+    }
+
     // ---------------- counts / reset ----------------
     public synchronized int countTxns(){
         try(Cursor c=db().rawQuery("SELECT COUNT(*) FROM txns",null)){
@@ -835,10 +870,13 @@ public class Db {
             root=new JSONObject(json);
             if(root.has("data")&&root.optJSONObject("data")!=null)
                 root=root.getJSONObject("data");
-            String app=root.optString("app","");
-            if(!app.isEmpty()&&!"MyExpense".equals(app)) return false;
-            if(!root.has("accounts")&&!root.has("txns")&&!root.has("categories"))
-                return false;
+            if(!"MyExpense".equals(root.optString("app",""))) return false;
+            for(String key:new String[]{"accounts","categories","txns"})
+                if(!(root.opt(key) instanceof JSONArray)) return false;
+            for(String key:new String[]{"budgets","recurring","goals",
+                    "debts","notifs"})
+                if(root.has(key)&&!(root.opt(key) instanceof JSONArray))
+                    return false;
         }catch(Exception e){ return false; }
         SQLiteDatabase d=db();
         d.beginTransaction();
