@@ -306,7 +306,10 @@ public class MainActivity extends Activity {
     int parseIntSafe(String v, int d) { try { return Integer.parseInt(v); } catch (Exception e) { return d; } }
     double parseD(String v) {
         if (v == null) return 0;
-        try { return Double.parseDouble(v.trim().replace(",", "")); } catch (Exception e) { return 0; }
+        try {
+            double d = Double.parseDouble(v.trim().replace(",", ""));
+            return Double.isFinite(d) ? d : 0; // "NaN"/"Infinity" typed text must not poison sums
+        } catch (Exception e) { return 0; }
     }
 
     void go(String s) { go(s, ""); }
@@ -577,6 +580,8 @@ public class MainActivity extends Activity {
         return Prefs.fmtBdt(this, v);
     }
     String moneySigned(double v, String type) {
+        if (sp().getBoolean("privacy_mode", false) && !balanceRevealed)
+            return ("income".equals(type) ? "+" : "expense".equals(type) ? "-" : "") + "৳••••";
         if ("income".equals(type)) return "+৳" + num(Math.abs(v));
         if ("expense".equals(type)) return "-৳" + num(Math.abs(v));
         return "৳" + num(Math.abs(v));
@@ -610,8 +615,13 @@ public class MainActivity extends Activity {
     }
     String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
     String monthOf(String date) { return date != null && date.length() >= 7 ? date.substring(0, 7) : ""; }
-    String thisMonth() { return monthOf(today()); }
     int monthStartDay() { int d = sp().getInt("month_start_day", 1); return d < 1 ? 1 : Math.min(d, 28); }
+    String thisMonth() {
+        // With a salary-day month start (e.g. 25th), days before that day
+        // still belong to the previous month's period.
+        String m = monthOf(today());
+        return dayOfMonth(today()) < monthStartDay() ? shiftMonth(m, -1) : m;
+    }
     String monthStart(String month) {
         return month + "-" + String.format(Locale.US, "%02d", monthStartDay());
     }
@@ -1118,6 +1128,19 @@ public class MainActivity extends Activity {
         if (budgetMonth.isEmpty()) budgetMonth = thisMonth();
         if (calMonth.isEmpty()) calMonth = thisMonth();
         if (reportMonth.isEmpty()) reportMonth = thisMonth();
+        // First install only: short intro after welcome/password.
+        if (!sp().getBoolean("intro_seen", false)) {
+            boolean fresh = db().listAccounts().isEmpty() && db().listTxns().isEmpty();
+            if (fresh) { showIntro(0); }
+            else sp().edit().putBoolean("intro_seen", true).apply();
+        }
+        if (introShowing) {
+            if (!appEnteredOnce) {
+                appEnteredOnce = true;
+                try { BackupUtil.schedule(this); } catch (Exception ignored) {}
+            }
+            return;
+        }
         render();
         if (!appEnteredOnce) {
             appEnteredOnce = true;
@@ -1142,6 +1165,81 @@ public class MainActivity extends Activity {
         } else {
             handler.postDelayed(() -> maybeShowUpdateSheet(false), 600);
         }
+    }
+    boolean introShowing = false;
+    void finishIntro() {
+        introShowing = false;
+        sp().edit().putBoolean("intro_seen", true).apply();
+        screen = "home"; param = "";
+        render();
+        handler.postDelayed(() -> maybeShowUpdateSheet(false), 600);
+    }
+    void showIntro(int page) {
+        introShowing = true;
+        applyThemeColors();
+        String[][] pages = {
+            {"👋", t("My Expense-এ স্বাগতম", "Welcome to My Expense"),
+             t("আয়, খরচ, সঞ্চয় আর পাওনা-দেনার পুরো হিসাব এক জায়গায়। সব তথ্য শুধু আপনার ফোনেই থাকে, Password দিয়ে সুরক্ষিত।",
+               "Income, expenses, savings and debts — all in one place. Everything stays on your phone, protected by your password.")},
+            {"👛", t("খাতা আর হিসাব", "Accounts & entries"),
+             t("নগদ, ব্যাংক, বিকাশ-নগদ, ডিজিটাল এক্সচেঞ্জ (Binance, Coinbase…) — logo-সহ তালিকা থেকে বেছে খাতা বানান। তারপর ➕ চাপ দিয়ে আয়-খরচ যোগ করুন।",
+               "Cash, bank, bKash-Nagad, digital exchanges (Binance, Coinbase…) — pick accounts with logos from lists, then tap ➕ to add income or expenses.")},
+            {"📊", t("Budget, সঞ্চয় আর Analysis", "Budget, savings & analysis"),
+             t("মাসিক Budget আর সতর্কতা, সঞ্চয়ের লক্ষ্য ও streak, সাপ্তাহিক-মাসিক graph, বিলের Reminder, Dollar-USDT-BTC-র লাইভ টাকার দাম।",
+               "Monthly budget with warnings, savings goals and streaks, weekly-monthly graphs, bill reminders, live BDT prices for USD, USDT, BTC and more.")},
+            {"👑", t("Gold Member", "Gold Member"),
+             t("সাধারণভাবে ৫টি খাতা পর্যন্ত ফ্রি। Gold Member হলে সীমাহীন খাতা, সব currency/crypto, PDF-Excel রিপোর্ট, যাকাত, রসিদের ছবি, Voice, Auto Backupসহ সব premium feature আর Verified ✔ badge। Profile-এর উপরে Gold Member থেকে Email-এ অনুরোধ পাঠাতে পারবেন।",
+               "Free includes up to 5 accounts. Gold Members get unlimited accounts, all currencies/crypto, PDF-Excel reports, zakat, receipt photos, voice, auto backup, every premium feature and the Verified ✔ badge. Request by email from Gold Member at the top of Profile.")},
+        };
+        LinearLayout root = col();
+        root.setBackgroundColor(BG);
+        pad(root, 26, 30, 26, 26);
+        LinearLayout top = row();
+        top.addView(logoView(44));
+        gapH(top, 10);
+        top.addView(tv("My Expense", 17, true, TEXT), lpWeight());
+        TextView skip = tv(t("Skip ›", "Skip ›"), 14, true, GOLD2);
+        skip.setPadding(dp(8), dp(8), dp(8), dp(8));
+        skip.setOnClickListener(v -> finishIntro());
+        top.addView(skip);
+        root.addView(top, lpW());
+        gap(root, 40);
+        TextView icon = tv(pages[page][0], 64, false, TEXT);
+        icon.setGravity(Gravity.CENTER);
+        root.addView(icon, lpW());
+        gap(root, 22);
+        TextView title = tv(pages[page][1], 24, true, TEXT);
+        title.setGravity(Gravity.CENTER);
+        root.addView(title, lpW());
+        gap(root, 14);
+        TextView body = tv(pages[page][2], 15, false, MUTED);
+        body.setGravity(Gravity.CENTER);
+        body.setLineSpacing(0, 1.25f);
+        root.addView(body, lpW());
+        gap(root, 36);
+        LinearLayout dots = row();
+        dots.setGravity(Gravity.CENTER);
+        for (int i = 0; i < pages.length; i++) {
+            TextView d = tv(i == page ? "●" : "○", 13, true, i == page ? GOLD : MUTED);
+            d.setPadding(dp(3), 0, dp(3), 0);
+            dots.addView(d);
+        }
+        root.addView(dots, lpW());
+        gap(root, 26);
+        boolean last = page >= pages.length - 1;
+        Button next = btn(last ? t("🚀 শুরু করুন", "🚀 Get Started")
+                : t("পরেরটা ›", "Next ›"), true);
+        next.setOnClickListener(v -> { if (last) finishIntro(); else showIntro(page + 1); });
+        root.addView(next, lpW());
+        if (page > 0) {
+            gap(root, 10);
+            TextView back = tv(t("‹ আগেরটা", "‹ Back"), 13.5f, true, ACCENT2);
+            back.setGravity(Gravity.CENTER);
+            back.setPadding(dp(8), dp(8), dp(8), dp(8));
+            back.setOnClickListener(v -> showIntro(page - 1));
+            root.addView(back, lpW());
+        }
+        setScreenView(root);
     }
     void lockNow() {
         unlocked = false;
@@ -1424,6 +1522,7 @@ public class MainActivity extends Activity {
             {"💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"), t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices"), "currencies"},
             {"🔔", t("নোটিফিকেশন", "Notifications"), t("বিল আর Budget-এর খবর", "Bill & budget alerts"), "notifs"},
             {"👤", "Profile", t("নাম, ছবি আর নিজের তথ্য", "Name, photo & your info"), "profile"},
+            {"👑", "Gold Member", t("Verified badge আর premium feature", "Verified badge & premium features"), "gold"},
             {"🔍", t("খুঁজুন (Search)", "Search"), t("হিসাব, খাত, পেজ খুঁজুন", "Search entries, categories, screens"), "search"},
             {"⚙️", "Settings", t("ভাষা, থিম, Backup", "Language, theme, backup"), "settings"},
             {"🌟", t("সব Feature", "All Features"), t("অ্যাপে কী কী আছে", "Everything in this app"), "features"},
@@ -1434,7 +1533,6 @@ public class MainActivity extends Activity {
             {"🛡️", t("Permissions", "Permissions"), t("কী কী অনুমতি লাগে", "What permissions are used"), "privacy"},
             {"🛡️", "Security", t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy"), "security"},
             {"❓", "Help & Support", t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us"), "help"},
-            {"👑", "Gold Member", t("Verified badge আর premium feature", "Verified badge & premium features"), "gold"},
             {"🔒", t("এখনই Lock করুন", "Lock now"), t("Password দিয়ে বন্ধ করুন", "Lock with password"), "lock"},
         };
         for (String[] it : items) {
@@ -1584,6 +1682,7 @@ public class MainActivity extends Activity {
             case "mobile": return t("মোবাইল ব্যাংকিং", "Mobile Banking");
             case "card": return t("কার্ড (Card)", "Card");
             case "wallet": return t("ওয়ালেট (Wallet)", "Wallet");
+            case "exchange": return t("ডিজিটাল এক্সচেঞ্জ (Digital Exchange)", "Digital Exchange");
             default: return t("অন্যান্য", "Other");
         }
     }
@@ -1595,6 +1694,7 @@ public class MainActivity extends Activity {
             case "mobile": return "📱";
             case "card": return "💳";
             case "wallet": return "👛";
+            case "exchange": return "🪙";
             default: return "🧾";
         }
     }
@@ -1670,7 +1770,16 @@ public class MainActivity extends Activity {
             {"payoneer", "P", "#FF4800", "Payoneer", ""},
             {"wise", "W", "#00B9A3", "Wise", ""},
             {"paypal", "PP", "#003087", "PayPal", ""},
-            {"binance", "B", "#F0B90B", "Binance", ""},
+            {"binance|বাইনান্স", "B", "#F0B90B", "Binance", "binance"},
+            {"coinbase|কয়েনবেস", "C", "#0052FF", "Coinbase", "coinbase"},
+            {"kraken|ক্র্যাকেন", "K", "#5741D9", "Kraken", "kraken"},
+            {"bybit|বাইবিট", "B", "#17181E", "Bybit", "bybit"},
+            {"okx|ওকেএক্স", "O", "#000000", "OKX", "okx"},
+            {"kucoin|কুকয়েন", "K", "#24AE8F", "KuCoin", "kucoin"},
+            {"gate\\.io|gateio|গেট", "G", "#2354E6", "Gate.io", "gateio"},
+            {"mexc|এমইএক্সসি", "M", "#1972E2", "MEXC", "mexc"},
+            {"bitget|বিটগেট", "B", "#00F0FF", "Bitget", "bitget"},
+            {"htx|huobi|এইচটিএক্স", "H", "#1B5AF9", "HTX", "htx"},
         };
         for (String[] b : brands)
             if (java.util.regex.Pattern.compile(b[0]).matcher(n).find())
@@ -1783,9 +1892,22 @@ public class MainActivity extends Activity {
         {"CellFin","সেলফিন","","C","#009444","মোবাইল ব্যাংকিং","Mobile Banking"},
         {"Hello","হ্যালো","","H","#ED1C24","মোবাইল ব্যাংকিং","Mobile Banking"},
     };
+    static final String[][] EXCHANGES = {
+        {"Binance","বাইনান্স","binance","B","#F0B90B","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"Coinbase","কয়েনবেস","coinbase","C","#0052FF","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"Kraken","ক্র্যাকেন","kraken","K","#5741D9","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"Bybit","বাইবিট","bybit","B","#17181E","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"OKX","ওকেএক্স","okx","O","#000000","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"KuCoin","কুকয়েন","kucoin","K","#24AE8F","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"Gate.io","গেট.আইও","gateio","G","#2354E6","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"MEXC","এমইএক্সসি","mexc","M","#1972E2","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"Bitget","বিটগেট","bitget","B","#00C9D6","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+        {"HTX","এইচটিএক্স","htx","H","#1B5AF9","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
+    };
     interface BrandCb { void picked(String[] entry); }
-    void brandPicker(boolean bank, BrandCb cb) {
-        String[][] all = bank ? BANKS_BD : MOBILE_BD;
+    void brandPicker(String kind, BrandCb cb) {
+        String[][] all = "bank".equals(kind) ? BANKS_BD
+                : "exchange".equals(kind) ? EXCHANGES : MOBILE_BD;
         LinearLayout box = col(); pad(box, 18, 8, 18, 0);
         EditText search = input(t("🔎 বাংলা বা English-এ খুঁজুন", "🔎 Search Bangla or English"),
                 "", false);
@@ -1796,8 +1918,10 @@ public class MainActivity extends Activity {
         sv.addView(list);
         box.addView(sv, new LinearLayout.LayoutParams(-1, dp(430)));
         AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(bank ? t("🏦 ব্যাংক বেছে নিন", "🏦 Choose a bank")
-                        : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"))
+                .setTitle("bank".equals(kind) ? t("🏦 ব্যাংক বেছে নিন", "🏦 Choose a bank")
+                        : "exchange".equals(kind)
+                                ? t("🪙 ডিজিটাল এক্সচেঞ্জ বেছে নিন", "🪙 Choose a digital exchange")
+                                : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"))
                 .setView(box)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
         Runnable build = () -> {
@@ -2363,11 +2487,6 @@ public class MainActivity extends Activity {
         return null;
     }
     void postRecurring(Db.Recurring r) {
-        if (!fType.equals("transfer") && isOtherCategory(categoryById(fCategoryId))
-                && fCustomCategory != null && !fCustomCategory.trim().isEmpty()) {
-            long cid = resolveCustomCategory(fCustomCategory, fType);
-            if (cid > 0) fCategoryId = cid;
-        }
         Db.Txn tx = new Db.Txn();
         tx.type = r.type == null ? "expense" : r.type;
         tx.amount = r.amount;
@@ -2763,7 +2882,8 @@ public class MainActivity extends Activity {
                 fMember, false);
         memberEt.addTextChangedListener(simpleWatcher(s -> fMember = s));
         if (!isGold()) {
-            memberEt.setEnabled(false);
+            memberEt.setFocusable(false);
+            memberEt.setFocusableInTouchMode(false);
             memberEt.setHint(t("🔒👑 পরিবারের সদস্য — Gold Member feature",
                     "🔒👑 Family member — Gold Member feature"));
             memberEt.setOnClickListener(v -> requireGold(
@@ -2883,7 +3003,7 @@ public class MainActivity extends Activity {
     }
     void saveTxn() {
         double amount = evalExpr(fExpr);
-        if (Double.isNaN(amount) || amount <= 0) {
+        if (!Double.isFinite(amount) || amount <= 0) {
             toastLong(t("পরিমাণ ঠিকমতো বসান (০-এর বেশি)।",
                     "Enter a valid amount (more than 0)."));
             return;
@@ -2916,10 +3036,17 @@ public class MainActivity extends Activity {
                 return;
             }
         }
+        if (!fType.equals("transfer") && isOtherCategory(categoryById(fCategoryId))
+                && fCustomCategory != null && !fCustomCategory.trim().isEmpty()) {
+            long cid = resolveCustomCategory(fCustomCategory, fType);
+            if (cid > 0) fCategoryId = cid;
+        }
         Db.Txn tx = new Db.Txn();
         tx.id = editTxnId;
         tx.type = fType;
-        tx.amount = Math.round(amount * 100.0) / 100.0;
+        // BDT: 2 decimals; foreign/crypto: 8 (0.00125 BTC must survive).
+        double scale = "BDT".equals(fCurrency) ? 100.0 : 100000000.0;
+        tx.amount = Math.round(amount * scale) / scale;
         tx.rate = rate;
         tx.currency = fCurrency;
         tx.accountId = fAccountId;
@@ -2933,7 +3060,9 @@ public class MainActivity extends Activity {
         try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
         // Budget warning right after saving an expense.
         String warn = "";
-        if ("expense".equals(fType) && monthOf(iso(tx.date)).equals(thisMonth())) {
+        String txDay = iso(tx.date);
+        if ("expense".equals(fType) && txDay.compareTo(monthStart(thisMonth())) >= 0
+                && txDay.compareTo(monthEnd(thisMonth())) <= 0) {
             double totalBudget = budgetAmountFor(0, thisMonth());
             double spent = db().sumBdt("expense", monthStart(thisMonth()), monthEnd(thisMonth()));
             if (totalBudget > 0 && spent >= totalBudget)
@@ -3322,9 +3451,9 @@ public class MainActivity extends Activity {
         }
     }
     void accountDialog(Db.Account existing) {
-        if (existing == null && !isGold() && db().listAccounts().size() >= 3) {
-            requireGold("সীমাহীন খাতা (সাধারণদের ৩টি পর্যন্ত)",
-                    "Unlimited accounts (free: up to 3)");
+        if (existing == null && !isGold() && db().listAccounts().size() >= 5) {
+            requireGold("সীমাহীন খাতা (সাধারণদের ৫টি পর্যন্ত)",
+                    "Unlimited accounts (free: up to 5)");
             return;
         }
         LinearLayout box = col(); pad(box, 20, 10, 20, 0);
@@ -3337,7 +3466,7 @@ public class MainActivity extends Activity {
         box.addView(nameEt, lpW());
         gap(box, 12);
         fieldLabel(box, t("ধরন (Type)", "Type"));
-        String[] typeKeys = {"cash", "bank", "mobile", "card", "wallet", "other"};
+        String[] typeKeys = {"cash", "bank", "mobile", "exchange", "card", "wallet", "other"};
         String[] typeLabels = new String[typeKeys.length];
         for (int i = 0; i < typeKeys.length; i++)
             typeLabels[i] = accountTypeIcon(typeKeys[i]) + " " + accountTypeLabel(typeKeys[i]);
@@ -3378,8 +3507,8 @@ public class MainActivity extends Activity {
         // Bank / mobile-banking searchable selection with real logo preview.
         LinearLayout brandBox = col();
         gap(brandBox, 12);
-        fieldLabel(brandBox, t("ব্যাংক / মোবাইল ব্যাংকিং বেছে নিন",
-                "Choose bank / mobile banking"));
+        fieldLabel(brandBox, t("তালিকা থেকে বেছে নিন (logo-সহ)",
+                "Choose from list (with logo)"));
         LinearLayout brandPreview = row();
         brandPreview.setBackground(roundBg(BG, BORDER, 14));
         pad(brandPreview, 10, 8, 10, 8);
@@ -3414,7 +3543,7 @@ public class MainActivity extends Activity {
                 }
             }
         };
-        brandBtn.setOnClickListener(v -> brandPicker("bank".equals(typeKeys[typeSel[0]]), e -> {
+        brandBtn.setOnClickListener(v -> brandPicker(typeKeys[typeSel[0]], e -> {
             selectedBrand[0] = e;
             nameEt.setText(bn() && !"অন্যান্য".equals(e[5]) ? e[1] : e[0]);
             drawBrandPreview.run();
@@ -3461,11 +3590,13 @@ public class MainActivity extends Activity {
         refreshSections[0] = () -> {
             String tk = typeKeys[typeSel[0]];
             brandBox.setVisibility("bank".equals(tk) || "mobile".equals(tk)
-                    ? View.VISIBLE : View.GONE);
+                    || "exchange".equals(tk) ? View.VISIBLE : View.GONE);
             brandBtn.setText("bank".equals(tk)
                     ? t("🏦 ব্যাংকের তালিকা থেকে বেছে নিন", "🏦 Choose from bank list")
-                    : t("📱 মোবাইল ব্যাংকিংয়ের তালিকা থেকে বেছে নিন",
-                            "📱 Choose from mobile banking list"));
+                    : "exchange".equals(tk)
+                            ? t("🪙 এক্সচেঞ্জের তালিকা থেকে বেছে নিন", "🪙 Choose from exchange list")
+                            : t("📱 মোবাইল ব্যাংকিংয়ের তালিকা থেকে বেছে নিন",
+                                    "📱 Choose from mobile banking list"));
             cardBox.setVisibility("card".equals(tk) ? View.VISIBLE : View.GONE);
             drawBrandPreview.run();
         };
@@ -6208,6 +6339,27 @@ public class MainActivity extends Activity {
             }
         }
 
+        // Gold Member: prominent, right under the profile card so it is
+        // easy to find (user request 2026-12-30; was at the very bottom).
+        LinearLayout goldCard = card(root);
+        goldCard.setBackground(cardBg(22));
+        LinearLayout goldRow = row();
+        goldRow.addView(goldCircle("👑", 46));
+        gapH(goldRow, 12);
+        LinearLayout goldMid = col();
+        goldMid.addView(tv("Gold Member", 16.5f, true, GOLD2));
+        goldMid.addView(tv(isGold()
+                ? t("Verified ✔ — সব premium feature চালু আছে", "Verified ✔ — all premium features are on")
+                : t("Verified badge আর সব premium feature পেতে এখানে চাপ দিন",
+                    "Tap here for the Verified badge & all premium features"),
+                12, false, MUTED));
+        goldRow.addView(goldMid, lpWeight());
+        goldRow.addView(pill(isGold() ? "✔ Verified" : "🔒 Premium"));
+        gapH(goldRow, 4);
+        goldRow.addView(tv("›", 24, true, GOLD));
+        goldCard.addView(goldRow, lpW());
+        goldCard.setOnClickListener(v -> go("gold"));
+
         // My Savings: header + See All, then 3 beautiful cards
         double thisSav = monthSavings(month);
         double prevSav = monthSavings(shiftMonth(month, -1));
@@ -6321,11 +6473,6 @@ public class MainActivity extends Activity {
                 t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us"),
                 "", () -> go("help"));
         divider(menu);
-        profileMenuRow(menu, "👑", "Gold Member",
-                isGold() ? t("Verified ✔ — সব premium feature চালু", "Verified ✔ — all premium features on")
-                        : t("Verified badge আর premium feature", "Verified badge & premium features"),
-                isGold() ? "✔" : "🔒", () -> go("gold"));
-        divider(menu);
         profileMenuRow(menu, "⚙️", "Settings",
                 t("ভাষা, থিম, Backup ও Update", "Language, theme, backup & update"),
                 "", () -> goRoot("settings"));
@@ -6370,7 +6517,7 @@ public class MainActivity extends Activity {
         String[][] goldFeats = {
             {"✔", t("Verified badge + Gold Member পরিচয়", "Verified badge + Gold Member identity")},
             {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
-            {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৩ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 3 / 10)")},
+            {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৫ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 5 / 10)")},
             {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
             {"💱", t("সব currency ও crypto, নিজের বানানোও (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)", "All currencies & crypto incl. custom (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)")},
             {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
@@ -6466,6 +6613,16 @@ public class MainActivity extends Activity {
                     }
                 });
                 req.addView(send, lpW());
+                gap(req, 10);
+                TextView haveCode = tv(t("আমার কাছে ইতিমধ্যে code আছে ›",
+                        "I already have a code ›"), 12.5f, true, GOLD2);
+                haveCode.setGravity(Gravity.CENTER);
+                haveCode.setPadding(0, dp(6), 0, dp(6));
+                haveCode.setOnClickListener(v -> {
+                    sp().edit().putBoolean("gold_request_sent", true).apply();
+                    render();
+                });
+                req.addView(haveCode, lpW());
             } else {
                 LinearLayout act = card(root);
                 act.addView(tv(t("🔑 ২) Code পেলে এখানে বসান", "🔑 2) Enter your code"),
@@ -7851,43 +8008,125 @@ public class MainActivity extends Activity {
         LinearLayout c = card(root);
         c.addView(tv(t("🌟 সব Feature", "🌟 All Features"), 17, true, TEXT));
         gap(c, 4);
-        c.addView(tv(t("যেকোনোটিতে চাপ দিলেই সেখানে যাওয়া যাবে।",
-                "Tap any item to go there."), 12, false, MUTED));
-        featureRow(c, "🔐", t("Password Lock", "Password Lock"),
-                t("প্রতিবার খুললে Password, Fingerprint-ও চলবে",
-                        "Password on every open, fingerprint optional"), "settings");
+        c.addView(tv(t("যেকোনোটিতে চাপ দিলেই সেখানে যাওয়া যাবে। 👑 চিহ্ন মানে Gold Member feature।",
+                "Tap any item to go there. 👑 means a Gold Member feature."), 12, false, MUTED));
+        featureRow(c, "🔐", t("Password Lock ও Security", "Password Lock & Security"),
+                t("প্রতিবার খুললে Password, নিজের পছন্দের Auto-lock সময়, 👑 Fingerprint ও গোপন Mode",
+                        "Password on every open, custom auto-lock time, 👑 fingerprint & privacy mode"), "security");
         featureRow(c, "➕", t("আয়-খরচ-Transfer", "Income, Expense & Transfer"),
-                t("Calculator keypad, রসিদের ছবি, Voice দিয়ে পরিমাণ",
-                        "Calculator keypad, receipt photo, voice amount"), "add");
-        featureRow(c, "👛", t("হিসাবের খাতা (Accounts)", "Accounts"),
-                t("নগদ, ব্যাংক, বিকাশ — আলাদা ব্যালেন্স", "Cash, bank, mobile banking"), "accounts");
+                t("Calculator keypad, বেতন/ATM/ধার preset, 👑 রসিদের ছবি ও Voice দিয়ে পরিমাণ",
+                        "Calculator keypad, salary/ATM/loan presets, 👑 receipt photo & voice amount"), "add");
+        featureRow(c, "👛", t("হিসাবের খাতা (Accounts / My Wallet)", "Accounts / My Wallet"),
+                t("নগদ, ব্যাংক, মোবাইল ব্যাংকিং, ডিজিটাল এক্সচেঞ্জ, কার্ড, ওয়ালেট — আলাদা ব্যালেন্স, মোট Balance টাকায়",
+                        "Cash, bank, mobile banking, digital exchange, card, wallet — separate balances, total in BDT"), "accounts");
+        featureRow(c, "🏦", t("বাংলাদেশের সব ব্যাংকের তালিকা", "All Bangladesh banks list"),
+                t("সরকারি-বেসরকারি-ইসলামী-বিদেশি ৫৯ ব্যাংক, বাংলা/English search, আসল logo-সহ বেছে নিন",
+                        "59 government/private/Islamic/foreign banks, Bangla/English search, real logos"), "accounts");
+        featureRow(c, "📱", t("মোবাইল ব্যাংকিং তালিকা", "Mobile banking list"),
+                t("বিকাশ, নগদ, রকেট, উপায়সহ ১০টি — logo-সহ, বাংলা/English search",
+                        "bKash, Nagad, Rocket, Upay & 10 total — with logos, Bangla/English search"), "accounts");
+        featureRow(c, "🪙", t("ডিজিটাল এক্সচেঞ্জ তালিকা", "Digital exchange list"),
+                t("Binance, Coinbase, Kraken, Bybit, OKX, KuCoin, Gate.io, MEXC, Bitget, HTX — logo-সহ",
+                        "Binance, Coinbase, Kraken, Bybit, OKX, KuCoin, Gate.io, MEXC, Bitget, HTX — with logos"), "accounts");
+        featureRow(c, "✏️", t("Other (Custom) নিজের নাম", "Other (Custom) your own name"),
+                t("যেকোনো জায়গায় Other বাছলেই নিজের নাম/ধরন/রঙ/সময় লিখতে পারবেন",
+                        "Wherever Other appears, write your own name/type/colour/time"), "accounts");
+        featureRow(c, "💳", t("কার্ডের ধরন, রঙ, Pin, লুকানো, শাখা", "Card type, colour, pin, hide, branch"),
+                t("Visa/Mastercard Debit-Credit, খাতার নিজের রঙ, 📌 প্রিয় খাতা উপরে, মোট থেকে লুকানো, শাখার নাম/নম্বর",
+                        "Visa/Mastercard debit-credit, account colour, 📌 pin on top, hide from total, branch name/number"), "accounts");
         featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
-                t("নিজের মতো আইকন আর রং দিয়ে সাজান", "Your own icons and colours"), "categories");
+                t("নিজের মতো আইকন আর রং দিয়ে সাজান, Other বাছলে নতুন খাত তৈরি হয়",
+                        "Your own icons and colours; Other creates a new category"), "categories");
         featureRow(c, "🎯", "Budget",
-                t("মোট ও খাত অনুযায়ী, ৮০%/১০০% সতর্কতা", "Total & per-category, 80%/100% warnings"), "budgets");
+                t("মোট ও খাত অনুযায়ী, ৮০%/১০০% সতর্কতা, দৈনিক খরচের সীমা",
+                        "Total & per-category, 80%/100% warnings, daily spend limit"), "budgets");
         featureRow(c, "🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"),
-                t("ভাড়া, বিল, বেতনের Reminder", "Rent, bill & salary reminders"), "recurring");
+                t("ভাড়া, বিল, বেতনের Reminder, মেয়াদ পারের সতর্কতা",
+                        "Rent, bill & salary reminders, overdue alerts"), "recurring");
         featureRow(c, "🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"),
-                t("ঈদ, ভ্রমণ, জরুরি তহবিল", "Eid, travel, emergency fund"), "goals");
+                t("ঈদ, ভ্রমণ, জরুরি তহবিল, বড় কেনাকাটার পরিকল্পনা",
+                        "Eid, travel, emergency fund, big-purchase plans"), "goals");
         featureRow(c, "🤝", t("পাওনা-দেনা ও EMI", "Debts & EMI"),
-                t("অংশে অংশে শোধ, Loan হিসাব", "Partial repayment, loan calculator"), "debts");
-        featureRow(c, "📊", t("বিশ্লেষণ (Analysis)", "Analysis"),
-                t("Chart, ক্যালেন্ডার, পূর্বাভাস, অস্বাভাবিক খরচের সতর্কতা",
-                        "Charts, calendar, forecast, unusual-spending alert"), "analysis");
+                t("ধার দেওয়া-নেওয়া, অংশে অংশে শোধ, Loan/EMI হিসাব, ফেরতের তারিখ",
+                        "Lent & borrowed, partial repayment, loan/EMI calculator, due dates"), "debts");
+        featureRow(c, "📊", t("বিশ্লেষণ (Insights/Analysis)", "Insights / Analysis"),
+                t("সাপ্তাহিক-মাসিক-👑বাৎসরিক graph, ক্যালেন্ডার, পূর্বাভাস, অস্বাভাবিক খরচের সতর্কতা",
+                        "Weekly-monthly-👑yearly graphs, calendar, forecast, unusual-spending alert"), "analysis");
+        featureRow(c, "🗓️", t("ক্যালেন্ডার", "Calendar"),
+                t("প্রতিদিনের খরচ এক নজরে", "Daily spending at a glance"), "calendar");
+        featureRow(c, "🧾", t("Transaction History ও Search", "Transaction History & Search"),
+                t("সব আয়-খরচ, বাংলা/English খোঁজা, বদলানো ও মোছা",
+                        "All entries, Bangla/English search, edit & delete"), "history");
         featureRow(c, "💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"),
-                t("USD, SOL, BTC, ETH, USDT — লাইভ BDT দাম নিজে থেকে",
-                        "USD, SOL, BTC, ETH, USDT — automatic live BDT prices"), "currencies");
+                t("দেশের মুদ্রা আর Digital Cryptocurrency আলাদা — USD, USDT, BTC, SOL লাইভ BDT দাম নিজে থেকে, balance-এর নিচে বন্ধনীতে টাকা",
+                        "Fiat & crypto separate — USD, USDT, BTC, SOL live BDT prices, BDT value in brackets"), "currencies");
         featureRow(c, "💰", t("সঞ্চয় (Savings)", "Savings"),
-                t("মাসিক লক্ষ্য, badge, streak, graph, জরুরি তহবিল",
-                        "Monthly goal, badge, streak, graph, emergency fund"), "savings");
-        featureRow(c, "🕌", t("যাকাত হিসাব", "Zakat Calculator"),
+                t("মাসিক লক্ষ্য, badge, streak, graph, আয়ের % সঞ্চয়, সেরা মাস, জরুরি তহবিল",
+                        "Monthly goal, badge, streak, graph, % of income, best month, emergency fund"), "savings");
+        featureRow(c, "👤", t("Profile", "Profile"),
+                t("ছবি, নাম, Email, Phone, এ মাসের savings card, Monthly Goal, Gold Member সবার উপরে",
+                        "Photo, name, email, phone, savings cards, Monthly Goal, Gold Member near the top"), "profile");
+        featureRow(c, "🕌", t("👑 যাকাত হিসাব", "👑 Zakat Calculator"),
                 t("নিসাবসহ ২.৫% হিসাব", "2.5% with nisab check"), "zakat");
+        featureRow(c, "🌙", t("👑 ঈদ ও রমজান বাজেট", "👑 Eid & Ramadan Budget"),
+                t("ঈদ/রমজানের আলাদা বাজেট পরিকল্পনা", "Separate Eid/Ramadan budget planning"), "savings");
+        featureRow(c, "👨‍👩‍👧", t("👑 পরিবারের সদস্য অনুযায়ী হিসাব", "👑 Family member tracking"),
+                t("কার জন্য খরচ, আলাদা করে দেখুন", "See spending per family member"), "add");
         featureRow(c, "📄", t("রিপোর্ট (Reports)", "Reports"),
-                t("CSV, ছবির কার্ড আর PDF শেয়ার", "Share CSV, image card & PDF"), "reports");
+                t("ছবির কার্ড সবার জন্য; 👑 CSV/Excel আর PDF শেয়ার",
+                        "Image card for everyone; 👑 CSV/Excel & PDF sharing"), "reports");
+        featureRow(c, "🔔", t("Notification", "Notifications"),
+                t("বিল, Budget, সাপ্তাহিক-মাসিক সারাংশের খবর, পড়া/মোছা যায়",
+                        "Bill, budget & summary alerts; mark read or delete"), "notifs");
+        featureRow(c, "🧩", t("Home-screen Widget", "Home-screen Widget"),
+                t("মাসের খরচ এক নজরে, দ্রুত হিসাব যোগ; 👑 Balance-সহ সব ধরন",
+                        "Month spending at a glance, quick add; 👑 all types incl. balance"), "settings");
         featureRow(c, "💾", "Backup",
-                t("Export/Import আর Auto Backup Folder", "Export/import & auto-backup folder"), "settings");
+                t("Export/Import সবার জন্য; 👑 Auto Backup Folder, নিজে নিজে backup",
+                        "Export/import for everyone; 👑 auto-backup folder"), "settings");
+        featureRow(c, "🎨", t("Theme ও সাজ", "Themes & Appearance"),
+                t("Dark/Mid/Light/System, Accent Color (👑 সোনালি), Text Size, বাংলা/English, সংখ্যা ও তারিখের ধরন",
+                        "Dark/Mid/Light/System, accent colour (👑 gold), text size, Bangla/English, number & date formats"), "settings");
         featureRow(c, "🔄", "App Update",
-                t("নতুন version নিজে থেকে জানাবে", "New versions announced in-app"), "settings");
+                t("নতুন version নিজে থেকে notification ও popup-এ জানাবে, অ্যাপের ভেতরেই download",
+                        "New versions announced by notification & popup, in-app download"), "settings");
+        featureRow(c, "❓", t("Help & Support", "Help & Support"),
+                t("প্রশ্নের উত্তর, Privacy Policy, Developer Info, Bug Report",
+                        "FAQs, Privacy Policy, Developer Info, Bug Report"), "help");
+
+        LinearLayout g = card(root);
+        g.setBackground(cardBg(22));
+        g.addView(tv(t("👑 Gold Member — সাধারণ বনাম Gold", "👑 Gold Member — Free vs Gold"),
+                16, true, GOLD2));
+        gap(g, 6);
+        String[][] diffs = {
+            {t("খাতা (Accounts)", "Accounts"), t("সাধারণ: ৫টি পর্যন্ত", "Free: up to 5"), t("Gold: সীমাহীন", "Gold: unlimited")},
+            {t("নিজের খাত (Custom Categories)", "Custom categories"), t("সাধারণ: ১০টি পর্যন্ত", "Free: up to 10"), t("Gold: সীমাহীন", "Gold: unlimited")},
+            {t("Currency ও Crypto", "Currencies & crypto"), t("সাধারণ: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH", "Free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH"), t("Gold: সব মুদ্রা, সব coin, Custom", "Gold: all currencies, all coins, custom")},
+            {t("Verified badge ও সোনালি সাজ", "Verified badge & gold look"), t("সাধারণ: নেই", "Free: none"), t("Gold: ✔ Verified + 👑 Gold Member + সোনালি Accent", "Gold: ✔ Verified + 👑 Gold Member + gold accent")},
+            {t("রিপোর্ট", "Reports"), t("সাধারণ: ছবির কার্ড", "Free: image card"), t("Gold: PDF + CSV/Excel-ও", "Gold: PDF + CSV/Excel too")},
+            {t("Backup", "Backup"), t("সাধারণ: নিজে Export/Import", "Free: manual export/import"), t("Gold: Auto Backup Folder-ও", "Gold: auto-backup folder too")},
+            {t("Analysis", "Analysis"), t("সাধারণ: সাপ্তাহিক ও মাসিক", "Free: weekly & monthly"), t("Gold: বাৎসরিক ও তুলনাও", "Gold: yearly & comparison too")},
+            {t("আরও premium", "More premium"), t("সাধারণ: নেই", "Free: none"),
+             t("Gold: যাকাত, ঈদ-রমজান বাজেট, পরিবারের সদস্য, রসিদের ছবি, Voice, গোপন Mode, Fingerprint, Widget-এর সব ধরন",
+               "Gold: zakat, Eid-Ramadan budget, family members, receipt photos, voice, privacy mode, fingerprint, all widget types")},
+        };
+        for (String[] d : diffs) {
+            gap(g, 8);
+            g.addView(tv(d[0], 13.5f, true, TEXT));
+            g.addView(tv(d[1], 12, false, MUTED));
+            g.addView(tv(d[2], 12, true, GOLD2));
+        }
+        gap(g, 12);
+        Button goldBtn = btn(isGold()
+                ? t("👑 আপনি Gold Member ✔", "👑 You are a Gold Member ✔")
+                : t("👑 Gold Member হোন", "👑 Become a Gold Member"), true);
+        goldBtn.setOnClickListener(v -> go("gold"));
+        g.addView(goldBtn, lpW());
+        gap(g, 8);
+        g.addView(tv(t("Gold code শুধু আপনার Email-এর জন্যই কাজ করে — অন্যের code বসালে চালু হবে না। আগের সব হিসাব Gold না হলেও থেকে যাবে, কিছু মুছবে না।",
+                "A Gold code works only for your own email — someone else's code will not activate. All your data stays even without Gold; nothing is deleted."),
+                12, false, MUTED));
     }
     void screenPrivacy(LinearLayout root) {
         LinearLayout c = card(root);
@@ -8042,7 +8281,7 @@ public class MainActivity extends Activity {
                 }
                 String text = heard.get(0);
                 double amount = parseSpokenAmount(text);
-                if (Double.isNaN(amount) || amount <= 0) {
+                if (!Double.isFinite(amount) || amount <= 0) {
                     toastLong(t("পরিমাণ বোঝা যায়নি: \"", "Could not understand amount: \"")
                             + text + "\"");
                     return;

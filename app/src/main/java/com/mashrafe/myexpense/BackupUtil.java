@@ -71,7 +71,8 @@ public class BackupUtil {
             root.put("app",APP_ID); root.put("version",BACKUP_VERSION);
             root.put("exportedAt",System.currentTimeMillis());
             String data=Db.get(ctx).exportJson();
-            root.put("data",data==null?new JSONObject():new JSONObject(data));
+            if(data==null) return null; // never write an empty "successful" backup
+            root.put("data",new JSONObject(data));
             JSONObject settings=new JSONObject();
             SharedPreferences sp=Prefs.sp(ctx);
             for(String k:SETTING_KEYS)
@@ -150,7 +151,11 @@ public class BackupUtil {
                 java.util.Iterator<String> it=settings.keys();
                 while(it.hasNext()){
                     String k=it.next();
-                    if(k.startsWith("rate_"))
+                    if(k.startsWith("rate_time_"))
+                        ed.putLong(k,settings.optLong(k,0));
+                    else if(k.startsWith("rate_manual_"))
+                        ed.putBoolean(k,settings.optBoolean(k,false));
+                    else if(k.startsWith("rate_"))
                         ed.putFloat(k,(float)settings.optDouble(k,0));
                 }
                 ed.apply();

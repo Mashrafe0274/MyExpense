@@ -52,22 +52,29 @@ public class ExpenseWidget extends AppWidgetProvider {
         RemoteViews v=new RemoteViews(ctx.getPackageName(),R.layout.widget_expense);
         String wtype=Prefs.sp(ctx).getString("widget_type","expense");
         double bal=0;
-        try{ for(Db.Account a:Db.get(ctx).listAccounts()) if(a.hidden==0) bal+=Db.get(ctx).accountBalance(a.id); }
-        catch(Exception ignored){}
+        try{ for(Db.Account a:Db.get(ctx).listAccounts()){
+            if(a.hidden!=0) continue;
+            double b=Db.get(ctx).accountBalance(a.id);
+            String cur=a.currency==null?"BDT":a.currency;
+            if("BDT".equals(cur)) bal+=b;
+            else { double r=CurrencyRates.rateBdt(ctx,cur); if(r>0) bal+=b*r; }
+        } }catch(Exception ignored){}
+        if(Prefs.sp(ctx).getBoolean("privacy_mode",false)){ bal=0; exp=0; inc=0; }
+        String mask=Prefs.sp(ctx).getBoolean("privacy_mode",false)?"৳••••":null;
         if("balance".equals(wtype)){
             v.setTextViewText(R.id.widget_month,bn?"মোট Balance":"Total balance");
-            v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,bal));
-            v.setTextViewText(R.id.widget_income,(bn?"এ মাসে খরচ ":"Spent ")+Prefs.fmtBdt(ctx,exp));
+            v.setTextViewText(R.id.widget_total,mask!=null?mask:Prefs.fmtBdt(ctx,bal));
+            v.setTextViewText(R.id.widget_income,(bn?"এ মাসে খরচ ":"Spent ")+mask!=null?mask:Prefs.fmtBdt(ctx,exp));
         }else if("both".equals(wtype)){
             v.setTextViewText(R.id.widget_month,(bn?"খরচ • Balance • ":"Expense • Balance • ")+month);
-            v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,exp)+" • "+Prefs.fmtBdt(ctx,bal));
-            v.setTextViewText(R.id.widget_income,(bn?"আয় ":"Income ")+Prefs.fmtBdt(ctx,inc));
+            v.setTextViewText(R.id.widget_total,mask!=null?mask:Prefs.fmtBdt(ctx,exp)+" • "+mask!=null?mask:Prefs.fmtBdt(ctx,bal));
+            v.setTextViewText(R.id.widget_income,(bn?"আয় ":"Income ")+mask!=null?mask:Prefs.fmtBdt(ctx,inc));
         }else{
             v.setTextViewText(R.id.widget_month,
                     (bn?"এই মাসের খরচ • ":"This month • ")+month);
-            v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,exp));
+            v.setTextViewText(R.id.widget_total,mask!=null?mask:Prefs.fmtBdt(ctx,exp));
             v.setTextViewText(R.id.widget_income,
-                    (bn?"আয় ":"Income ")+Prefs.fmtBdt(ctx,inc));
+                    (bn?"আয় ":"Income ")+mask!=null?mask:Prefs.fmtBdt(ctx,inc));
         }
         v.setTextViewText(R.id.widget_add,bn?"+ যোগ করুন":"+ Add");
 
