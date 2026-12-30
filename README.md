@@ -12,6 +12,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 
 ## Features / ফিচার
 
+- প্রতিবার অ্যাপ খুললে Welcome splash — logo, My Expense নাম ও Welcome লেখা, ৪.৫ সেকেন্ডে ভরা progress line, সুন্দর transition, চাপ দিলেই skip (তারপর আগের মতো Password Lock / অ্যাপ)
 - আয় / খরচ / Transfer — একাধিক Account (নগদ, ব্যাংক, মোবাইল ব্যাংকিং, কার্ড), প্রতিটির আলাদা Balance
 - Category (বাংলা নাম + emoji, নিজে যোগ/বদল করা যায়), Note, পরিবারের সদস্য, রসিদের ছবি
 - একাধিক Currency (BDT-তে রূপান্তরের Rate সহ), সব Report BDT-তে
@@ -72,7 +73,7 @@ Base64 বানানো: `printf '1. ...\n2. ...\n' | base64 -w0` (UTF-8 numbe
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 1.0 (Build 1).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.1 (Build 32).
 
 ## Developer
 

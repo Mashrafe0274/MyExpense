@@ -214,6 +214,8 @@ public class MainActivity extends Activity {
                     "Privacy mode & fingerprint unlock")},
         };
         String[][] freeItems = compact ? new String[][]{
+            {"👋", t("Welcome splash — logo, নাম, ৪.৫ সেকেন্ডের progress line, চাপ দিলে skip",
+                    "Welcome splash — logo, name, 4.5s progress line, tap to skip")},
             {"👛", t("৫টি পর্যন্ত খাতা, ১০টি পর্যন্ত নিজের খাত",
                     "Up to 5 accounts, 10 custom categories")},
             {"💱", t("BDT, USD, EUR, GBP, INR, USDT, BTC, ETH — লাইভ দামসহ",
@@ -229,6 +231,8 @@ public class MainActivity extends Activity {
             {"🔐", t("Password Lock, মূল Widget, Dark/Mid/Light theme",
                     "Password lock, basic widget, Dark/Mid/Light themes")},
         } : new String[][]{
+            {"👋", t("প্রতিবার অ্যাপ খুললে Welcome splash — logo, অ্যাপের নাম ও Welcome লেখা, ৪.৫ সেকেন্ডে ভরা progress line, সুন্দর transition, চাপ দিলেই skip; তারপর Password Lock / অ্যাপ",
+                    "Welcome splash on every app open — logo, app name & Welcome text, progress line filling in 4.5 seconds, beautiful transition, tap to skip; then password lock / the app")},
             {"👛", t("৫টি পর্যন্ত খাতা (Accounts)", "Up to 5 accounts")},
             {"🏷️", t("১০টি পর্যন্ত নিজের খাত (Custom Categories)",
                     "Up to 10 custom categories")},
@@ -594,7 +598,9 @@ public class MainActivity extends Activity {
             if (ov.getParent() instanceof ViewGroup)
                 ((ViewGroup) ov.getParent()).removeView(ov);
             contentHost.addView(ov, new FrameLayout.LayoutParams(-1, -1));
-            ov.animate().alpha(0f).translationY(-dp(24)).setDuration(300)
+            ov.animate().alpha(0f).translationY(-dp(28)).setDuration(450)
+                    .setInterpolator(
+                            new android.view.animation.DecelerateInterpolator())
                     .withEndAction(() -> contentHost.removeView(ov)).start();
         }
     }
@@ -1782,7 +1788,8 @@ public class MainActivity extends Activity {
         }
     }
 
-    // ---------- splash (3.5s progress line, tap skips) ----------
+    // ---------- Welcome splash (every cold open: logo + app name +
+    // Welcome text, 4.5s progress line, tap skips, then lock/app) ----------
     View splashRoot = null, splashLogo = null, splashLine = null;
     android.animation.ValueAnimator splashAnim = null;
     void showSplash() {
@@ -1806,6 +1813,11 @@ public class MainActivity extends Activity {
         TextView name = tv("My Expense", 30, true, TEXT);
         name.setGravity(Gravity.CENTER);
         root.addView(name);
+        gap(root, 10);
+        TextView welcome = tv(t("👋 স্বাগতম — Welcome", "👋 Welcome"),
+                19, true, ACCENT2);
+        welcome.setGravity(Gravity.CENTER);
+        root.addView(welcome);
         gap(root, 8);
         TextView tag = tv(t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে",
                 "Track easily, spend wisely"), 15, false, ACCENT2);
@@ -1820,6 +1832,24 @@ public class MainActivity extends Activity {
         line.setBackground(roundBg(ACCENT, 0, 999));
         track.addView(line);
         root.addView(track);
+        gap(root, 12);
+        TextView skipHint = tv(t("চাপ দিলে এড়িয়ে যাবেন • Tap to skip",
+                "Tap to skip"), 11.5f, false, MUTED);
+        skipHint.setGravity(Gravity.CENTER);
+        root.addView(skipHint);
+        if (animOn()) {
+            // Staggered fade-and-rise entrance for name/Welcome/tagline.
+            View[] rise = {name, welcome, tag, track, skipHint};
+            for (int i = 0; i < rise.length; i++) {
+                rise[i].setAlpha(0f);
+                rise[i].setTranslationY(dp(16));
+                rise[i].animate().alpha(1f).translationY(0f)
+                        .setStartDelay(120L + i * 110L).setDuration(500)
+                        .setInterpolator(new android.view.animation
+                                .DecelerateInterpolator())
+                        .start();
+            }
+        }
         line.setPivotX(0f);
         line.setScaleX(0f);
         splashLine = line;
@@ -1839,11 +1869,11 @@ public class MainActivity extends Activity {
         splashLogo = logoWrap;
         setScreenView(root);
         // One animator drives the line AND ends the splash, started on the
-        // first drawn frame so startup time never eats into the 3.5s.
+        // first drawn frame so startup time never eats into the 4.5s.
         root.post(() -> {
             if (splashDone || splashLine == null) return;
             splashAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
-            splashAnim.setDuration(3500);
+            splashAnim.setDuration(4500);
             splashAnim.setInterpolator(new android.view.animation.LinearInterpolator());
             splashAnim.addUpdateListener(a ->
                     splashLine.setScaleX((Float) a.getAnimatedValue()));
@@ -1864,7 +1894,7 @@ public class MainActivity extends Activity {
         }
         splashOverlay = splashRoot; // fade out over the next screen, no black gap
         if (splashLogo != null)
-            splashLogo.animate().scaleX(1.15f).scaleY(1.15f).setDuration(300).start();
+            splashLogo.animate().scaleX(1.15f).scaleY(1.15f).setDuration(450).start();
         if (lockOn()) showLock("unlock");
         else if (!pinSet() && !sp().contains("lock_enabled")) showLock("set1");
         else enterApp(); // No lock / No password: open straight away
@@ -11172,6 +11202,8 @@ public class MainActivity extends Activity {
              "Menu থেকে মুদ্রা ও লাইভ দাম পেজে গিয়ে Currency বা Digital Cryptocurrency থেকে যোগ করুন — BDT দাম নিজে থেকে live আসবে।"},
             {"Backup নেব কীভাবে?",
              "Settings থেকে Export Backup, অথবা Auto Backup Folder বেছে দিলে নিজে থেকে Backup হবে।"},
+            {"অ্যাপ খুললেই Welcome পর্দা কেন আসে?",
+             "প্রতিবার অ্যাপ খুললে logo, নাম ও Welcome লেখাসহ splash আসে, নিচের progress line ৪.৫ সেকেন্ডে ভরে। অপেক্ষা করতে না চাইলে পর্দায় চাপ দিলেই skip হয়ে Password Lock / অ্যাপে যাবেন।"},
             {"Update কীভাবে আসবে?",
              "নতুন version এলে notification আসবে, অ্যাপ খুললে popup-এ কী কী নতুন তা দেখাবে — Update চাপলেই অ্যাপের ভেতরেই Download হয়ে যাবে।"},
         } : new String[][]{
@@ -11185,6 +11217,8 @@ public class MainActivity extends Activity {
              "Open Currencies & Live Prices from the Menu and add from Currency or Digital Cryptocurrency — live BDT prices come automatically."},
             {"How do I back up?",
              "Use Export Backup in Settings, or pick an Auto Backup folder and backups happen by themselves."},
+            {"Why does a Welcome screen appear when I open the app?",
+             "On every open a splash shows the logo, app name and Welcome text while the progress line fills in 4.5 seconds. Tap the screen to skip straight to the password lock / app."},
             {"How do updates arrive?",
              "You get a notification, and a popup in the app shows what is new — tap Update and it downloads inside the app."},
         };
@@ -12727,6 +12761,9 @@ public class MainActivity extends Activity {
         gap(c, 14);
         c.addView(tv(t("👇 সব feature-এ যান", "👇 Go to a feature"),
                 15, true, TEXT));
+        featureRow(c, "👋", t("Welcome Splash", "Welcome Splash"),
+                t("প্রতিবার অ্যাপ খুললে logo, My Expense নাম ও Welcome লেখা, ৪.৫ সেকেন্ডে ভরা progress line আর সুন্দর transition — চাপ দিলেই skip, তারপর আগের মতো Password Lock / অ্যাপ",
+                        "On every app open: logo, My Expense name & Welcome text, a progress line filling in 4.5 seconds and a beautiful transition — tap to skip, then password lock / the app as before"), "home");
         featureRow(c, "🔐", t("Password Lock ও Security", "Password Lock & Security"),
                 t("Password Lock চালু/বন্ধ (No lock / No password), ঠিক বেছে নেওয়া সেকেন্ডে Auto-lock, সময় না বসালে Lock নয়, 👑 Fingerprint ও গোপন Mode",
                         "Password Lock on/off (No lock / No password), auto-lock at exactly the chosen seconds, no time set = no auto-lock, 👑 fingerprint & privacy mode"), "security");
