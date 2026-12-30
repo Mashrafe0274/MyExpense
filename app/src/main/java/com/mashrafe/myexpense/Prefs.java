@@ -73,47 +73,47 @@ public class Prefs {
 
     public static int bgColor(Context c){
         switch(theme(c)){
-            case "mid":   return Color.parseColor("#12241B");
-            case "light": return Color.parseColor("#F2FBF4");
-            default:      return Color.parseColor("#03130B");
+            case "mid":   return Color.parseColor("#0A2418");
+            case "light": return Color.parseColor("#FAF3E1");
+            default:      return Color.parseColor("#02140C");
         }
     }
     public static int cardColor(Context c){
         switch(theme(c)){
-            case "mid":   return Color.parseColor("#1B3126");
+            case "mid":   return Color.parseColor("#113A28");
             case "light": return Color.parseColor("#FFFFFF");
-            default:      return Color.parseColor("#062015");
+            default:      return Color.parseColor("#07301E");
         }
     }
     public static int borderColor(Context c){
         if("plain".equals(sp(c).getString("bgdesign","classic"))) return cardColor(c);
         switch(theme(c)){
-            case "mid":   return Color.parseColor("#2E5C43");
-            case "light": return Color.parseColor("#7FBF97");
-            default:      return Color.parseColor("#166534");
+            case "mid":   return Color.parseColor("#B9973F");
+            case "light": return Color.parseColor("#D9B45B");
+            default:      return Color.parseColor("#A8842C");
         }
     }
     public static int textColor(Context c){
         switch(theme(c)){
-            case "mid":   return Color.parseColor("#EAF5EE");
-            case "light": return Color.parseColor("#0B2E1A");
-            default:      return Color.parseColor("#EAFFF2");
+            case "mid":   return Color.parseColor("#FFF8E7");
+            case "light": return Color.parseColor("#123524");
+            default:      return Color.parseColor("#FFF8E7");
         }
     }
     public static int mutedColor(Context c){
         switch(theme(c)){
-            case "mid":   return Color.parseColor("#A9C4B2");
-            case "light": return Color.parseColor("#33543F");
-            default:      return Color.parseColor("#B7D8C2");
+            case "mid":   return Color.parseColor("#CFC09E");
+            case "light": return Color.parseColor("#5C5A3A");
+            default:      return Color.parseColor("#C9BFA3");
         }
     }
     /** Raw accent setting: green (default) | blue | purple | orange | pink. */
     public static String accent(Context c){
-        String a=sp(c).getString("accent","green");
-        return a==null?"green":a;
+        String a=sp(c).getString("accent","gold");
+        return a==null?"gold":a;
     }
     public static void setAccent(Context c,String a){
-        sp(c).edit().putString("accent",a==null?"green":a).apply();
+        sp(c).edit().putString("accent",a==null?"gold":a).apply();
     }
     public static int accentColor(Context c){
         switch(accent(c)){
@@ -121,7 +121,8 @@ public class Prefs {
             case "purple": return Color.parseColor("#8B5CF6");
             case "orange": return Color.parseColor("#F97316");
             case "pink":   return Color.parseColor("#EC4899");
-            default:       return Color.parseColor("#22C55E");
+            case "green":  return Color.parseColor("#22C55E");
+            default:       return Color.parseColor("#D4AF37");
         }
     }
     /** Brighter accent for text/icons on the current background. */
@@ -132,7 +133,8 @@ public class Prefs {
             case "purple": return Color.parseColor(dark?"#A78BFA":"#6D28D9");
             case "orange": return Color.parseColor(dark?"#FB923C":"#C2410C");
             case "pink":   return Color.parseColor(dark?"#F472B6":"#BE185D");
-            default:       return Color.parseColor(dark?"#4ADE80":"#16A34A");
+            case "green":  return Color.parseColor(dark?"#4ADE80":"#16A34A");
+            default:       return Color.parseColor(dark?"#E8C766":"#9A7B12");
         }
     }
     /** Text colour on a filled accent surface. */

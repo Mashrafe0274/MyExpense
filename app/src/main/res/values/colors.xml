@@ -3,8 +3,8 @@
     <color name="ic_launcher_background">#053C2E</color>
     <!-- Widget: light by default, dark via values-night -->
     <color name="widget_bg">#FFFFFF</color>
-    <color name="widget_border">#7FBF97</color>
-    <color name="widget_text">#0B2E1A</color>
-    <color name="widget_muted">#33543F</color>
-    <color name="widget_accent">#16A34A</color>
+    <color name="widget_border">#D9B45B</color>
+    <color name="widget_text">#123524</color>
+    <color name="widget_muted">#5C5A3A</color>
+    <color name="widget_accent">#9A7B12</color>
 </resources>

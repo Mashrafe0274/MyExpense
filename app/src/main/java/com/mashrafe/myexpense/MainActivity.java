@@ -93,7 +93,7 @@ import java.util.regex.Pattern;
 
 public class MainActivity extends Activity {
     // ---------- theme ----------
-    int BG, CARD, BORDER, TEXT, MUTED, ACCENT, ACCENT2, ONACCENT, RED, AMBER, GOLD;
+    int BG, CARD, BORDER, TEXT, MUTED, ACCENT, ACCENT2, ONACCENT, RED, AMBER, GOLD, GOLD2, INCOME;
     boolean themeDark = true;
     float cachedDensity = 0, cachedTextScale = 1f;
     Typeface fontNormal = null, fontBold = null;
@@ -154,7 +154,7 @@ public class MainActivity extends Activity {
         if (sec < 60) return bnNum(String.valueOf(sec)) + t(" সেকেন্ড", " sec");
         return bnNum(String.valueOf(sec / 60)) + t(" মিনিট", " min");
     }
-    int iconBg() { return Color.parseColor(themeDark ? "#0A3D24" : "#DCFCE7"); }
+    int iconBg() { return Color.parseColor(themeDark ? "#0E4530" : "#F3E5BE"); }
 
     void refreshUiCache() {
         String key = Prefs.textScale(this) + "|" + Prefs.font(this);
@@ -178,10 +178,12 @@ public class MainActivity extends Activity {
         MUTED = Prefs.mutedColor(this);
         ACCENT = Prefs.accentColor(this);
         ACCENT2 = Prefs.accent2Color(this);
-        ONACCENT = Color.parseColor("#052E16");
+        ONACCENT = Color.parseColor("#2A1E00");
         RED = Prefs.expenseColor(this);
         AMBER = Color.parseColor(themeDark ? "#FBBF24" : "#D97706");
-        GOLD = Color.parseColor("#EAB308");
+        GOLD = Color.parseColor(themeDark ? "#D4AF37" : "#B8912A");
+        GOLD2 = Color.parseColor(themeDark ? "#F0D98C" : "#8A6D1F");
+        INCOME = Prefs.incomeColor(this);
         try {
             android.view.Window win = getWindow();
             win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
@@ -314,6 +316,23 @@ public class MainActivity extends Activity {
         if (stroke != 0) g.setStroke(dp(1.2f), stroke);
         return g;
     }
+    /** v1.3 premium emerald+gold design system (mockup-approved). */
+    GradientDrawable gradBg(int c1, int c2, int stroke, float radius) {
+        GradientDrawable g = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR, new int[]{c1, c2});
+        g.setCornerRadius(dp(radius));
+        if (stroke != 0) g.setStroke(Math.max(1, dp(1)), stroke);
+        return g;
+    }
+    GradientDrawable cardBg(float radius) {
+        return themeDark
+                ? gradBg(Color.parseColor("#0B3D26"), Color.parseColor("#041F13"), BORDER, radius)
+                : gradBg(Color.parseColor("#FFFFFF"), Color.parseColor("#FFF6DC"), BORDER, radius);
+    }
+    GradientDrawable goldBg(float radius) {
+        return gradBg(Color.parseColor("#F0D98C"), Color.parseColor("#C49A2E"),
+                Color.parseColor("#F7E7B0"), radius);
+    }
     TextView tv(String s, float size, boolean bold, int color) {
         TextView v = new TextView(this);
         v.setText(s); v.setTextSize(ts(size)); v.setTextColor(color);
@@ -340,7 +359,8 @@ public class MainActivity extends Activity {
     }
     LinearLayout card(LinearLayout parent) {
         LinearLayout c = col();
-        c.setBackground(roundBg(CARD, BORDER, 20));
+        c.setBackground(cardBg(22));
+        c.setElevation(dp(3));
         pad(c, 15, 14, 15, 14);
         LinearLayout.LayoutParams p = lpW(); p.bottomMargin = dp(11);
         parent.addView(c, p);
@@ -355,8 +375,8 @@ public class MainActivity extends Activity {
         return c;
     }
     TextView pill(String s) {
-        TextView v = tv(s, 11, true, ACCENT2);
-        v.setBackground(roundBg(Color.TRANSPARENT, ACCENT, 999));
+        TextView v = tv(s, 11, true, GOLD2);
+        v.setBackground(roundBg(iconBg(), GOLD, 999));
         pad(v, 9, 4, 9, 4);
         return v;
     }
@@ -364,7 +384,7 @@ public class MainActivity extends Activity {
         Button b = new Button(this);
         b.setText(s); b.setTextSize(ts(15)); b.setTypeface(Typeface.DEFAULT_BOLD);
         b.setTextColor(primary ? ONACCENT : TEXT);
-        b.setBackground(roundBg(primary ? ACCENT : CARD, primary ? ACCENT : BORDER, 14));
+        b.setBackground(primary ? goldBg(14) : cardBg(14));
         b.setAllCaps(false);
         pad(b, 14, 8, 14, 8);
         return b;
@@ -376,7 +396,7 @@ public class MainActivity extends Activity {
         TextView v = tv(emoji, 15, false, TEXT);
         v.setIncludeFontPadding(false); v.setSingleLine(true);
         v.setGravity(Gravity.CENTER);
-        v.setBackground(roundBg(CARD, BORDER, 999));
+        v.setBackground(cardBg(999));
         f.addView(v, new FrameLayout.LayoutParams(-1, -1));
         if (badge > 0) {
             TextView bd = tv(badge > 99 ? "99+" : String.valueOf(badge), 9, true, Color.WHITE);
@@ -436,9 +456,7 @@ public class MainActivity extends Activity {
         LinearLayout line = row();
         LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(7); p.bottomMargin = dp(7);
         line.setLayoutParams(p);
-        TextView ic = tv(icon, 17, false, TEXT); ic.setGravity(Gravity.CENTER);
-        ic.setBackground(roundBg(iconBg(), 0, 12));
-        ic.setLayoutParams(lp(dp(40), dp(40)));
+        TextView ic = goldCircle(icon, 44);
         line.addView(ic);
         gapH(line, 11);
         LinearLayout mid = col();
@@ -446,11 +464,11 @@ public class MainActivity extends Activity {
         if (sub != null && !sub.isEmpty()) mid.addView(tv(sub, 11.5f, false, MUTED));
         line.addView(mid, lpWeight());
         if (value != null && !value.isEmpty()) {
-            TextView v = tv(value, 12.5f, true, ACCENT2); v.setGravity(Gravity.END);
+            TextView v = tv(value, 12.5f, true, GOLD2); v.setGravity(Gravity.END);
             line.addView(v);
             gapH(line, 4);
         }
-        line.addView(tv("›", 20, true, MUTED));
+        line.addView(tv("›", 20, true, GOLD2));
         if (onClick != null) line.setOnClickListener(v -> onClick.run());
         parent.addView(line);
     }
@@ -459,17 +477,15 @@ public class MainActivity extends Activity {
         LinearLayout line = row();
         LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(7); p.bottomMargin = dp(7);
         line.setLayoutParams(p);
-        TextView ic = tv(icon, 17, false, TEXT); ic.setGravity(Gravity.CENTER);
-        ic.setBackground(roundBg(iconBg(), 0, 12));
-        ic.setLayoutParams(lp(dp(40), dp(40)));
+        TextView ic = goldCircle(icon, 44);
         line.addView(ic);
         gapH(line, 11);
         LinearLayout mid = col();
         mid.addView(tv(title, 14.5f, true, TEXT));
         if (sub != null && !sub.isEmpty()) mid.addView(tv(sub, 11.5f, false, MUTED));
         line.addView(mid, lpWeight());
-        TextView sw = tv(on ? "● ON" : "○ OFF", 12.5f, true, on ? ACCENT2 : MUTED);
-        sw.setBackground(roundBg(on ? iconBg() : BG, on ? ACCENT : BORDER, 999));
+        TextView sw = tv(on ? "● ON" : "○ OFF", 12.5f, true, on ? INCOME : MUTED);
+        sw.setBackground(roundBg(on ? iconBg() : BG, on ? GOLD : BORDER, 999));
         pad(sw, 10, 5, 10, 5);
         line.addView(sw);
         line.setOnClickListener(v -> onClick.run());
@@ -498,10 +514,11 @@ public class MainActivity extends Activity {
         FrameLayout track = new FrameLayout(this);
         LinearLayout.LayoutParams p = lpW(); p.height = dp(9);
         track.setLayoutParams(p);
-        track.setBackground(roundBg(BORDER, 0, 999));
+        track.setBackground(roundBg(themeDark ? Color.parseColor("#123524")
+                : Color.parseColor("#EFE3C2"), 0, 999));
         View fill = new View(this);
-        int col = frac >= 1.0 ? RED : frac >= 0.8 ? AMBER : ACCENT;
-        fill.setBackground(roundBg(col, 0, 999));
+        fill.setBackground(frac >= 1.0 ? roundBg(RED, 0, 999)
+                : frac >= 0.8 ? roundBg(AMBER, 0, 999) : goldBg(999));
         track.addView(fill, new FrameLayout.LayoutParams(0, -1));
         final double f = Math.max(0, Math.min(1, frac));
         track.post(() -> {
@@ -1291,7 +1308,8 @@ public class MainActivity extends Activity {
         int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.80f);
         LinearLayout outer = col();
         outer.setLayoutParams(new FrameLayout.LayoutParams(width, -1, Gravity.START));
-        outer.setBackgroundColor(BG);
+        outer.setBackground(themeDark ? gradBg(Color.parseColor("#07301E"), BG, 0, 0)
+                : gradBg(Color.parseColor("#FFF6DC"), BG, 0, 0));
         LinearLayout header = col();
         pad(header, 12, 12, 12, 8);
         LinearLayout head = row();
@@ -1314,7 +1332,7 @@ public class MainActivity extends Activity {
         final android.widget.EditText sq = new android.widget.EditText(this);
         sq.setHint(t("খুঁজুন…", "Search…")); sq.setSingleLine(true);
         sq.setTextColor(TEXT); sq.setHintTextColor(MUTED);
-        sq.setBackground(roundBg(CARD, BORDER, 12)); pad(sq, 12, 8, 12, 8);
+        sq.setBackground(cardBg(12)); pad(sq, 12, 8, 12, 8);
         srow.addView(sq, lpWeight()); gapH(srow, 8);
         Button sb = btn(t("🔍 খুঁজুন", "🔍 Search"), true);
         sb.setOnClickListener(v -> { drawerOpen = false; searchQuery = sq.getText().toString(); go("search"); });
@@ -1360,16 +1378,13 @@ public class MainActivity extends Activity {
             LinearLayout line = row();
             LinearLayout.LayoutParams lp2 = lpW(); lp2.bottomMargin = dp(6);
             line.setLayoutParams(lp2);
-            line.setBackground(roundBg(CARD, BORDER, 14));
+            line.setBackground(cardBg(16));
             pad(line, 11, 9, 11, 9);
-            TextView ic = tv(it[0], 16, false, TEXT); ic.setGravity(Gravity.CENTER);
-            ic.setBackground(roundBg(iconBg(), 0, 12));
-            ic.setLayoutParams(lp(dp(38), dp(38)));
-            line.addView(ic);
+            line.addView(goldCircle(it[0], 40));
             gapH(line, 10);
             LinearLayout mid = col();
             boolean active = it[3].equals(screen);
-            mid.addView(tv(it[1], 14, true, active ? ACCENT2 : TEXT));
+            mid.addView(tv(it[1], 14, true, active ? GOLD2 : TEXT));
             mid.addView(tv(it[2], 11, false, MUTED));
             line.addView(mid, lpWeight());
             if (it[3].equals("notifs")) {
@@ -1401,7 +1416,7 @@ public class MainActivity extends Activity {
         outer.setClipChildren(false);
         outer.setClipToPadding(false);
         LinearLayout nav = row();
-        nav.setBackground(roundBg(CARD, BORDER, 999));
+        nav.setBackground(cardBg(999)); nav.setElevation(dp(6));
         nav.setClipChildren(false);
         nav.setClipToPadding(false);
         pad(nav, 6, 6, 6, 6);
@@ -1420,7 +1435,7 @@ public class MainActivity extends Activity {
         centre.setGravity(Gravity.CENTER);
         centre.setIncludeFontPadding(false);
         centre.setSingleLine(true);
-        centre.setBackground(roundBg(GOLD, Color.parseColor("#FDE68A"), 999));
+        centre.setBackground(goldBg(999));
         centre.setElevation(dp(6));
         centre.setContentDescription(t("নতুন হিসাব যোগ করুন", "Add entry"));
         centre.setOnClickListener(v -> openAdd("expense", 0));
@@ -1433,13 +1448,13 @@ public class MainActivity extends Activity {
         LinearLayout l = col();
         l.setGravity(Gravity.CENTER);
         l.setLayoutParams(lpWeight());
-        TextView i = tv(icon, 19, false, active ? GOLD : MUTED);
+        TextView i = tv(icon, 19, false, active ? GOLD2 : MUTED);
         i.setGravity(Gravity.CENTER);
-        TextView tx = tv(label, 11.5f, active, active ? GOLD : MUTED);
+        TextView tx = tv(label, 11.5f, active, active ? GOLD2 : MUTED);
         tx.setGravity(Gravity.CENTER);
         l.addView(i); l.addView(tx);
         if (active) {
-            l.setBackground(roundBg(iconBg(), 0, 999));
+            l.setBackground(roundBg(iconBg(), GOLD, 999));
             if (animOn()) {
                 l.setScaleX(0.85f); l.setScaleY(0.85f);
                 l.animate().scaleX(1f).scaleY(1f).setDuration(280).start();
@@ -1530,12 +1545,7 @@ public class MainActivity extends Activity {
         LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(6); p.bottomMargin = dp(6);
         line.setLayoutParams(p);
         String icon = "transfer".equals(tx.type) ? "🔁" : categoryIcon(tx.categoryId);
-        TextView ic = tv(icon, 17, false, TEXT); ic.setGravity(Gravity.CENTER);
-        int tint = "income".equals(tx.type) ? ACCENT
-                : "transfer".equals(tx.type) ? GOLD : categoryColor(tx.categoryId, RED);
-        ic.setBackground(roundBg(iconBg(), tint, 12));
-        ic.setLayoutParams(lp(dp(42), dp(42)));
-        line.addView(ic);
+        line.addView(goldCircle(icon, 44));
         gapH(line, 11);
         LinearLayout mid = col();
         String title;
@@ -1561,8 +1571,8 @@ public class MainActivity extends Activity {
         line.addView(mid, lpWeight());
         LinearLayout amt = col();
         amt.setGravity(Gravity.END);
-        int col = "income".equals(tx.type) ? ACCENT2
-                : "expense".equals(tx.type) ? RED : GOLD;
+        int col = "income".equals(tx.type) ? INCOME
+                : "expense".equals(tx.type) ? RED : GOLD2;
         TextView av = tv(moneySigned(txnBdt(tx), tx.type), 14.5f, true, col);
         av.setGravity(Gravity.END);
         amt.addView(av);
@@ -1674,10 +1684,17 @@ public class MainActivity extends Activity {
         double savings = income - expense;
         List<Db.Account> accounts = db().listAccounts();
 
-        TextView greet = tv(greeting(), 19, true, TEXT);
+        TextView greet = tv(greeting(), 20, true, TEXT);
         root.addView(greet);
-        root.addView(tv(dateLabel(today()), 12.5f, false, MUTED));
-        gap(root, 10);
+        root.addView(tv(dateLabel(today())
+                + t(" • আপনার টাকার হিসাব এক নজরে", " • Here's your money overview"),
+                12.5f, false, MUTED));
+        View goldLine = new View(this);
+        LinearLayout.LayoutParams glp = lp(dp(46), dp(3));
+        glp.topMargin = dp(6); glp.bottomMargin = dp(10);
+        goldLine.setLayoutParams(glp);
+        goldLine.setBackground(goldBg(999));
+        root.addView(goldLine);
 
         if (accounts.isEmpty()) {
             emptyState(root, "👛",
@@ -1699,38 +1716,97 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // total balance
+        // total balance — gold hero card (mockup), tap toggles privacy reveal
+        String prevMonthH = shiftMonth(month, -1);
+        double prevIncomeH = db().sumBdt("income", monthStart(prevMonthH), monthEnd(prevMonthH));
+        double prevExpenseH = db().sumBdt("expense", monthStart(prevMonthH), monthEnd(prevMonthH));
         LinearLayout bal = card(root);
+        bal.setBackground(goldBg(24));
+        int heroDark = Color.parseColor("#123524");
+        int heroMuted = Color.parseColor("#5C4A12");
         LinearLayout balTop = row();
         balTop.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
-                13, true, MUTED), lpWeight());
-        balTop.addView(pill(monthLabel(month)));
+                13, true, heroMuted), lpWeight());
+        TextView monthPill = tv(monthLabel(month), 11, true, heroDark);
+        monthPill.setBackground(roundBg(Color.parseColor("#33FFFFFF"),
+                Color.parseColor("#8A6D1F"), 999));
+        pad(monthPill, 9, 4, 9, 4);
+        balTop.addView(monthPill);
         bal.addView(balTop);
         gap(bal, 4);
-        bal.addView(tv(money(totalBalanceBdt()), 32, true, TEXT));
+        bal.addView(tv(money(totalBalanceBdt()), 34, true, heroDark));
+        double savDiff = savings - (prevIncomeH - prevExpenseH);
+        TextView diffChip = tv((savDiff >= 0 ? "▲ " : "▼ ")
+                + money(Math.abs(savDiff))
+                + t(" গত মাসের তুলনায় সঞ্চয়", " savings vs last month"),
+                11.5f, true, savDiff >= 0 ? Color.parseColor("#14532D") : RED);
+        diffChip.setBackground(roundBg(Color.parseColor("#33FFFFFF"), 0, 999));
+        pad(diffChip, 9, 4, 9, 4);
+        LinearLayout chipRow = row(); chipRow.addView(diffChip);
+        gap(bal, 6); bal.addView(chipRow, lpW());
         if (hasUnratedForeignAccount()) {
-            gap(bal, 3);
+            gap(bal, 6);
             bal.addView(tv(t("⚠️ USD/USDT খাতার Rate বসানো নেই বলে সেগুলো মোটে যোগ হয়নি। Settings থেকে Rate বসান।",
                     "⚠️ USD/USDT accounts are not included — set their rate in Settings."),
-                    11.5f, false, AMBER));
+                    11.5f, false, Color.parseColor("#7C2D12")));
         }
-        gap(bal, 12);
+        bal.setOnClickListener(v -> {
+            if (sp().getBoolean("privacy_mode", false)) {
+                balanceRevealed = !balanceRevealed; render();
+            } else goRoot("accounts");
+        });
+
+        // This Month: Income / Expense / Savings mini cards (mockup)
+        LinearLayout tmHead = row();
+        LinearLayout.LayoutParams thp = lpW(); thp.bottomMargin = dp(8);
+        tmHead.setLayoutParams(thp);
+        tmHead.addView(tv(t("এই মাস (This Month)", "This Month"), 16, true, TEXT), lpWeight());
+        tmHead.addView(tv(monthLabel(month), 12, true, GOLD2));
+        root.addView(tmHead);
         LinearLayout trio = row();
-        trio.addView(statBox(t("💚 এ মাসে আয়", "💚 Income"), money(income), ACCENT2), lpWeight());
-        gapH(trio, 8);
-        trio.addView(statBox(t("🔴 এ মাসে খরচ", "🔴 Expense"), money(expense), RED), lpWeight());
-        gapH(trio, 8);
-        trio.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(savings),
-                savings >= 0 ? ACCENT2 : RED), lpWeight());
-        bal.addView(trio, lpW());
-        gap(bal, 12);
+        trio.setGravity(Gravity.TOP);
+        LinearLayout.LayoutParams trp = lpW(); trp.bottomMargin = dp(11);
+        trio.setLayoutParams(trp);
+        trio.addView(savingsMiniCard("⬇️", t("আয় (Income)", "Income"), money(income),
+                pctChip(income, prevIncomeH), INCOME, () -> goRoot("history")));
+        trio.addView(savingsMiniCard("⬆️", t("খরচ (Expense)", "Expense"), money(expense),
+                pctChip(expense, prevExpenseH), RED, () -> goRoot("history")));
+        trio.addView(savingsMiniCard("🐷", t("সঞ্চয় (Savings)", "Savings"), money(savings),
+                pctChip(savings, prevIncomeH - prevExpenseH),
+                savings >= 0 ? INCOME : RED, () -> go("savings")));
+        root.addView(trio);
+
+        // Monthly Budget / safe-to-spend card with gold progress (mockup)
+        LinearLayout bal2 = card(root);
         // safe to spend per day
         int daysLeft = Math.max(1, daysInMonth(month) - dayOfMonth(today()) + 1);
         double totalBudget = budgetAmountFor(0, month);
         double safeBase = totalBudget > 0 ? totalBudget - expense : savings;
         double safePerDay = safeBase / daysLeft;
+        if (totalBudget > 0) {
+            LinearLayout bh2 = row();
+            bh2.addView(goldCircle("🎯", 42)); gapH(bh2, 11);
+            LinearLayout bm = col();
+            bm.addView(tv(t("মাসিক Budget (Monthly Budget)", "Monthly Budget"), 14.5f, true, TEXT));
+            bm.addView(tv(money(expense) + " / " + money(totalBudget), 12, false, MUTED));
+            bh2.addView(bm, lpWeight());
+            bh2.addView(tv("›", 22, true, GOLD2));
+            bal2.addView(bh2, lpW());
+            gap(bal2, 9);
+            progressBar(bal2, totalBudget > 0 ? expense / totalBudget : 0);
+            gap(bal2, 6);
+            LinearLayout bl = row();
+            bl.addView(tv(bnNum(String.valueOf(Math.round(
+                    totalBudget > 0 ? expense * 100.0 / totalBudget : 0)))
+                    + t("% খরচ হয়েছে", "% used"), 11.5f, false, MUTED), lpWeight());
+            bl.addView(tv(money(Math.max(0, totalBudget - expense))
+                    + t(" বাকি", " left"), 11.5f, true, GOLD2));
+            bal2.addView(bl, lpW());
+            gap(bal2, 10);
+            bal2.setOnClickListener(v -> go("budgets"));
+        }
         LinearLayout safe = row();
-        safe.setBackground(roundBg(iconBg(), BORDER, 14));
+        safe.setBackground(cardBg(16));
         pad(safe, 12, 10, 12, 10);
         LinearLayout safeMid = col();
         safeMid.addView(tv(t("🛟 প্রতিদিন নিরাপদে খরচ করা যাবে", "🛟 Safe to spend per day"),
@@ -1743,8 +1819,8 @@ public class MainActivity extends Activity {
                 11, false, MUTED));
         safe.addView(safeMid, lpWeight());
         safe.addView(tv(money(Math.max(0, safePerDay)), 17, true,
-                safePerDay >= 0 ? ACCENT2 : RED));
-        bal.addView(safe, lpW());
+                safePerDay >= 0 ? GOLD2 : RED));
+        bal2.addView(safe, lpW());
 
         // quick add
         LinearLayout quick = row();
@@ -1843,9 +1919,14 @@ public class MainActivity extends Activity {
             }
         }
     }
+    String pctChip(double cur, double prev) {
+        if (prev == 0) return cur > 0 ? t("↑ নতুন", "↑ new") : t("—", "—");
+        double pct = (cur - prev) * 100.0 / Math.abs(prev);
+        return (pct >= 0 ? "↑ +" : "↓ ") + bnNum(String.valueOf(Math.round(pct))) + "%";
+    }
     View statBox(String label, String value, int valueColor) {
         LinearLayout box = col();
-        box.setBackground(roundBg(BG, BORDER, 14));
+        box.setBackground(cardBg(16));
         pad(box, 10, 9, 10, 9);
         box.addView(tv(label, 11, true, MUTED));
         gap(box, 2);
@@ -2721,11 +2802,7 @@ public class MainActivity extends Activity {
     void accountRow(LinearLayout parent, Db.Account a, boolean manage) {
         gap(parent, 8);
         LinearLayout line = row();
-        TextView ic = tv(accountTypeIcon(a.type), 18, false, TEXT);
-        ic.setGravity(Gravity.CENTER);
-        ic.setBackground(roundBg(iconBg(), 0, 12));
-        ic.setLayoutParams(lp(dp(42), dp(42)));
-        line.addView(ic);
+        line.addView(goldCircle(accountTypeIcon(a.type), 44));
         gapH(line, 11);
         LinearLayout mid = col();
         mid.addView(tv(a.name, 14.5f, true, TEXT));
@@ -2739,7 +2816,7 @@ public class MainActivity extends Activity {
         line.addView(bv);
         if (manage) {
             gapH(line, 6);
-            line.addView(tv("›", 20, true, MUTED));
+            line.addView(tv("›", 20, true, GOLD2));
             line.setOnClickListener(v -> accountDialog(a));
         } else {
             line.setOnClickListener(v -> go("accounts"));
@@ -2749,12 +2826,15 @@ public class MainActivity extends Activity {
     void screenAccounts(LinearLayout root) {
         List<Db.Account> accounts = db().listAccounts();
         LinearLayout head = card(root);
-        head.addView(tv(t("💰 মোট ব্যালেন্স: ", "💰 Total balance: ")
-                + money(totalBalanceBdt()), 17, true, TEXT));
+        head.setBackground(goldBg(24));
+        head.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
+                13, true, Color.parseColor("#5C4A12")));
+        gap(head, 3);
+        head.addView(tv(money(totalBalanceBdt()), 32, true, Color.parseColor("#123524")));
         gap(head, 4);
         head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
                 "Balances update automatically from your entries. Tap an account to edit or delete it."),
-                12, false, MUTED));
+                12, false, Color.parseColor("#5C4A12")));
         gap(head, 10);
         LinearLayout btnRow = row();
         Button add = btn(t("➕ নতুন খাতা", "➕ New Account"), true);
@@ -2772,9 +2852,16 @@ public class MainActivity extends Activity {
                     t("➕ খাতা বানান", "➕ Add Account"), () -> accountDialog(null));
             return;
         }
-        LinearLayout c = card(root);
-        c.addView(tv(t("👛 সব খাতা", "👛 All Accounts"), 15, true, TEXT));
-        for (Db.Account a : accounts) accountRow(c, a, true);
+        LinearLayout ah2 = row();
+        LinearLayout.LayoutParams ahp = lpW(); ahp.bottomMargin = dp(8);
+        ah2.setLayoutParams(ahp);
+        ah2.addView(tv(t("👛 সব খাতা (All Accounts)", "👛 All Accounts"), 16, true, TEXT), lpWeight());
+        ah2.addView(tv(bnNum(String.valueOf(accounts.size())), 12, true, GOLD2));
+        root.addView(ah2);
+        for (Db.Account a : accounts) {
+            LinearLayout ac2 = card(root);
+            accountRow(ac2, a, true);
+        }
     }
     void accountDialog(Db.Account existing) {
         LinearLayout box = col(); pad(box, 20, 10, 20, 0);
@@ -3940,7 +4027,7 @@ public class MainActivity extends Activity {
                 float bh = (float) Math.max(dp(4), h * vals[i] / max);
                 float x = slot * i + (slot - bw) / 2;
                 int col = colors != null && i < colors.length ? colors[i]
-                        : i == highlight ? ACCENT2 : vals[i] > 0 ? ACCENT : BORDER;
+                        : i == highlight ? GOLD2 : vals[i] > 0 ? GOLD : BORDER;
                 p.setColor(col);
                 c.drawRoundRect(new RectF(x, h - bh, x + bw, h), dp(5), dp(5), p);
                 if (labels != null && i < labels.length && labels[i] != null
@@ -4099,12 +4186,12 @@ public class MainActivity extends Activity {
                 15, true, TEXT));
         gap(sum, 8);
         LinearLayout sumRow = row();
-        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(income), ACCENT2), lpWeight());
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(income), INCOME), lpWeight());
         gapH(sumRow, 8);
         sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(expense), RED), lpWeight());
         gapH(sumRow, 8);
         sumRow.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(income - expense),
-                income - expense >= 0 ? ACCENT2 : RED), lpWeight());
+                income - expense >= 0 ? INCOME : RED), lpWeight());
         sum.addView(sumRow, lpW());
         gap(sum, 10);
         sum.addView(tv(t("গত মাসের (", "vs last month (") + monthLabel(prevMonth) + "): "
@@ -5089,16 +5176,17 @@ public class MainActivity extends Activity {
         v.setIncludeFontPadding(false);
         v.setSingleLine(true);
         v.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
-        v.setBackground(roundBg(GOLD, Color.parseColor("#FDE68A"), 999));
+        v.setBackground(goldBg(999)); v.setElevation(dp(2));
         return v;
     }
     void goldProgress(LinearLayout parent, double frac) {
         FrameLayout track = new FrameLayout(this);
         LinearLayout.LayoutParams p = lpW(); p.height = dp(9);
         track.setLayoutParams(p);
-        track.setBackground(roundBg(BORDER, 0, 999));
+        track.setBackground(roundBg(themeDark ? Color.parseColor("#123524")
+                : Color.parseColor("#EFE3C2"), 0, 999));
         View fill = new View(this);
-        fill.setBackground(roundBg(GOLD, 0, 999));
+        fill.setBackground(goldBg(999));
         track.addView(fill, new FrameLayout.LayoutParams(0, -1));
         final double f = Math.max(0, Math.min(1, frac));
         track.post(() -> {
@@ -5112,7 +5200,7 @@ public class MainActivity extends Activity {
                                  String sub, int subColor, Runnable onClick) {
         LinearLayout c = col();
         c.setGravity(Gravity.CENTER_HORIZONTAL);
-        c.setBackground(roundBg(CARD, GOLD, 18));
+        c.setBackground(cardBg(18)); c.setElevation(dp(3));
         pad(c, 6, 12, 6, 12);
         LinearLayout.LayoutParams p = lpWeight();
         p.leftMargin = dp(3); p.rightMargin = dp(3);
@@ -5162,7 +5250,7 @@ public class MainActivity extends Activity {
 
         // profile card: photo, name, optional email/phone, Edit Profile
         LinearLayout head = card(root);
-        head.setBackground(roundBg(CARD, GOLD, 20));
+        head.setBackground(cardBg(22));
         LinearLayout hr = row();
         hr.addView(avatarView(72));
         gapH(hr, 14);
@@ -5321,7 +5409,7 @@ public class MainActivity extends Activity {
 
         // Monthly Goal card with gold progress
         LinearLayout gc = card(root);
-        gc.setBackground(roundBg(CARD, GOLD, 20));
+        gc.setBackground(cardBg(22));
         gc.addView(tv(t("🎯 মাসিক লক্ষ্য (Monthly Goal)", "🎯 Monthly Goal"), 15, true, TEXT));
         gap(gc, 6);
         if (goal > 0) {
@@ -5803,6 +5891,28 @@ public class MainActivity extends Activity {
 
     // ---------- SETTINGS ----------
     void screenSettings(LinearLayout root) {
+        // profile header (mockup) — blank until user fills it
+        LinearLayout ph = card(root);
+        LinearLayout phr = row();
+        phr.addView(avatarView(60));
+        gapH(phr, 13);
+        LinearLayout phm = col();
+        phm.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("নাম বসান", "Add your name"), 18, true, TEXT));
+        String phEmail = sp().getString("profile_email", "");
+        phm.addView(tv(phEmail.isEmpty()
+                ? t("Profile-এ নিজের তথ্য বসান", "Add your info in Profile")
+                : phEmail, 12, false, MUTED));
+        TextView prem = tv(t("🛡️ Password দিয়ে সুরক্ষিত", "🛡️ Password protected"),
+                11, true, GOLD2);
+        prem.setBackground(roundBg(iconBg(), GOLD, 999));
+        pad(prem, 9, 4, 9, 4);
+        LinearLayout premRow = row(); premRow.addView(prem);
+        gap(phm, 5); phm.addView(premRow, lpW());
+        phr.addView(phm, lpWeight());
+        phr.addView(tv("›", 24, true, GOLD2));
+        ph.addView(phr, lpW());
+        ph.setOnClickListener(v -> goRoot("profile"));
         // language / appearance / text size
         LinearLayout look = card(root);
         look.addView(tv(t("🎨 ভাষা ও চেহারা", "🎨 Language & Appearance"), 16, true, TEXT));
@@ -5950,8 +6060,9 @@ public class MainActivity extends Activity {
         // more options (v1.1)
         LinearLayout more = card(root);
         more.addView(tv(t("⚙️ আরও অপশন", "⚙️ More Options"), 16, true, TEXT));
-        String[] accentKeys = {"green", "blue", "purple", "orange", "pink"};
-        String[] accentLabels = {t("🟢 সবুজ (Green)", "🟢 Green"), t("🔵 নীল (Blue)", "🔵 Blue"),
+        String[] accentKeys = {"gold", "green", "blue", "purple", "orange", "pink"};
+        String[] accentLabels = {t("🟡 সোনালি (Gold)", "🟡 Gold"),
+                t("🟢 সবুজ (Green)", "🟢 Green"), t("🔵 নীল (Blue)", "🔵 Blue"),
                 t("🟣 বেগুনি (Purple)", "🟣 Purple"), t("🟠 কমলা (Orange)", "🟠 Orange"),
                 t("🌸 গোলাপি (Pink)", "🌸 Pink")};
         int accSel = 0;
