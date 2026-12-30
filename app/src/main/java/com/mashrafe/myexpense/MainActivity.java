@@ -165,15 +165,19 @@ public class MainActivity extends Activity {
 
     // ---- Verified tick colour (Gold/premium only, saved) ----
     // key, Bangla name, English name, light, mid, dark, tick
+    // v3.3: every colour vivid and clearly distinct from the next
+    // (bright sky blue, pure gold, hot ruby, vivid green, violet,
+    // hot pink, diamond silver, onyx) — no dark/dull stops, so the
+    // seal shines on Dark, Mid and Light themes alike.
     static final String[][] VERIFIED_COLORS = {
-        {"blue", "নীল", "Sapphire Blue", "#7DD3FC", "#0284C7", "#0C4A6E", "#FFFFFF"},
-        {"gold", "সোনালি", "Royal Gold", "#FFF3A6", "#E8A90C", "#8A5A00", "#3A2200"},
-        {"red", "লাল", "Ruby Red", "#FCA5A5", "#DC2626", "#7F1D1D", "#FFFFFF"},
-        {"emerald", "সবুজ", "Emerald", "#6EE7B7", "#059669", "#064E3B", "#FFFFFF"},
-        {"purple", "বেগুনি", "Amethyst", "#C4B5FD", "#7C3AED", "#4C1D95", "#FFFFFF"},
-        {"pink", "গোলাপি", "Rose Pink", "#F9A8D4", "#DB2777", "#831843", "#FFFFFF"},
-        {"silver", "হীরা", "Diamond", "#FFFFFF", "#CBD5E1", "#64748B", "#334155"},
-        {"black", "কালো", "Onyx Black", "#9CA3AF", "#374151", "#030712", "#FFD94D"},
+        {"blue", "নীল", "Sapphire Blue", "#A5E3FF", "#00A3FF", "#0066FF", "#FFFFFF"},
+        {"gold", "সোনালি", "Royal Gold", "#FFF7AE", "#FFC400", "#FF8A00", "#4A2600"},
+        {"red", "লাল", "Ruby Red", "#FDA4AF", "#F43F5E", "#E11D48", "#FFFFFF"},
+        {"emerald", "সবুজ", "Emerald", "#86EFAC", "#00C853", "#00A152", "#FFFFFF"},
+        {"purple", "বেগুনি", "Amethyst", "#D8B4FE", "#8B5CF6", "#7C3AED", "#FFFFFF"},
+        {"pink", "গোলাপি", "Rose Pink", "#FBCFE8", "#FF4FA3", "#EC4899", "#FFFFFF"},
+        {"silver", "হীরা", "Diamond", "#FFFFFF", "#E5E7EB", "#94A3B8", "#1E293B"},
+        {"black", "কালো", "Onyx Black", "#9CA3AF", "#1F2937", "#000000", "#FFD94D"},
     };
     String verifiedColorKey() {
         String k = sp().getString("verified_color", "blue");
@@ -8612,11 +8616,14 @@ public class MainActivity extends Activity {
         p.setColor(Color.argb(70, 90, 55, 0));
         c.drawRoundRect(new RectF(r.left, r.top + 1.6f * u,
                 r.right, r.bottom + 2.2f * u), rad, rad, p);
-        // clean gold fill
-        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
-                new int[]{Color.parseColor("#F7CE5B"), Color.parseColor("#FFDE7A"),
-                        Color.parseColor("#F0B52A")},
-                new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        // bright shiny gold fill (v3.3): luminous top band into rich
+        // gold — stays bright on Dark, Mid and Light backgrounds
+        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
+                new int[]{Color.parseColor("#FFF6B7"), Color.parseColor("#FFE45C"),
+                        Color.parseColor("#FFC400"), Color.parseColor("#FFD93D"),
+                        Color.parseColor("#F59E0B")},
+                new float[]{0f, 0.28f, 0.55f, 0.78f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
         c.drawRoundRect(r, rad, rad, p);
         p.setShader(null);
         c.save();
@@ -8625,15 +8632,15 @@ public class MainActivity extends Activity {
         c.clipPath(clip);
         // gentle top highlight
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
-                new int[]{Color.argb(110, 255, 255, 255), Color.argb(0, 255, 255, 255)},
-                new float[]{0f, 0.55f}, android.graphics.Shader.TileMode.CLAMP));
+                new int[]{Color.argb(150, 255, 255, 255), Color.argb(0, 255, 255, 255)},
+                new float[]{0f, 0.5f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawRect(r, p);
         p.setShader(null);
-        // subtle travelling light sweep
+        // travelling light sweep
         float sweepX = r.left - r.width() * 0.3f + phase * r.width() * 1.6f;
         p.setShader(new android.graphics.LinearGradient(
                 sweepX - 10 * u, r.top, sweepX + 10 * u, r.bottom,
-                new int[]{Color.argb(0, 255, 255, 255), Color.argb(80, 255, 255, 245),
+                new int[]{Color.argb(0, 255, 255, 255), Color.argb(120, 255, 255, 245),
                         Color.argb(0, 255, 255, 255)},
                 new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         android.graphics.Path sweep = new android.graphics.Path();
@@ -8648,7 +8655,7 @@ public class MainActivity extends Activity {
         // rim: bronze edge + inner hairline
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1.3f * u);
-        p.setColor(Color.parseColor("#9A6206"));
+        p.setColor(Color.parseColor(themeDark ? "#FFE89A" : "#8A5A00"));
         c.drawRoundRect(r, rad, rad, p);
         RectF in = new RectF(r.left + 1.7f * u, r.top + 1.7f * u,
                 r.right - 1.7f * u, r.bottom - 1.7f * u);
@@ -8717,7 +8724,7 @@ public class MainActivity extends Activity {
         c.restore();
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(1.3f * u);
-        p.setColor(Color.parseColor("#065F46"));
+        p.setColor(Color.parseColor(themeDark ? "#6EE7B7" : "#065F46"));
         c.drawRoundRect(r, rad, rad, p);
         RectF in = new RectF(r.left + 1.7f * u, r.top + 1.7f * u,
                 r.right - 1.7f * u, r.bottom - 1.7f * u);
@@ -8844,21 +8851,40 @@ public class MainActivity extends Activity {
             if (i == 0) seal.moveTo(x, y); else seal.lineTo(x, y);
         }
         seal.close();
-        // soft shadow
+        // coloured glow + soft shadow so it pops on every theme
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(r * 0.22f);
+        int glow = Color.parseColor(pal[4]);
+        p.setColor(Color.argb(70, Color.red(glow), Color.green(glow),
+                Color.blue(glow)));
+        c.drawPath(seal, p);
+        p.setStyle(Paint.Style.FILL);
         p.setColor(Color.argb(55, 0, 0, 0));
         c.save(); c.translate(0, r * 0.06f); c.drawPath(seal, p); c.restore();
-        // flat colour with a gentle diagonal light falloff
+        // bright shiny fill: light top-left, vivid colour dominates,
+        // deeper shade only at the very bottom-right corner
         p.setShader(new android.graphics.LinearGradient(cx - r, cy - r, cx + r, cy + r,
                 new int[]{Color.parseColor(pal[3]), Color.parseColor(pal[4]),
                         Color.parseColor(pal[4]), Color.parseColor(pal[5])},
-                new float[]{0f, 0.35f, 0.7f, 1f},
+                new float[]{0f, 0.4f, 0.82f, 1f},
                 android.graphics.Shader.TileMode.CLAMP));
         c.drawPath(seal, p);
         p.setShader(null);
-        // hairline darker edge keeps the rosette crisp on any background
+        // glossy highlight, clipped to the seal
+        c.save();
+        c.clipPath(seal);
+        p.setShader(new android.graphics.LinearGradient(cx, cy - r, cx, cy + r * 0.25f,
+                new int[]{Color.argb(130, 255, 255, 255),
+                        Color.argb(0, 255, 255, 255)},
+                null, android.graphics.Shader.TileMode.CLAMP));
+        c.drawOval(new RectF(cx - r * 0.85f, cy - r * 1.05f,
+                cx + r * 0.55f, cy + r * 0.15f), p);
+        p.setShader(null);
+        c.restore();
+        // white hairline edge: crisp on Dark, Mid and Light alike
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(0.8f, r * 0.045f));
-        p.setColor(Color.parseColor(pal[5]));
+        p.setStrokeWidth(Math.max(0.8f, r * 0.05f));
+        p.setColor(Color.argb(210, 255, 255, 255));
         c.drawPath(seal, p);
         // bold tick, exact vector geometry
         p.setStrokeCap(Paint.Cap.ROUND);
@@ -8963,19 +8989,26 @@ public class MainActivity extends Activity {
         p.setTextSize(9.5f * u); p.setColor(Color.parseColor("#F0D98C"));
         c.drawText(t("হিসাব সহজে, খরচ বুঝে", "TRACK EASILY · SPEND WISELY"),
                 pad + 56 * u, pad + 37 * u, p);
-        // realistic shiny gold badge pill top-right (v2.5)
+        // shiny gold badge pill top-right — small (v3.3) and it must
+        // NEVER overlap the MY EXPENSE title or the subtitle under it:
+        // measure both lines in their real typefaces, then shrink the
+        // badge to exactly the space left beside them.
         String badge = isGold() ? "Gold Member" : t("সদস্য", "Member");
-        float bh = 34 * u;
-        float bw = goldBadgeWidth(badge, bh);
-        // Never overlap the MY EXPENSE title: shrink to fit.
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         p.setTextSize(19 * u);
-        float titleEnd = pad + 56 * u + p.measureText("MY EXPENSE") + 8 * u;
-        float avail = w - pad - titleEnd;
-        if (bw > avail && avail > 60 * u) {
-            bh = Math.max(24 * u, bh * avail / bw);
+        float titleEnd = pad + 56 * u + p.measureText("MY EXPENSE");
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(9.5f * u);
+        float subEnd = pad + 56 * u + p.measureText(
+                t("হিসাব সহজে, খরচ বুঝে", "TRACK EASILY · SPEND WISELY"));
+        float avail = w - pad - Math.max(titleEnd, subEnd) - 10 * u;
+        float bh = 28 * u;
+        float bw = goldBadgeWidth(badge, bh);
+        if (bw > avail && avail > 40 * u) {
+            bh = bh * avail / bw;
             bw = goldBadgeWidth(badge, bh);
         }
-        RectF br = new RectF(w - pad - bw, pad - 2 * u, w - pad, pad - 2 * u + bh);
+        RectF br = new RectF(w - pad - bw, pad + 1 * u, w - pad, pad + 1 * u + bh);
         if (isGold()) drawGoldBadge(c, br, badge);
         else drawMemberBadge(c, br, badge);
         p.setStyle(Paint.Style.FILL);
