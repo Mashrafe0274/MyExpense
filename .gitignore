@@ -20,3 +20,4 @@ local.properties
 
 # NOTE: debug.keystore is intentionally committed (same keystore as
 # My Step Counter) so updates install over the same signature.
+.github/
