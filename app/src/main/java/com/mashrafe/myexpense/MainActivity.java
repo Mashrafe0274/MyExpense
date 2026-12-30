@@ -5371,17 +5371,59 @@ public class MainActivity extends Activity {
         total += current;
         return any && total > 0 ? total : Double.NaN;
     }
-    void pickReceiptPhoto() {
-        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-        i.setType("image/*");
-        i.addCategory(Intent.CATEGORY_OPENABLE);
+    /**
+     * Pick a photo from Photos/Gallery — never the file manager
+     * (user rule 2026-12-30, v3.9). The old ACTION_GET_CONTENT +
+     * chooser opened Files/file-manager style pickers, so it is
+     * now only a last-resort fallback for a phone with no gallery
+     * app at all (feature must not become a dead button).
+     *  1. Android 13+ (API 33): system Photo Picker
+     *     (MediaStore.ACTION_PICK_IMAGES) — the Photos picker.
+     *  2. Older Android: ACTION_PICK on the MediaStore images
+     *     collection — opens the Gallery/Photos app directly.
+     * No createChooser anywhere here: a chooser is what let file
+     * managers into the list. The returned Uri carries a read
+     * grant and onActivityResult copies it to private storage
+     * immediately, exactly as before.
+     */
+    void pickPhotoFromGallery(int req) {
         externalIntent = true;
-        try { startActivityForResult(Intent.createChooser(i,
-                t("রসিদের ছবি বেছে নিন", "Choose receipt photo")), REQ_RECEIPT); }
-        catch (Exception e) {
+        if (Build.VERSION.SDK_INT >= 33) {
+            try {
+                Intent i = new Intent(
+                        "android.provider.action.PICK_IMAGES");
+                i.setType("image/*");
+                startActivityForResult(i, req);
+                return;
+            } catch (Exception ignored) {
+                // No system Photo Picker on this device; fall
+                // through to the Gallery intent below.
+            }
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_PICK);
+            i.setDataAndType(
+                    android.provider.MediaStore.Images.Media
+                            .EXTERNAL_CONTENT_URI,
+                    "image/*");
+            startActivityForResult(i, req);
+            return;
+        } catch (Exception ignored) {
+            // No Gallery/Photos app; last resort below so picking
+            // a photo still works instead of failing outright.
+        }
+        try {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.setType("image/*");
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            startActivityForResult(i, req);
+        } catch (Exception e) {
             externalIntent = false;
             toast(t("ছবি বেছে নেওয়া যাচ্ছে না।", "Cannot pick a photo."));
         }
+    }
+    void pickReceiptPhoto() {
+        pickPhotoFromGallery(REQ_RECEIPT);
     }
     String copyReceiptToPrivate(Uri uri) {
         try {
@@ -10434,19 +10476,8 @@ public class MainActivity extends Activity {
             Button photoBtn = btn(sp().getString("user_photo_uri", "").isEmpty()
                     ? t("🖼️ ছবি দিন", "🖼️ Add Photo")
                     : t("🖼️ ছবি বদলান", "🖼️ Change Photo"), false);
-            photoBtn.setOnClickListener(v -> {
-                Intent i = new Intent(Intent.ACTION_GET_CONTENT);
-                i.setType("image/*");
-                i.addCategory(Intent.CATEGORY_OPENABLE);
-                externalIntent = true;
-                try {
-                    startActivityForResult(Intent.createChooser(i,
-                            t("ছবি বেছে নিন", "Choose photo")), REQ_PROFILE_PHOTO);
-                } catch (Exception e) {
-                    externalIntent = false;
-                    toast(t("ছবি বেছে নেওয়া যাচ্ছে না।", "Cannot pick a photo."));
-                }
-            });
+            photoBtn.setOnClickListener(v ->
+                    pickPhotoFromGallery(REQ_PROFILE_PHOTO));
             head.addView(photoBtn, lpW());
             if (!sp().getString("user_photo_uri", "").isEmpty()) {
                 gap(head, 8);
