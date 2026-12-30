@@ -50,11 +50,25 @@ public class ExpenseWidget extends AppWidgetProvider {
                 bn?new Locale("bn","BD"):Locale.ENGLISH)
                 .format(Calendar.getInstance().getTime());
         RemoteViews v=new RemoteViews(ctx.getPackageName(),R.layout.widget_expense);
-        v.setTextViewText(R.id.widget_month,
-                (bn?"এই মাসের খরচ • ":"This month • ")+month);
-        v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,exp));
-        v.setTextViewText(R.id.widget_income,
-                (bn?"আয় ":"Income ")+Prefs.fmtBdt(ctx,inc));
+        String wtype=Prefs.sp(ctx).getString("widget_type","expense");
+        double bal=0;
+        try{ for(Db.Account a:Db.get(ctx).listAccounts()) bal+=Db.get(ctx).accountBalance(a.id); }
+        catch(Exception ignored){}
+        if("balance".equals(wtype)){
+            v.setTextViewText(R.id.widget_month,bn?"মোট Balance":"Total balance");
+            v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,bal));
+            v.setTextViewText(R.id.widget_income,(bn?"এ মাসে খরচ ":"Spent ")+Prefs.fmtBdt(ctx,exp));
+        }else if("both".equals(wtype)){
+            v.setTextViewText(R.id.widget_month,(bn?"খরচ • Balance • ":"Expense • Balance • ")+month);
+            v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,exp)+" • "+Prefs.fmtBdt(ctx,bal));
+            v.setTextViewText(R.id.widget_income,(bn?"আয় ":"Income ")+Prefs.fmtBdt(ctx,inc));
+        }else{
+            v.setTextViewText(R.id.widget_month,
+                    (bn?"এই মাসের খরচ • ":"This month • ")+month);
+            v.setTextViewText(R.id.widget_total,Prefs.fmtBdt(ctx,exp));
+            v.setTextViewText(R.id.widget_income,
+                    (bn?"আয় ":"Income ")+Prefs.fmtBdt(ctx,inc));
+        }
         v.setTextViewText(R.id.widget_add,bn?"+ যোগ করুন":"+ Add");
 
         Intent open=new Intent(ctx,MainActivity.class);
