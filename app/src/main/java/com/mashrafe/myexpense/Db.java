@@ -348,6 +348,19 @@ public class Db {
     public synchronized List<Txn> listTxns(){
         return listTxns(0,Long.MAX_VALUE);
     }
+    /** Latest entries only (newest date first, then newest id), without
+     *  loading the whole history for a small Wallet preview. */
+    public synchronized List<Txn> recentTxns(int limit){
+        List<Txn> out=new ArrayList<>();
+        int n=Math.max(0,limit);
+        if(n==0) return out;
+        try(Cursor c=db().rawQuery("SELECT "+TXN_COLS+" FROM txns"
+                +" ORDER BY date DESC,id DESC LIMIT ?",
+                new String[]{String.valueOf(n)})){
+            while(c.moveToNext()) out.add(readTxn(c));
+        }
+        return out;
+    }
     /** Txns touching an account (as source or transfer destination). */
     public synchronized List<Txn> listTxnsByAccount(long accountId,long from,long to){
         List<Txn> out=new ArrayList<>();

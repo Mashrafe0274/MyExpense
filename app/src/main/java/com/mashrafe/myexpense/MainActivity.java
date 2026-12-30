@@ -4250,6 +4250,128 @@ public class MainActivity extends Activity {
         });
         parent.addView(line, lpW());
     }
+    /** Open History with no leftover search/filter/month, from the top. */
+    void openFullHistory() {
+        histQuery = "";
+        histFilter = "all";
+        histMonth = "";
+        tabScroll.remove("history|");
+        goRoot("history");
+    }
+    /** One Wallet recent-history row: date, added/removed/transfer,
+     *  account(s) and signed amount. Tap opens the full History. */
+    void walletHistoryRow(LinearLayout parent, Db.Txn tx) {
+        LinearLayout line = row();
+        LinearLayout.LayoutParams p = lpW();
+        p.topMargin = dp(6); p.bottomMargin = dp(6);
+        line.setLayoutParams(p);
+        boolean transfer = "transfer".equals(tx.type);
+        boolean income = "income".equals(tx.type);
+        line.addView(goldCircle(transfer ? "🔁" : categoryIcon(tx.categoryId), 44));
+        gapH(line, 11);
+        LinearLayout mid = col();
+        String what = tx.note != null && !tx.note.isEmpty()
+                ? tx.note : categoryName(tx.categoryId);
+        String title = transfer
+                ? t("Transfer", "Transfer")
+                        + (tx.note != null && !tx.note.isEmpty() ? " • " + tx.note : "")
+                : (income ? t("যোগ হয়েছে", "Added") : t("বাদ গেছে", "Removed"))
+                        + " • " + what;
+        TextView ti = tv(title, 14.5f, true, TEXT);
+        ti.setSingleLine(true);
+        ti.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mid.addView(ti);
+        StringBuilder sub = new StringBuilder(dateShort(iso(tx.date))).append(" • ");
+        if (transfer) {
+            sub.append(accountName(tx.accountId)).append(" → ")
+                    .append(accountName(tx.toAccountId));
+        } else {
+            sub.append(accountName(tx.accountId));
+            if (tx.note != null && !tx.note.isEmpty())
+                sub.append(" • ").append(categoryName(tx.categoryId));
+        }
+        if (tx.member != null && !tx.member.isEmpty())
+            sub.append(" • 👨‍👩‍👧 ").append(tx.member);
+        if (tx.receipt != null && !tx.receipt.isEmpty()) sub.append(" • 🧾");
+        TextView su = tv(sub.toString(), 11.5f, false, MUTED);
+        su.setSingleLine(true);
+        su.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mid.addView(su);
+        line.addView(mid, lpWeight());
+        LinearLayout amt = col();
+        amt.setGravity(Gravity.END);
+        int col = income ? INCOME : transfer ? GOLD2 : RED;
+        TextView av = tv(moneySigned(txnBdt(tx), tx.type), 14.5f, true, col);
+        av.setGravity(Gravity.END);
+        av.setSingleLine(true);
+        amt.addView(av);
+        String secondary = "";
+        if (transfer && tx.toAmount > 0 && tx.toCurrency != null
+                && !tx.toCurrency.isEmpty() && !tx.toCurrency.equals(tx.currency)) {
+            secondary = "→ " + moneyCur(tx.toAmount, tx.toCurrency);
+        } else if (tx.currency != null && !"BDT".equals(tx.currency)) {
+            secondary = (income ? "+" : transfer ? "" : "-")
+                    + moneyCur(tx.amount, tx.currency);
+        }
+        if (!secondary.isEmpty()) {
+            TextView cv = tv(secondary, 10.5f, false, MUTED);
+            cv.setGravity(Gravity.END);
+            cv.setSingleLine(true);
+            amt.addView(cv);
+        }
+        line.addView(amt);
+        gapH(line, 4);
+        line.addView(tv("›", 20, true, GOLD2));
+        line.setClickable(true);
+        line.setContentDescription(title + ", " + sub);
+        line.setOnClickListener(v -> openFullHistory());
+        parent.addView(line);
+    }
+    /** Recent entries under the Wallet accounts. The header, every row
+     *  and the footer button all open the full Transaction History. */
+    void walletRecentHistory(LinearLayout root) {
+        // Fetch one extra only to know whether older entries exist.
+        List<Db.Txn> recent = db().recentTxns(9);
+        boolean hasMore = recent.size() > 8;
+        int shown = Math.min(8, recent.size());
+        LinearLayout c = card(root);
+        LinearLayout header = row();
+        header.addView(tv(t("🧾 সাম্প্রতিক History", "🧾 Recent History"),
+                16, true, TEXT), lpWeight());
+        TextView all = tv(t("সব History ›", "All History ›"), 12.5f, true, ACCENT2);
+        all.setPadding(dp(6), dp(6), dp(6), dp(6));
+        header.addView(all);
+        header.setClickable(true);
+        header.setContentDescription(t("সব History দেখুন", "See full History"));
+        header.setOnClickListener(v -> openFullHistory());
+        c.addView(header);
+        gap(c, 3);
+        c.addView(tv(hasMore
+                        ? t("সর্বশেষ ৮টি — কখন, কোন খাতায় কত যোগ/বাদ হয়েছে। চাপ দিলে সব History খুলবে।",
+                                "Latest 8 — when, which account, and how much was added/removed. Tap for full History.")
+                        : t("কখন, কোন খাতায় কত যোগ/বাদ হয়েছে। চাপ দিলে সব History খুলবে।",
+                                "When, which account, and how much was added/removed. Tap for full History."),
+                12, false, MUTED));
+        if (shown == 0) {
+            gap(c, 10);
+            c.addView(tv(t("এখনো কোনো আয়, খরচ বা Transfer যোগ হয়নি। হিসাব যোগ করলেই এখানে তারিখ, খাতা আর পরিমাণ দেখা যাবে।",
+                            "No income, expense or transfer yet. Once you add an entry, its date, account and amount will appear here."),
+                    12.5f, false, MUTED));
+        } else {
+            for (int i = 0; i < shown; i++) {
+                if (i > 0) divider(c);
+                walletHistoryRow(c, recent.get(i));
+            }
+        }
+        gap(c, 10);
+        Button allBtn = btn(t("🧾 সব History দেখুন ›", "🧾 See Full History ›"), false);
+        allBtn.setOnClickListener(v -> openFullHistory());
+        c.addView(allBtn, lpW());
+        c.setClickable(true);
+        c.setContentDescription(t("সাম্প্রতিক History — সব History দেখতে চাপ দিন",
+                "Recent History — tap to see full History"));
+        c.setOnClickListener(v -> openFullHistory());
+    }
     void screenAccounts(LinearLayout root) {
         List<Db.Account> accounts = db().listAccounts();
         LinearLayout head = card(root);
@@ -4288,6 +4410,7 @@ public class MainActivity extends Activity {
                     t("নগদ, ব্যাংক বা বিকাশ — প্রথম খাতাটা বানান। শুরুর ব্যালেন্স থাকলে বসাতে পারবেন, না থাকলে ০ রাখুন।",
                             "Cash, bank or mobile banking — create your first account. Add an opening balance if you have one, or keep 0."),
                     t("➕ খাতা বানান", "➕ Add Account"), () -> accountDialog(null));
+            walletRecentHistory(root);
             return;
         }
         LinearLayout ah2 = row();
@@ -4300,6 +4423,7 @@ public class MainActivity extends Activity {
             LinearLayout ac2 = card(root);
             accountRow(ac2, a, true);
         }
+        walletRecentHistory(root);
     }
     void confirmDeleteAccount(Db.Account a) {
         if (a == null) return;
@@ -9939,8 +10063,8 @@ public class MainActivity extends Activity {
                 t("Calculator keypad, বেতন/ATM/ধার preset, 👑 রসিদের ছবি ও Voice দিয়ে পরিমাণ",
                         "Calculator keypad, salary/ATM/loan presets, 👑 receipt photo & voice amount"), "add");
         featureRow(c, "👛", t("হিসাবের খাতা (Accounts / My Wallet)", "Accounts / My Wallet"),
-                t("নগদ, ব্যাংক, মোবাইল ব্যাংকিং, ডিজিটাল এক্সচেঞ্জ, কার্ড, ওয়ালেট — Est. Total Value, মুদ্রা dropdown, আজকের entry থেকে Today's PNL আর হলুদ trend graph",
-                        "Cash, bank, mobile banking, digital exchange, card, wallet — Est. Total Value, currency dropdown, Today's PNL from today's entries and a yellow trend graph"), "accounts");
+                t("নগদ, ব্যাংক, মোবাইল ব্যাংকিং, ডিজিটাল এক্সচেঞ্জ, কার্ড, ওয়ালেট — Est. Total Value, মুদ্রা dropdown, Today's PNL, হলুদ trend graph, আর খাতার নিচে সাম্প্রতিক History",
+                        "Cash, bank, mobile banking, digital exchange, card, wallet — Est. Total Value, currency dropdown, Today's PNL, yellow trend graph, and recent History below the accounts"), "accounts");
         featureRow(c, "🏦", t("বাংলাদেশের সব ব্যাংকের তালিকা", "All Bangladesh banks list"),
                 t("সরকারি-বেসরকারি-ইসলামী-বিদেশি ৫৯ ব্যাংক, বাংলা/English search, আসল logo-সহ বেছে নিন",
                         "59 government/private/Islamic/foreign banks, Bangla/English search, real logos"), "accounts");
@@ -9977,8 +10101,8 @@ public class MainActivity extends Activity {
         featureRow(c, "🗓️", t("ক্যালেন্ডার", "Calendar"),
                 t("প্রতিদিনের খরচ এক নজরে", "Daily spending at a glance"), "calendar");
         featureRow(c, "🧾", t("Transaction History ও Search", "Transaction History & Search"),
-                t("সব আয়-খরচ, বাংলা/English খোঁজা, বদলানো ও মোছা",
-                        "All entries, Bangla/English search, edit & delete"), "history");
+                t("সব আয়-খরচ, বাংলা/English খোঁজা, বদলানো ও মোছা; Wallet-এর নিচে সাম্প্রতিক ৮টি, চাপ দিলে সব History",
+                        "All entries, Bangla/English search, edit & delete; latest 8 under Wallet, tap for full History"), "history");
         featureRow(c, "💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"),
                 t("দেশের মুদ্রা আর Digital Cryptocurrency আলাদা — USD, USDT, BTC, SOL লাইভ BDT দাম নিজে থেকে, balance-এর নিচে বন্ধনীতে টাকা",
                         "Fiat & crypto separate — USD, USDT, BTC, SOL live BDT prices, BDT value in brackets"), "currencies");
