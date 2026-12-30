@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <color name="ic_launcher_background">#053C2E</color>
+    <!-- Widget: light by default, dark via values-night -->
+    <color name="widget_bg">#FFFFFF</color>
+    <color name="widget_border">#7FBF97</color>
+    <color name="widget_text">#0B2E1A</color>
+    <color name="widget_muted">#33543F</color>
+    <color name="widget_accent">#16A34A</color>
+</resources>

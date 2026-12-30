@@ -1,0 +1,22 @@
+# Build output
+build/
+*.apk
+*.aab
+*.idsig
+
+# Local toolchain (symlink to ../step-counter-app/tools, ~700 MB)
+tools
+
+# Generated logo candidates (approved final logo is committed)
+assets/media-generation-my-expense-logo-0-*.webp
+assets/media-generation-my-expense-logo2-0-*.webp
+assets/*.json
+
+# IDE / OS
+.idea/
+*.iml
+.DS_Store
+local.properties
+
+# NOTE: debug.keystore is intentionally committed (same keystore as
+# My Step Counter) so updates install over the same signature.

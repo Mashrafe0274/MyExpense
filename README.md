@@ -1,0 +1,80 @@
+# 💰 My Expense
+
+**হিসাব রাখো প্রতিদিন, নিশ্চিন্ত থাকো** — Track every taka, stay in control.
+
+একটি সম্পূর্ণ offline Android Expense Tracker অ্যাপ। আয়-খরচের সব হিসাব ফোনেই থাকে — কোনো account নেই, বিজ্ঞাপন নেই, tracking নেই। Internet শুধু Settings থেকে Update চেক করার সময় ব্যবহার হয়। কোনো ব্যক্তিগত তথ্য আগে থেকে বসানো থাকে না — নাম, Account, হিসাব সব নিজে যোগ করতে হয়।
+
+A fully offline Android expense tracker. All your money data stays on your phone — no account, no ads, no tracking. Internet is used only when you check for updates in Settings. Nothing personal is pre-filled.
+
+## Screenshots
+
+<!-- TODO: add screenshots here, e.g. ![Home](docs/home.png) -->
+
+## Features / ফিচার
+
+- আয় / খরচ / Transfer — একাধিক Account (নগদ, ব্যাংক, মোবাইল ব্যাংকিং, কার্ড), প্রতিটির আলাদা Balance
+- Category (বাংলা নাম + emoji, নিজে যোগ/বদল করা যায়), Note, পরিবারের সদস্য, রসিদের ছবি
+- একাধিক Currency (BDT-তে রূপান্তরের Rate সহ), সব Report BDT-তে
+- মাসিক Budget (Category অনুযায়ী), Budget শেষ হলে সতর্কবার্তা
+- নিয়মিত আয়/খরচ (Recurring) — তারিখ এলে নিজে থেকে যোগ হয়, বিলের আগাম Reminder
+- সঞ্চয়ের লক্ষ্য (Goal), ধার-দেনা ও কিস্তি (EMI) হিসাব, মেয়াদের Reminder
+- Report ও Graph, Search, Home Screen Widget (এই মাসের খরচ + এক চাপে যোগ)
+- প্রতিদিনের সারসংক্ষেপ Notification (চাইলে), অ্যাপের ভেতরে Notification তালিকা
+- Bangla + English ভাষা (Expense, Budget, Report-এর মতো শব্দ English-এই থাকে)
+- Appearance: Dark / Mid Theme / Light / System; Accent Color, Text Size, Font
+- ঐচ্ছিক Fingerprint/PIN App Lock
+- Backup Export/Import (JSON ফাইল), নিজের বেছে দেওয়া ফোল্ডারে Auto Backup (প্রতিদিন/সাপ্তাহিক)
+- App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup
+- Privacy Policy ও Developer Info স্ক্রিন
+
+## সত্যি কথা / Honest limitations
+
+- হিসাব ঠিক থাকা আপনার যোগ করা তথ্যের উপর নির্ভর করে — অ্যাপ ব্যাংক থেকে নিজে তথ্য আনে না।
+- Currency-র Rate নিজে বসাতে হয়; Rate পুরনো হলে BDT হিসাবও পুরনো Rate-এই হবে।
+- কিছু ফোন battery-saver চালু থাকলে Reminder/Auto Backup দেরি হতে পারে — অ্যাপের ভেতরে নির্দেশনা আছে।
+
+## Permissions / অনুমতি কেন লাগে
+
+| Permission | কেন / Why |
+|---|---|
+| Notifications | বিল, Budget ও Update-এর খবর / bill, budget and update alerts |
+| Boot Completed | Restart-এর পর Reminder চালু রাখতে / re-arm reminders after reboot |
+| Install Packages | Update install করতে (শুধু আপনি Update চাপলে) / install updates you approve |
+| Biometric | ঐচ্ছিক App Lock-এর জন্য / optional app lock |
+| Internet | **শুধু Update চেকের জন্য** / update check only |
+
+## Build / তৈরি করা
+
+দরকার: JDK 17, Android SDK platform 34 + build-tools 34.0.0. Gradle লাগে না — `build.sh` সরাসরি `aapt2 + javac + d8 + zipalign + apksigner` ব্যবহার করে।
+
+```bash
+./build.sh
+# তৈরি হবে: MyExpense.apk
+```
+
+`tools/` ফোল্ডারে JDK/SDK থাকলে script সেটাই ব্যবহার করে (স্থানীয়ভাবে এটি `../step-counter-app/tools`-এর symlink), নইলে `JAVA_HOME` / `ANDROID_HOME` environment variable দেখে। GitHub Actions-এ push করলেই APK build হয়ে artifact হিসেবে পাওয়া যাবে (`.github/workflows/build-apk.yml`)।
+
+Signing: `debug.keystore` (My Step Counter-এর একই keystore-এর কপি, project-এই থাকে)। একই keystore দিয়ে সাইন করা APK-র উপরেই update install হবে — keystore হারালে পুরনো অ্যাপ মুছে নতুন করে install করতে হবে, তাই এটি যত্নে রাখুন।
+
+## Update চালু করা / Enabling updates
+
+Update check চালু আছে: repo [Mashrafe0274/MyExpense](https://github.com/Mashrafe0274/MyExpense)। GitHub-এ নতুন Release তৈরি করলেই (tag যেমন `v1.1`) অ্যাপ Update খুঁজে পাবে।
+
+Release body-তে পড়া যায় এমন changelog/history দেওয়া যাবে না — শুধু title line আর encoded block থাকবে; "What Is New In This Version" তালিকা শুধু অ্যাপের popup-এ decode হয়ে দেখাবে:
+
+```text
+# My Expense Version 1.1
+
+# <!--MSC1:BASE64_OF_NUMBERED_CHANGELOG_LINES-->
+```
+
+Base64 বানানো: `printf '1. ...\n2. ...\n' | base64 -w0` (UTF-8 numbered lines)।
+
+## Tech
+
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 1.0 (Build 1).
+
+## Developer
+
+Designed & Developed by **Md. Mashrafe Fardoush** — © 2026 My Expense.
+❤️ যত্ন আর নিষ্ঠা দিয়ে তৈরি।
