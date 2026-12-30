@@ -165,6 +165,8 @@ public class MainActivity extends Activity {
         return themeDark ? R.style.DialogPro : R.style.DialogProLight;
     }
     String lockAfterLabel() {
+        if (!sp().contains("lock_after_sec"))
+            return t("বসানো নেই — Lock হবে না", "Not set — no auto-lock");
         int sec = sp().getInt("lock_after_sec", 60);
         if (sec == 0) return t("সঙ্গে সঙ্গে", "Immediately");
         if (sec < 60) return bnNum(String.valueOf(sec)) + t(" সেকেন্ড", " sec");
@@ -255,9 +257,12 @@ public class MainActivity extends Activity {
     @Override protected void onResume() {
         super.onResume(); resumed = true;
         // Re-lock after >1 minute in background (not for picker/share/voice).
-        long lockAfterMs = sp().getInt("lock_after_sec", 60) * 1000L;
-        if (splashDone && unlocked && pinSet() && stoppedAt > 0 && !externalIntent
-                && System.currentTimeMillis() - stoppedAt >= lockAfterMs) {
+        // Auto-lock only when lock is ON and a time is set; exactly the
+        // seconds chosen (0 = as soon as you return). No time set = never.
+        if (splashDone && unlocked && lockOn() && stoppedAt > 0 && !externalIntent
+                && sp().contains("lock_after_sec")
+                && System.currentTimeMillis() - stoppedAt
+                        >= sp().getInt("lock_after_sec", 0) * 1000L) {
             unlocked = false;
             showLock("unlock");
         }
@@ -630,20 +635,45 @@ public class MainActivity extends Activity {
         render();
     }
     /** Small eye icon beside a balance: 👁️ shown / 🙈 hidden, tap toggles. */
-    TextView eyeBtn() {
-        TextView e = goldCircle(balancesHidden() ? "🙈" : "👁️", 36);
+    /** Small simple line-eye (not emoji): 36dp easy tap target, ~18dp icon. */
+    View eyeBtn() {
+        View e = new View(this) {
+            @Override protected void onDraw(Canvas c) {
+                super.onDraw(c);
+                float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                float w = dp(18), h = dp(11);
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(dp(1.6f));
+                p.setStrokeCap(Paint.Cap.ROUND);
+                p.setColor(GOLD2);
+                android.graphics.Path eye = new android.graphics.Path();
+                eye.moveTo(cx - w / 2, cy);
+                eye.quadTo(cx, cy - h, cx + w / 2, cy);
+                eye.quadTo(cx, cy + h, cx - w / 2, cy);
+                c.drawPath(eye, p);
+                p.setStyle(Paint.Style.FILL);
+                c.drawCircle(cx, cy, dp(2.6f), p);
+                if (balancesHidden()) {
+                    p.setStyle(Paint.Style.STROKE);
+                    c.drawLine(cx - w / 2, cy + h * 0.75f,
+                            cx + w / 2, cy - h * 0.75f, p);
+                }
+            }
+        };
+        e.setLayoutParams(lp(dp(36), dp(36)));
         e.setContentDescription(balancesHidden()
                 ? t("Balance দেখান", "Show balance")
                 : t("Balance লুকান", "Hide balance"));
         e.setOnClickListener(v -> toggleBalances());
         return e;
     }
-    /** Balance amount with the eye icon right beside it. */
-    LinearLayout balanceRow(String amount, float size, int color) {
+    /** Balance amount; eye icon ONLY on Wallet balance (user correction
+     *  2026-12-30) — tapping it hides/shows balances across the whole app. */
+    LinearLayout balanceRow(String amount, float size, int color, boolean withEye) {
         LinearLayout r = row();
         r.addView(tv(amount, size, true, color));
-        gapH(r, 10);
-        r.addView(eyeBtn());
+        if (withEye) { gapH(r, 6); r.addView(eyeBtn()); }
         return r;
     }
     String money(double v) {
@@ -989,12 +1019,69 @@ public class MainActivity extends Activity {
         splashOverlay = splashRoot; // fade out over the next screen, no black gap
         if (splashLogo != null)
             splashLogo.animate().scaleX(1.15f).scaleY(1.15f).setDuration(300).start();
-        if (pinSet()) showLock("unlock");
-        else showLock("set1");
+        if (lockOn()) showLock("unlock");
+        else if (!pinSet() && !sp().contains("lock_enabled")) showLock("set1");
+        else enterApp(); // No lock / No password: open straight away
     }
 
     // ---------- password lock ----------
     boolean pinSet() { return !sp().getString("pin_hash", "").isEmpty(); }
+    /** Lock truly on only if enabled AND a password exists. Old installs
+     *  with a password but no flag count as on. */
+    boolean lockOn() {
+        if (!pinSet()) return false;
+        if (!sp().contains("lock_enabled")) return true;
+        return Prefs.lockEnabled(this);
+    }
+    void verifyPasswordThen(String title, Runnable ok) {
+        inputDialogChecked(title, "", false, val -> {
+            if (!pinMatches(val))
+                return t("Password ভুল হয়েছে।", "Wrong password.");
+            ok.run();
+            return null;
+        });
+    }
+    void lockToggleRow(LinearLayout sec) {
+        toggleRow(sec, "🔐", t("Password Lock", "Password Lock"),
+                lockOn() ? t("চালু — অ্যাপ খুললে Password লাগবে",
+                                "On — password required on open")
+                         : t("বন্ধ — Password ছাড়াই অ্যাপ খুলবে",
+                                "Off — app opens without a password"),
+                lockOn(), () -> {
+                    if (lockOn()) {
+                        verifyPasswordThen(
+                            t("Lock বন্ধ করতে Password দিন",
+                              "Enter password to turn lock off"), () -> {
+                                Prefs.setLockEnabled(this, false);
+                                toast(t("✅ Lock বন্ধ — এখন Password ছাড়াই খুলবে।",
+                                        "✅ Lock off — opens without a password."));
+                                render();
+                            });
+                    } else if (pinSet()) {
+                        Prefs.setLockEnabled(this, true);
+                        toast(t("✅ Lock চালু হয়েছে।", "✅ Lock is on."));
+                        render();
+                    } else {
+                        unlocked = false;
+                        showLock("set1");
+                    }
+                });
+        if (pinSet()) settingRow(sec, "🚫",
+                t("Password সরিয়ে ফেলুন (No password)", "Remove password (No password)"),
+                t("Password মুছে যাবে, Lock-ও বন্ধ হয়ে যাবে",
+                        "Password is deleted and lock turns off"), "",
+                () -> verifyPasswordThen(
+                    t("Password সরাতে বর্তমান Password দিন",
+                      "Enter current password to remove it"), () -> {
+                        sp().edit().remove("pin_hash").remove("pin_salt")
+                                .putBoolean("fingerprint_on", false).apply();
+                        Prefs.setLockEnabled(this, false);
+                        clearLockFailures();
+                        toast(t("✅ Password সরানো হয়েছে — এখন No lock।",
+                                "✅ Password removed — no lock now."));
+                        render();
+                    }));
+    }
     String hashPin(String pin, String salt) {
         try {
             MessageDigest md = MessageDigest.getInstance("SHA-256");
@@ -1204,7 +1291,19 @@ public class MainActivity extends Activity {
             root.addView(fp, lpW());
             handler.postDelayed(() -> { if (!unlocked) tryFingerprint(err); }, 500);
         }
-        if (stage.startsWith("change")) {
+        if (stage.equals("set1")) {
+            gap(root, 10);
+            Button noPw = btn(t("🚫 Password ছাড়া ব্যবহার করুন (No lock)",
+                    "🚫 Use without a password (No lock)"), false);
+            noPw.setOnClickListener(v -> {
+                Prefs.setLockEnabled(this, false);
+                toast(t("✅ No lock — Password ছাড়াই অ্যাপ খুলবে। পরে Security থেকে চালু করা যাবে।",
+                        "✅ No lock — the app opens without a password. Turn it on later in Security."));
+                enterApp();
+            });
+            root.addView(noPw, lpW());
+        }
+        if (stage.startsWith("change") || (stage.equals("set1") && appEnteredOnce)) {
             gap(root, 10);
             TextView cancel = tv(t("বাতিল করে ফিরে যান", "Cancel and go back"), 13, true, ACCENT2);
             cancel.setGravity(Gravity.CENTER);
@@ -1399,6 +1498,11 @@ public class MainActivity extends Activity {
         setScreenView(root);
     }
     void lockNow() {
+        if (!lockOn()) {
+            toast(t("Lock বন্ধ আছে — আগে Security থেকে Password Lock চালু করুন।",
+                    "Lock is off — turn on Password Lock in Security first."));
+            return;
+        }
         unlocked = false;
         drawerOpen = false;
         showLock("unlock");
@@ -1447,6 +1551,7 @@ public class MainActivity extends Activity {
             case "daytxns": screenDayTxns(content, param.isEmpty() ? today() : param); break;
             case "currencies": screenCurrencies(content); break;
             case "profile": screenProfile(content); break;
+            case "profiledetails": screenProfileDetails(content); break;
             case "security": screenSecurity(content); break;
             case "help": screenHelp(content); break;
             case "gold": screenGold(content); break;
@@ -1552,6 +1657,7 @@ public class MainActivity extends Activity {
             case "daytxns": return dateShort(param);
             case "currencies": return t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices");
             case "profile": return "Profile";
+            case "profiledetails": return "Profile Details";
             case "security": return t("Security (সুরক্ষা)", "Security");
             case "help": return t("Help & Support", "Help & Support");
             case "gold": return t("👑 Gold Member", "👑 Gold Member");
@@ -1583,6 +1689,7 @@ public class MainActivity extends Activity {
             case "developer": return t("কার তৈরি এই অ্যাপ", "Who built this app");
             case "currencies": return t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices");
             case "profile": return t("নাম, ছবি আর নিজের তথ্য", "Name, photo & your info");
+            case "profiledetails": return t("সব তথ্য এক জায়গায়", "All your info in one place");
             case "security": return t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy");
             case "help": return t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us");
             case "gold": return t("Verified badge আর premium feature", "Verified badge & premium features");
@@ -2363,7 +2470,7 @@ public class MainActivity extends Activity {
         balTop.addView(monthPill);
         bal.addView(balTop);
         gap(bal, 4);
-        bal.addView(balanceRow(moneyMain(totalBalanceBdt()), 34, heroDark), lpW());
+        bal.addView(balanceRow(moneyMain(totalBalanceBdt()), 34, heroDark, false), lpW());
         double savDiff = savings - (prevIncomeH - prevExpenseH);
         TextView diffChip = tv((savDiff >= 0 ? "▲ " : "▼ ")
                 + money(Math.abs(savDiff))
@@ -3638,8 +3745,6 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             amtCol.addView(bvBdt);
         }
         line.addView(amtCol);
-        gapH(line, 8);
-        line.addView(eyeBtn());
         if (manage) {
             gapH(line, 6);
             line.addView(tv("›", 20, true, GOLD2));
@@ -3656,7 +3761,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         head.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
                 13, true, Color.parseColor("#5C4A12")));
         gap(head, 3);
-        head.addView(balanceRow(moneyMain(totalBalanceBdt()), 32, Color.parseColor("#123524")), lpW());
+        head.addView(balanceRow(moneyMain(totalBalanceBdt()), 32, Color.parseColor("#123524"), true), lpW());
         gap(head, 4);
         head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
                 "Balances update automatically from your entries. Tap an account to edit or delete it."),
@@ -6491,8 +6596,6 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         line.addView(mid, lpWeight());
         if (value != null && !value.isEmpty()) {
             line.addView(tv(value, 12.5f, true, GOLD));
-            gapH(line, 6);
-            line.addView(eyeBtn());
             gapH(line, 4);
         }
         line.addView(tv("›", 22, true, MUTED));
@@ -6500,63 +6603,471 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         parent.addView(line);
     }
 
-    void screenProfile(LinearLayout root) {
-        String month = thisMonth();
-        String email = sp().getString("profile_email", "");
-        String phone = sp().getString("profile_phone", "");
+    // ---------- MEMBER CARD (v2.4, own original design) ----------
+    boolean cardFlipped = false;
+    int memberCardColor() {
+        int c = sp().getInt("member_card_color", 0);
+        return c != 0 ? c : Color.parseColor("#0B3D2E");
+    }
+    String memberSince() {
+        try {
+            long t = getPackageManager().getPackageInfo(getPackageName(), 0).firstInstallTime;
+            return new SimpleDateFormat("MM/yy", Locale.US).format(new Date(t));
+        } catch (Exception e) { return ""; }
+    }
+    String memberId() {
+        String seed = Gold.username(this);
+        if (seed.isEmpty()) seed = Prefs.name(this);
+        int h = Math.abs((seed + "|myexpense").hashCode());
+        return String.format(Locale.US, "ME %04d %04d", h % 10000, (h / 10000) % 10000);
+    }
+    class MemberCardView extends View {
+        MemberCardView() {
+            super(MainActivity.this);
+            setLayoutParams(new LinearLayout.LayoutParams(-1, dp(212)));
+            setElevation(dp(6));
+            setOnClickListener(v -> flipMemberCard(this));
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            drawMemberCard(c, getWidth(), getHeight(), cardFlipped);
+        }
+    }
+    void flipMemberCard(View card) {
+        if (!animOn()) { cardFlipped = !cardFlipped; card.invalidate(); return; }
+        card.setCameraDistance(dp(9000));
+        card.animate().rotationY(90f).setDuration(180)
+                .withEndAction(() -> {
+                    cardFlipped = !cardFlipped;
+                    card.invalidate();
+                    card.setRotationY(-90f);
+                    card.animate().rotationY(0f).setDuration(180).start();
+                }).start();
+    }
+    int shade(int color, float f) {
+        return Color.rgb(Math.min(255, (int) (Color.red(color) * f)),
+                Math.min(255, (int) (Color.green(color) * f)),
+                Math.min(255, (int) (Color.blue(color) * f)));
+    }
+    void drawMemberCard(Canvas c, float w, float h, boolean back) {
+        float u = w / 360f; // design units
+        int base = memberCardColor();
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        RectF r = new RectF(2 * u, 2 * u, w - 2 * u, h - 2 * u);
+        p.setShader(new android.graphics.LinearGradient(0, 0, w, h,
+                new int[]{shade(base, 1.35f), base, shade(base, 0.55f)},
+                null, android.graphics.Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, 20 * u, 20 * u, p);
+        p.setShader(null);
+        // decorative arcs
+        p.setStyle(Paint.Style.STROKE);
+        p.setColor(Color.argb(70, 212, 175, 55));
+        for (int i = 0; i < 3; i++) {
+            p.setStrokeWidth(1.4f * u);
+            c.drawCircle(w * 0.92f, h * 0.1f, (46 + i * 26) * u, p);
+            c.drawCircle(w * 0.05f, h * 1.02f, (40 + i * 24) * u, p);
+        }
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.8f * u);
+        p.setColor(Color.parseColor("#D4AF37"));
+        c.drawRoundRect(r, 20 * u, 20 * u, p);
+        p.setStyle(Paint.Style.FILL);
+        float pad = 20 * u;
+        // logo plaque
+        try {
+            Bitmap logo = BitmapFactory.decodeResource(getResources(),
+                    R.drawable.ic_logo_plaque);
+            if (logo != null) {
+                p.setColor(Color.WHITE);
+                RectF lr = new RectF(pad, pad, pad + 46 * u, pad + 46 * u);
+                c.drawRoundRect(lr, 12 * u, 12 * u, p);
+                c.save();
+                android.graphics.Path clip = new android.graphics.Path();
+                clip.addRoundRect(lr, 12 * u, 12 * u, android.graphics.Path.Direction.CW);
+                c.clipPath(clip);
+                c.drawBitmap(logo, null, lr, p);
+                c.restore();
+            }
+        } catch (Exception ignored) {}
+        p.setColor(Color.WHITE);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(19 * u);
+        c.drawText("MY EXPENSE", pad + 56 * u, pad + 21 * u, p);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(9.5f * u); p.setColor(Color.parseColor("#F0D98C"));
+        c.drawText(t("হিসাব সহজে, খরচ বুঝে", "TRACK EASILY · SPEND WISELY"),
+                pad + 56 * u, pad + 37 * u, p);
+        // badge pill top-right
+        String badge = isGold() ? "👑 GOLD · VERIFIED ✔"
+                : t("সদস্য", "MEMBER");
+        p.setTextSize(9.5f * u); p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        float bw = p.measureText(badge) + 20 * u;
+        RectF br = new RectF(w - pad - bw, pad, w - pad, pad + 24 * u);
+        p.setColor(Color.argb(46, 212, 175, 55));
+        c.drawRoundRect(br, 12 * u, 12 * u, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.2f * u);
+        p.setColor(Color.parseColor("#D4AF37"));
+        c.drawRoundRect(br, 12 * u, 12 * u, p);
+        p.setStyle(Paint.Style.FILL); p.setColor(Color.parseColor("#F0D98C"));
+        p.setTextAlign(Paint.Align.CENTER);
+        c.drawText(badge, br.centerX(), br.centerY() + 3.5f * u, p);
+        p.setTextAlign(Paint.Align.LEFT);
+        if (!back) drawCardFront(c, w, h, u, pad, p);
+        else drawCardBack(c, w, h, u, pad, p);
+    }
+    void drawCardFront(Canvas c, float w, float h, float u, float pad, Paint p) {
+        // chip
+        p.setColor(Color.parseColor("#E8C96A"));
+        RectF chip = new RectF(pad, h * 0.40f, pad + 38 * u, h * 0.40f + 28 * u);
+        c.drawRoundRect(chip, 6 * u, 6 * u, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.2f * u);
+        p.setColor(Color.parseColor("#8A6D1F"));
+        c.drawRoundRect(chip, 6 * u, 6 * u, p);
+        c.drawLine(chip.left, chip.centerY(), chip.right, chip.centerY(), p);
+        c.drawLine(chip.centerX(), chip.top, chip.centerX(), chip.bottom, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.WHITE);
+        p.setTypeface(Typeface.create("monospace", Typeface.BOLD));
+        p.setTextSize(19 * u);
+        c.drawText(memberId(), pad + 50 * u, h * 0.40f + 21 * u, p);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(8.5f * u); p.setColor(Color.argb(200, 255, 255, 255));
+        c.drawText("MEMBER ID", pad + 50 * u, h * 0.40f + 36 * u, p);
+        // photo circle right
+        float cx = w - pad - 34 * u, cy = h * 0.52f, cr = 34 * u;
+        Bitmap photo = null;
+        String uri = sp().getString("user_photo_uri", "");
+        if (uri != null && !uri.isEmpty()) {
+            try { photo = decodeUriBitmap(Uri.parse(uri), 256); }
+            catch (Exception ignored) {}
+        }
+        p.setColor(Color.parseColor("#FFF8E1"));
+        c.drawCircle(cx, cy, cr, p);
+        if (photo != null) {
+            c.save();
+            android.graphics.Path clip = new android.graphics.Path();
+            clip.addCircle(cx, cy, cr - 2 * u, android.graphics.Path.Direction.CW);
+            c.clipPath(clip);
+            c.drawBitmap(photo, null,
+                    new RectF(cx - cr, cy - cr, cx + cr, cy + cr), p);
+            c.restore();
+        } else {
+            p.setColor(shade(memberCardColor(), 0.8f));
+            p.setTextAlign(Paint.Align.CENTER);
+            p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+            p.setTextSize(24 * u);
+            String nm = Prefs.name(this);
+            c.drawText(nm.isEmpty() ? "👤" : initials(nm), cx, cy + 8 * u, p);
+            p.setTextAlign(Paint.Align.LEFT);
+        }
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(2 * u);
+        p.setColor(Color.parseColor("#D4AF37"));
+        c.drawCircle(cx, cy, cr, p);
+        p.setStyle(Paint.Style.FILL);
+        // member since + name
+        float y = h * 0.74f;
+        p.setTextSize(8.5f * u); p.setColor(Color.argb(200, 255, 255, 255));
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        c.drawText(t("সদস্য হয়েছেন", "MEMBER SINCE"), pad, y, p);
+        c.drawText(t("সদস্যের নাম", "MEMBER NAME"), pad + 74 * u, y, p);
+        p.setColor(Color.WHITE);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(15 * u);
+        c.drawText(memberSince(), pad, y + 20 * u, p);
+        String name = Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("নাম বসান", "Your name");
+        if (isGold()) name += " ✔";
+        p.setTextSize(14.5f * u);
+        c.drawText(ellipsize(p, name, w * 0.52f), pad + 74 * u, y + 20 * u, p);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(10.5f * u); p.setColor(Color.parseColor("#F0D98C"));
+        String un = Gold.username(this);
+        String line2 = (!un.isEmpty() ? "@" + un : "")
+                + (!sp().getString("profile_email", "").isEmpty()
+                   ? (un.isEmpty() ? "" : "  ·  ")
+                     + sp().getString("profile_email", "") : "");
+        if (!line2.isEmpty())
+            c.drawText(ellipsize(p, line2, w * 0.66f), pad + 74 * u, y + 37 * u, p);
+        // balance bottom-right
+        p.setTextAlign(Paint.Align.RIGHT);
+        p.setTextSize(8.5f * u); p.setColor(Color.argb(200, 255, 255, 255));
+        c.drawText("BALANCE", w - pad, y, p);
+        p.setColor(Color.parseColor("#F0D98C"));
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(16 * u);
+        c.drawText(money(totalBalanceBdt()), w - pad, y + 21 * u, p);
+        p.setTextAlign(Paint.Align.LEFT);
+    }
+    void drawCardBack(Canvas c, float w, float h, float u, float pad, Paint p) {
+        float y = h * 0.36f;
+        p.setColor(Color.WHITE);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(13 * u);
+        c.drawText(t("এই কার্ডে যা আছে", "WHAT THIS CARD CARRIES"), pad, y, p);
+        String[] feats = {
+            t("👛 সব খাতার Balance এক জায়গায়", "👛 Every account balance in one place"),
+            t("📊 সপ্তাহ · মাস · বছর Analysis", "📊 Week · month · year analysis"),
+            isGold() ? t("👑 Gold Member — সব premium feature চালু",
+                         "👑 Gold Member — all premium features on")
+                     : t("👑 Gold Member হলে সব premium feature",
+                         "👑 Gold Member unlocks all premium features"),
+            t("🔒 হিসাব শুধু আপনার ফোনেই থাকে", "🔒 Your data stays only on your phone"),
+        };
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(11 * u); p.setColor(Color.argb(235, 255, 255, 255));
+        for (String f : feats) { y += 21 * u; c.drawText(f, pad, y, p); }
+        // decorative pattern (not a scannable code)
+        float size = 74 * u, x0 = w - pad - size, y0 = h * 0.38f;
+        p.setColor(Color.WHITE);
+        c.drawRoundRect(new RectF(x0 - 6 * u, y0 - 6 * u, x0 + size + 6 * u,
+                y0 + size + 6 * u), 8 * u, 8 * u, p);
+        int seed = Math.abs((Gold.username(this) + Prefs.name(this)).hashCode());
+        java.util.Random rnd = new java.util.Random(seed);
+        int n = 12; float cell = size / n;
+        p.setColor(Color.parseColor("#123524"));
+        for (int i = 0; i < n; i++) for (int j = 0; j < n; j++) {
+            boolean corner = (i < 3 && j < 3) || (i >= n - 3 && j < 3)
+                    || (i < 3 && j >= n - 3);
+            if (corner ? (i % 2 == 0 || j % 2 == 0) : rnd.nextBoolean())
+                c.drawRect(x0 + i * cell, y0 + j * cell,
+                        x0 + (i + 1) * cell, y0 + (j + 1) * cell, p);
+        }
+        p.setTextAlign(Paint.Align.CENTER);
+        p.setTextSize(9.5f * u); p.setColor(Color.parseColor("#F0D98C"));
+        String un = Gold.username(this);
+        c.drawText(un.isEmpty() ? memberId() : "@" + un,
+                x0 + size / 2, y0 + size + 20 * u, p);
+        p.setTextAlign(Paint.Align.LEFT);
+        p.setTextSize(10 * u); p.setColor(Color.argb(220, 255, 255, 255));
+        c.drawText(t("তৈরি করেছেন: Md. Mashrafe Fardoush",
+                     "Designed & developed by Md. Mashrafe Fardoush"),
+                pad, h - pad, p);
+        p.setTextAlign(Paint.Align.RIGHT);
+        c.drawText("v" + appVersion(), w - pad, h - pad, p);
+        p.setTextAlign(Paint.Align.LEFT);
+    }
+    String ellipsize(Paint p, String s, float maxW) {
+        if (p.measureText(s) <= maxW) return s;
+        while (s.length() > 1 && p.measureText(s + "…") > maxW)
+            s = s.substring(0, s.length() - 1);
+        return s + "…";
+    }
+    Bitmap memberCardBitmap() {
+        Bitmap b = Bitmap.createBitmap(1200, 706, Bitmap.Config.ARGB_8888);
+        drawMemberCard(new Canvas(b), 1200, 706, cardFlipped);
+        return b;
+    }
+    void downloadMemberCard() {
+        try {
+            Bitmap b = memberCardBitmap();
+            String name = "MyExpense-Card-" + System.currentTimeMillis() + ".png";
+            if (Build.VERSION.SDK_INT >= 29) {
+                android.content.ContentValues cv = new android.content.ContentValues();
+                cv.put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, name);
+                cv.put(android.provider.MediaStore.Images.Media.MIME_TYPE, "image/png");
+                cv.put(android.provider.MediaStore.Images.Media.RELATIVE_PATH,
+                        "Pictures/MyExpense");
+                Uri uri = getContentResolver().insert(
+                        android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv);
+                if (uri == null) throw new Exception("no uri");
+                try (OutputStream os = getContentResolver().openOutputStream(uri)) {
+                    b.compress(Bitmap.CompressFormat.PNG, 100, os);
+                }
+                toast(t("✅ কার্ড Gallery-তে save হয়েছে (Pictures/MyExpense)।",
+                        "✅ Card saved to Gallery (Pictures/MyExpense)."));
+            } else {
+                File dir = new File(getExternalFilesDir(
+                        android.os.Environment.DIRECTORY_PICTURES), "MyExpense");
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, name);
+                try (FileOutputStream os = new FileOutputStream(f)) {
+                    b.compress(Bitmap.CompressFormat.PNG, 100, os);
+                }
+                toast(t("✅ কার্ড save হয়েছে: ", "✅ Card saved: ") + f.getPath());
+            }
+        } catch (Exception e) {
+            toast(t("কার্ড save করা যায়নি।", "Could not save the card."));
+        }
+    }
+    void shareMemberCard() {
+        try {
+            File f = new File(getCacheDir(), "MyExpense-Card.png");
+            try (FileOutputStream os = new FileOutputStream(f)) {
+                memberCardBitmap().compress(Bitmap.CompressFormat.PNG, 100, os);
+            }
+            externalIntent = true;
+            startActivity(Intent.createChooser(
+                    ShareProvider.shareFileIntent(this, f, "My Expense Card"),
+                    t("কার্ড Share করুন", "Share card")));
+        } catch (Exception e) {
+            externalIntent = false;
+            toast(t("কার্ড Share করা যায়নি।", "Could not share the card."));
+        }
+    }
+    void memberCardSection(LinearLayout root) {
+        LinearLayout sec = card(root);
+        sec.setBackground(cardBg(22));
+        LinearLayout hr = row();
+        hr.addView(tv(t("⭐ আমার Member Card", "⭐ My Member Card"),
+                16, true, TEXT), lpWeight());
+        TextView editIc = tv("✏️", 16, true, GOLD2);
+        editIc.setGravity(Gravity.CENTER);
+        editIc.setLayoutParams(lp(dp(38), dp(38)));
+        editIc.setBackground(roundBg(iconBg(), GOLD, 999));
+        editIc.setContentDescription(t("Profile বদলান", "Edit Profile"));
+        editIc.setOnClickListener(v -> { profileEditing = !profileEditing; render(); });
+        hr.addView(editIc);
+        sec.addView(hr, lpW());
+        gap(sec, 4);
+        sec.addView(tv(t("আপনার member কার্ড — কার্ডে চাপ দিলে উল্টে যাবে।",
+                "Your member card — tap the card to flip it over."),
+                12, false, MUTED));
+        gap(sec, 10);
+        FrameLayout wrap = new FrameLayout(this);
+        wrap.addView(new MemberCardView());
+        sec.addView(wrap, lpW());
+        gap(sec, 8);
+        LinearLayout hint = row();
+        hint.setGravity(Gravity.CENTER);
+        hint.addView(tv(cardFlipped
+                ? t("↩ আবার চাপ দিলে সামনের দিক", "↩ Tap again for the front")
+                : t("👆 কার্ডে চাপ দিন — পেছনের দিক দেখুন", "👆 Tap the card to see the back"),
+                11.5f, true, MUTED));
+        sec.addView(hint, lpW());
+        // colour choices
+        gap(sec, 12);
+        String[][] cols = {
+            {"#0B3D2E", t("সবুজ", "Emerald")}, {"#1D4ED8", t("নীল", "Royal Blue")},
+            {"#6D28D9", t("বেগুনি", "Purple")}, {"#1F2937", t("কালো", "Graphite")},
+            {"#991B1B", t("লাল", "Deep Red")}, {"#0F766E", t("টিল", "Teal")},
+            {"#92600A", t("সোনালি", "Gold")},
+        };
+        LinearLayout sw = row();
+        sw.setGravity(Gravity.CENTER);
+        for (String[] col : cols) {
+            int cval = Color.parseColor(col[0]);
+            LinearLayout item = col();
+            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            View dot = new View(this);
+            dot.setLayoutParams(lp(dp(36), dp(36)));
+            GradientDrawable bg = new GradientDrawable();
+            bg.setShape(GradientDrawable.OVAL);
+            bg.setColor(cval);
+            bg.setStroke(dp(memberCardColor() == cval ? 3.5f : 1.5f),
+                    memberCardColor() == cval ? GOLD
+                            : Color.parseColor("#9CA3AF"));
+            dot.setBackground(bg);
+            item.addView(dot);
+            TextView lb = tv(col[1], 9.5f, memberCardColor() == cval,
+                    memberCardColor() == cval ? GOLD2 : MUTED);
+            lb.setGravity(Gravity.CENTER);
+            item.addView(lb);
+            item.setOnClickListener(v -> {
+                sp().edit().putInt("member_card_color", cval).apply();
+                render();
+            });
+            LinearLayout.LayoutParams ip = lpWeight();
+            item.setLayoutParams(ip);
+            sw.addView(item);
+        }
+        sec.addView(sw, lpW());
+        gap(sec, 10);
+        Button custom = btn(t("🎨 নিজের রঙ (Custom Colour)",
+                "🎨 Custom Colour"), false);
+        custom.setOnClickListener(v -> inputDialogChecked(
+                t("🎨 কার্ডের রঙের Hex code লিখুন", "🎨 Card colour hex code"),
+                String.format(Locale.US, "#%06X", memberCardColor() & 0xFFFFFF),
+                false, val -> {
+                    try {
+                        int cval = Color.parseColor(
+                                val.startsWith("#") ? val : "#" + val);
+                        sp().edit().putInt("member_card_color", cval).apply();
+                        render();
+                        return null;
+                    } catch (Exception e) {
+                        return t("রঙের Hex code ঠিক নয়। যেমন: #0B3D2E",
+                                "Invalid colour hex. Example: #0B3D2E");
+                    }
+                }));
+        sec.addView(custom, lpW());
+        gap(sec, 8);
+        LinearLayout br = row();
+        Button dl = btn(t("⬇ কার্ড Download", "⬇ Download Card"), true);
+        dl.setOnClickListener(v -> downloadMemberCard());
+        br.addView(dl, lpWeight());
+        gapH(br, 8);
+        Button sh = btn(t("↗ কার্ড Share", "↗ Share Card"), false);
+        sh.setOnClickListener(v -> shareMemberCard());
+        br.addView(sh, lpWeight());
+        sec.addView(br, lpW());
+    }
 
-        // profile card: photo, name, optional email/phone, Edit Profile
+
+    void screenProfileDetails(LinearLayout root) {
         LinearLayout head = card(root);
         head.setBackground(cardBg(22));
         LinearLayout hr = row();
         hr.addView(avatarView(72));
         gapH(hr, 14);
         LinearLayout mid = col();
-        LinearLayout nameRow = row();
-        nameRow.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
+        mid.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
                 : t("নাম বসান", "Add your name"), 20, true, TEXT));
-        if (isGold()) {
-            gapH(nameRow, 6);
-            nameRow.addView(tv("✔", 15, true,
-                    Color.parseColor(themeDark ? "#38BDF8" : "#0284C7")));
-        }
-        mid.addView(nameRow, lpW());
-        if (isGold()) {
-            gap(mid, 4);
-            long rem = Gold.remainingDays(this);
-            TextView goldBadge = tv("👑 Gold Member  •  Verified ✔"
-                    + (rem == Long.MIN_VALUE ? ""
-                       : rem == 0 ? t("  •  আজই শেষ দিন", "  •  last day today")
-                       : t("  •  বাকি ", "  •  ") + bnNum(String.valueOf(rem))
-                         + t(" দিন", " days left")), 11.5f, true, GOLD2);
-            goldBadge.setBackground(roundBg(iconBg(), GOLD, 999));
-            pad(goldBadge, 10, 4, 10, 4);
-            mid.addView(goldBadge);
-        }
         if (!Gold.username(this).isEmpty())
-            mid.addView(tv("@" + Gold.username(this), 12.5f, true, GOLD2));
-        if (!email.isEmpty()) mid.addView(tv("✉️ " + email, 12, false, MUTED));
-        if (!phone.isEmpty()) mid.addView(tv("☎️ " + phone, 12, false, MUTED));
-        LinearLayout balLine = row();
-        balLine.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
-                + money(db().sumBdt("expense", monthStart(month), monthEnd(month)))
-                + t(" • Balance ", " • Balance ") + money(totalBalanceBdt()),
-                12, true, ACCENT2), lpWeight());
-        gapH(balLine, 6);
-        balLine.addView(eyeBtn());
-        mid.addView(balLine, lpW());
+            mid.addView(tv("@" + Gold.username(this), 13, true, GOLD2));
+        mid.addView(tv(isGold()
+                ? "👑 Gold Member • Verified ✔"
+                : t("সাধারণ Member", "Free Member"), 12.5f, true, GOLD2));
         hr.addView(mid, lpWeight());
         head.addView(hr, lpW());
-        gap(head, 12);
-        if (!profileEditing) {
-            Button edit = btn(t("✏️ Edit Profile", "✏️ Edit Profile"), true);
-            edit.setOnClickListener(v -> { profileEditing = true; render(); });
-            head.addView(edit, lpW());
-            gap(head, 8);
-            head.addView(tv(t("নাম, ছবি, Email আর Phone সম্পূর্ণ ইচ্ছাধীন — কিছুই আগে থেকে বসানো নেই, আর এগুলো ফোনেই থাকে।",
-                    "Name, photo, email and phone are fully optional — nothing is pre-filled, and they stay on your phone."),
-                    11.5f, false, MUTED));
-        } else {
+        LinearLayout info = card(root);
+        String[][] rows = {
+            {"👤", t("নাম", "Name"), Prefs.isNameSet(this) ? Prefs.name(this) : "—"},
+            {"🆔", "Username", Gold.username(this).isEmpty() ? "—" : "@" + Gold.username(this)},
+            {"✉️", "Email", sp().getString("profile_email", "").isEmpty() ? "—" : sp().getString("profile_email", "")},
+            {"☎️", "Phone", sp().getString("profile_phone", "").isEmpty() ? "—" : sp().getString("profile_phone", "")},
+            {"👑", "Gold Member", isGold()
+                ? t("চালু — Verified ✔", "Active — Verified ✔")
+                    + (Gold.expiryIso(this).isEmpty() ? ""
+                       : t(" • মেয়াদ শেষ ", " • expires ") + dateShort(Gold.expiryIso(this)))
+                : t("চালু নেই", "Not active")},
+            {"📅", t("সদস্য হয়েছেন", "Member since"), memberSince()},
+            {"💰", "Balance", money(totalBalanceBdt())},
+            {"🧾", t("এ মাসে খরচ", "Spent this month"),
+                money(db().sumBdt("expense", monthStart(thisMonth()), monthEnd(thisMonth())))},
+            {"🔐", "Password Lock", lockOn()
+                ? t("চালু", "On") : t("বন্ধ (No lock)", "Off (No lock)")},
+        };
+        for (String[] r : rows) {
+            LinearLayout line = row();
+            LinearLayout.LayoutParams lp2 = lpW();
+            lp2.topMargin = dp(6); lp2.bottomMargin = dp(6);
+            line.setLayoutParams(lp2);
+            line.addView(goldCircle(r[0], 40));
+            gapH(line, 11);
+            LinearLayout m2 = col();
+            m2.addView(tv(r[1], 12, false, MUTED));
+            m2.addView(tv(r[2], 14.5f, true, TEXT));
+            line.addView(m2, lpWeight());
+            info.addView(line, lpW());
+        }
+        gap(info, 10);
+        Button edit = btn(t("✏️ Edit — তথ্য বদলান", "✏️ Edit details"), true);
+        edit.setOnClickListener(v -> { profileEditing = true; goRoot("profile"); });
+        info.addView(edit, lpW());
+        gap(info, 8);
+        info.addView(tv(t("নাম, ছবি, Email আর Phone সম্পূর্ণ ইচ্ছাধীন — কিছুই আগে থেকে বসানো নেই, আর এগুলো ফোনেই থাকে।",
+                "Name, photo, email and phone are fully optional — nothing is pre-filled, and they stay on your phone."),
+                11.5f, false, MUTED));
+    }
+    void screenProfile(LinearLayout root) {
+        String month = thisMonth();
+        String email = sp().getString("profile_email", "");
+        String phone = sp().getString("profile_phone", "");
+
+        // v2.4: beautiful member card (small edit icon, no big button)
+        memberCardSection(root);
+        if (profileEditing) {
+            LinearLayout head = card(root);
+            head.setBackground(cardBg(22));
             fieldLabel(head, t("আপনার নাম (Name) — ইচ্ছা হলে", "Your name (optional)"));
             EditText nameEt = input(t("নাম লিখুন (খালি রাখলেও চলবে)",
                     "Your name (can stay empty)"), Prefs.name(this), false);
@@ -7069,7 +7580,9 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 12, false, MUTED));
         settingRow(sec, "🔑", t("Password বদলান", "Change Password"),
                 t("আগে পুরোনো Password লাগবে", "Current password required"), "",
-                () -> { unlocked = false; showLock("change_old"); });
+                () -> { if (pinSet()) { unlocked = false; showLock("change_old"); }
+                        else { unlocked = false; showLock("set1"); } });
+        lockToggleRow(sec);
         toggleRow(sec, "👆", t("Fingerprint দিয়ে খুলুন", "Fingerprint unlock"),
                 Build.VERSION.SDK_INT < 28
                         ? t("এই ফোনে Fingerprint সুবিধা নেই", "Not available on this phone")
@@ -7084,15 +7597,19 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                     render();
                 });
         int[] lockSecs = {0, 5, 10, 15, 30, 60, 300, 600};
-        String[] lockLabels = {t("সঙ্গে সঙ্গে", "Immediately"),
+        String[] lockLabels = {t("কখনো নয় — সময় বসানো নেই", "Never — no time set"),
+                t("সঙ্গে সঙ্গে", "Immediately"),
                 bnNum("5") + t(" সেকেন্ড", " seconds"), bnNum("10") + t(" সেকেন্ড", " seconds"),
                 bnNum("15") + t(" সেকেন্ড", " seconds"), bnNum("30") + t(" সেকেন্ড", " seconds"),
                 bnNum("1") + t(" মিনিট", " minute"), bnNum("5") + t(" মিনিট", " minutes"),
                 bnNum("10") + t(" মিনিট", " minutes"),
                 t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")};
-        int lockSel = 5;
-        for (int i = 0; i < lockSecs.length; i++)
-            if (lockSecs[i] == sp().getInt("lock_after_sec", 60)) lockSel = i;
+        int lockSel = 0; // no time set = never auto-lock
+        if (sp().contains("lock_after_sec")) {
+            lockSel = lockLabels.length - 1;
+            for (int i = 0; i < lockSecs.length; i++)
+                if (lockSecs[i] == sp().getInt("lock_after_sec", 60)) lockSel = i + 1;
+        }
         final int lockSelF = lockSel;
         settingRow(sec, "⏱️", t("কতক্ষণ বাইরে থাকলে Lock হবে", "Auto-lock after"),
                 t("অ্যাপ থেকে বেরিয়ে থাকলে এই সময় পর Password চাইবে",
@@ -7100,10 +7617,13 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 lockAfterLabel(),
                 () -> showPicker(t("Lock-এর সময় বেছে নিন", "Choose auto-lock time"),
                         lockLabels, lockSelF, idx -> {
-                            if (idx == lockSecs.length) {
+                            if (idx == 0) {
+                                sp().edit().remove("lock_after_sec").apply();
+                                render();
+                            } else if (idx == lockSecs.length + 1) {
                                 inputDialogChecked(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
                                                 "✏️ Other — seconds before lock"),
-                                        String.valueOf(sp().getInt("lock_after_sec", 60)),
+                                        String.valueOf(sp().getInt("lock_after_sec", 0)),
                                         true, val -> {
                                             int secVal = parseIntSafe(val.trim(), -1);
                                             if (secVal < 0)
@@ -7114,13 +7634,13 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                                             return null;
                                         });
                             } else {
-                                sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
+                                sp().edit().putInt("lock_after_sec", lockSecs[idx - 1]).apply();
                                 render();
                             }
                         }));
         toggleRow(sec, "🙈", t("গোপন Mode (Privacy Mode)", "Privacy Mode"),
-                t("Balance •••• হয়ে থাকবে, পাশের 👁️ চোখে চাপ দিলে দেখা যাবে",
-                        "Balances hidden as ••••, tap the 👁️ eye to reveal"),
+                t("Balance •••• হয়ে থাকবে, Wallet-এর চোখের icon-এ চাপ দিলে দেখা যাবে",
+                        "Balances hidden as ••••, tap the eye on Wallet balance to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
                     if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
@@ -7433,7 +7953,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
             {"🤝 Debts পাওনা দেনা loan emi", "debts"}, {"🕌 Zakat যাকাত", "zakat"},
             {"📄 Reports রিপোর্ট csv pdf", "reports"}, {"🗓️ Calendar ক্যালেন্ডার", "calendar"},
             {"💱 Currencies মুদ্রা dollar btc sol rate দাম", "currencies"},
-            {"🔔 Notifications নোটিফিকেশন", "notifs"}, {"👤 Profile প্রোফাইল নাম", "profile"},
+            {"🔔 Notifications নোটিফিকেশন", "notifs"}, {"👤 Profile প্রোফাইল নাম", "profile"}, {"👤 Profile Details তথ্য edit", "profiledetails"},
             {"⚙️ Settings সেটিংস backup theme ভাষা", "settings"},
             {"🌟 Features ফিচার", "features"}, {"📄 Privacy Policy গোপনীয়তা", "privacy"},
             {"👨‍💻 Developer Info", "developer"}, {"ℹ️ About", "about"},
@@ -7520,7 +8040,9 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         phm.addView(tv(phEmail.isEmpty()
                 ? t("Profile-এ নিজের তথ্য বসান", "Add your info in Profile")
                 : phEmail, 12, false, MUTED));
-        TextView prem = tv(t("🛡️ Password দিয়ে সুরক্ষিত", "🛡️ Password protected"),
+        TextView prem = tv(lockOn()
+                ? t("🛡️ Password দিয়ে সুরক্ষিত", "🛡️ Password protected")
+                : t("🔓 No lock — Password ছাড়া খোলে", "🔓 No lock — opens without password"),
                 11, true, GOLD2);
         prem.setBackground(roundBg(iconBg(), GOLD, 999));
         pad(prem, 9, 4, 9, 4);
@@ -7529,7 +8051,11 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         phr.addView(phm, lpWeight());
         phr.addView(tv("›", 24, true, GOLD2));
         ph.addView(phr, lpW());
-        ph.setOnClickListener(v -> goRoot("profile"));
+        ph.setOnClickListener(v -> go("profiledetails"));
+        settingRow(ph, "👤", t("Profile Details", "Profile Details"),
+                t("নাম, Username, Email, Phone — সব তথ্য ও Edit",
+                        "Name, username, email, phone — all info & Edit"),
+                "", () -> go("profiledetails"));
         // language / appearance / text size
         LinearLayout look = card(root);
         look.addView(tv(t("🎨 ভাষা ও চেহারা", "🎨 Language & Appearance"), 16, true, TEXT));
@@ -7606,7 +8132,9 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         sec.addView(tv(t("🔐 সুরক্ষা (Security)", "🔐 Security"), 16, true, TEXT));
         settingRow(sec, "🔑", t("Password বদলান", "Change Password"),
                 t("আগে পুরোনো Password লাগবে", "Current password required"), "",
-                () -> { unlocked = false; showLock("change_old"); });
+                () -> { if (pinSet()) { unlocked = false; showLock("change_old"); }
+                        else { unlocked = false; showLock("set1"); } });
+        lockToggleRow(sec);
         toggleRow(sec, "👆", t("Fingerprint দিয়ে খুলুন", "Fingerprint unlock"),
                 Build.VERSION.SDK_INT < 28
                         ? t("এই ফোনে Fingerprint সুবিধা নেই", "Not available on this phone")
@@ -7624,15 +8152,19 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 t("Password দিয়ে সঙ্গে সঙ্গে বন্ধ করুন", "Lock immediately with password"),
                 "", this::lockNow);
         int[] lockSecs = {0, 5, 10, 15, 30, 60, 300, 600};
-        String[] lockLabels = {t("সঙ্গে সঙ্গে", "Immediately"),
+        String[] lockLabels = {t("কখনো নয় — সময় বসানো নেই", "Never — no time set"),
+                t("সঙ্গে সঙ্গে", "Immediately"),
                 bnNum("5") + t(" সেকেন্ড", " seconds"), bnNum("10") + t(" সেকেন্ড", " seconds"),
                 bnNum("15") + t(" সেকেন্ড", " seconds"), bnNum("30") + t(" সেকেন্ড", " seconds"),
                 bnNum("1") + t(" মিনিট", " minute"), bnNum("5") + t(" মিনিট", " minutes"),
                 bnNum("10") + t(" মিনিট", " minutes"),
                 t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")};
-        int lockSel = 5;
-        for (int i = 0; i < lockSecs.length; i++)
-            if (lockSecs[i] == sp().getInt("lock_after_sec", 60)) lockSel = i;
+        int lockSel = 0; // no time set = never auto-lock
+        if (sp().contains("lock_after_sec")) {
+            lockSel = lockLabels.length - 1;
+            for (int i = 0; i < lockSecs.length; i++)
+                if (lockSecs[i] == sp().getInt("lock_after_sec", 60)) lockSel = i + 1;
+        }
         final int lockSelF = lockSel;
         settingRow(sec, "⏱️", t("কতক্ষণ বাইরে থাকলে Lock হবে", "Auto-lock after"),
                 t("অ্যাপ থেকে বেরিয়ে থাকলে এই সময় পর Password চাইবে",
@@ -7640,10 +8172,13 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 lockAfterLabel(),
                 () -> showPicker(t("Lock-এর সময় বেছে নিন", "Choose auto-lock time"),
                         lockLabels, lockSelF, idx -> {
-                            if (idx == lockSecs.length) {
+                            if (idx == 0) {
+                                sp().edit().remove("lock_after_sec").apply();
+                                render();
+                            } else if (idx == lockSecs.length + 1) {
                                 inputDialogChecked(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
                                                 "✏️ Other — seconds before lock"),
-                                        String.valueOf(sp().getInt("lock_after_sec", 60)),
+                                        String.valueOf(sp().getInt("lock_after_sec", 0)),
                                         true, val -> {
                                             int secVal = parseIntSafe(val.trim(), -1);
                                             if (secVal < 0)
@@ -7654,7 +8189,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                                             return null;
                                         });
                             } else {
-                                sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
+                                sp().edit().putInt("lock_after_sec", lockSecs[idx - 1]).apply();
                                 render();
                             }
                         }));
@@ -8436,8 +8971,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
         c.addView(tv(t("যেকোনোটিতে চাপ দিলেই সেখানে যাওয়া যাবে। 👑 চিহ্ন মানে Gold Member feature।",
                 "Tap any item to go there. 👑 means a Gold Member feature."), 12, false, MUTED));
         featureRow(c, "🔐", t("Password Lock ও Security", "Password Lock & Security"),
-                t("প্রতিবার খুললে Password, নিজের পছন্দের Auto-lock সময়, 👑 Fingerprint ও গোপন Mode",
-                        "Password on every open, custom auto-lock time, 👑 fingerprint & privacy mode"), "security");
+                t("Password Lock চালু/বন্ধ (No lock / No password), ঠিক বেছে নেওয়া সেকেন্ডে Auto-lock, সময় না বসালে Lock নয়, 👑 Fingerprint ও গোপন Mode",
+                        "Password Lock on/off (No lock / No password), auto-lock at exactly the chosen seconds, no time set = no auto-lock, 👑 fingerprint & privacy mode"), "security");
         featureRow(c, "➕", t("আয়-খরচ-Transfer", "Income, Expense & Transfer"),
                 t("Calculator keypad, বেতন/ATM/ধার preset, 👑 রসিদের ছবি ও Voice দিয়ে পরিমাণ",
                         "Calculator keypad, salary/ATM/loan presets, 👑 receipt photo & voice amount"), "add");
@@ -8489,8 +9024,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 t("মাসিক লক্ষ্য, badge, streak, graph, আয়ের % সঞ্চয়, সেরা মাস, জরুরি তহবিল",
                         "Monthly goal, badge, streak, graph, % of income, best month, emergency fund"), "savings");
         featureRow(c, "👤", t("Profile", "Profile"),
-                t("ছবি, নাম, Email, Phone, এ মাসের savings card, Monthly Goal, Gold Member সবার উপরে",
-                        "Photo, name, email, phone, savings cards, Monthly Goal, Gold Member near the top"), "profile");
+                t("সুন্দর Member Card (চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details, Gold Member উপরে",
+                        "Beautiful member card (tap to flip, colours, download/share), small edit icon, Profile Details in Settings, Gold Member near the top"), "profile");
         featureRow(c, "🕌", t("👑 যাকাত হিসাব", "👑 Zakat Calculator"),
                 t("নিসাবসহ ২.৫% হিসাব", "2.5% with nisab check"), "zakat");
         featureRow(c, "🌙", t("👑 ঈদ ও রমজান বাজেট", "👑 Eid & Ramadan Budget"),
