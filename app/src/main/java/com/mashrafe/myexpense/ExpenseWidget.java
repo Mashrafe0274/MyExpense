@@ -72,7 +72,8 @@ public class ExpenseWidget extends AppWidgetProvider {
             if("BDT".equals(cur)) bal+=b;
             else { double r=CurrencyRates.rateBdt(ctx,cur); if(r>0) bal+=b*r; }
         } }catch(Exception ignored){}
-        boolean priv=Gold.isGold(ctx)&&Prefs.sp(ctx).getBoolean("privacy_mode",false);
+        boolean priv=Prefs.sp(ctx).getBoolean("balance_hidden",false)
+                ||(Gold.isGold(ctx)&&Prefs.sp(ctx).getBoolean("privacy_mode",false));
         if(priv){ bal=0; exp=0; inc=0; }
         String mask=priv?"৳••••":null;
         if("balance".equals(wtype)){

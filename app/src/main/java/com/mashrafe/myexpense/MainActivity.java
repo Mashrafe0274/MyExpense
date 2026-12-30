@@ -612,8 +612,42 @@ public class MainActivity extends Activity {
     /** Privacy mode is Gold: a stored ON from a Gold period must not
      *  keep working after deactivation. */
     boolean privacyOn() { return isGold() && sp().getBoolean("privacy_mode", false); }
+    /** v2.3 eye toggle: balances hidden by the 👁️/🙈 icon beside any
+     *  balance (remembered in balance_hidden, synced everywhere) or by
+     *  Gold Privacy Mode until revealed. One state for the whole app. */
+    boolean balancesHidden() {
+        return sp().getBoolean("balance_hidden", false)
+                || (privacyOn() && !balanceRevealed);
+    }
+    void toggleBalances() {
+        if (balancesHidden()) {
+            sp().edit().putBoolean("balance_hidden", false).apply();
+            balanceRevealed = true;
+        } else {
+            sp().edit().putBoolean("balance_hidden", true).apply();
+            balanceRevealed = false;
+        }
+        render();
+    }
+    /** Small eye icon beside a balance: 👁️ shown / 🙈 hidden, tap toggles. */
+    TextView eyeBtn() {
+        TextView e = goldCircle(balancesHidden() ? "🙈" : "👁️", 36);
+        e.setContentDescription(balancesHidden()
+                ? t("Balance দেখান", "Show balance")
+                : t("Balance লুকান", "Hide balance"));
+        e.setOnClickListener(v -> toggleBalances());
+        return e;
+    }
+    /** Balance amount with the eye icon right beside it. */
+    LinearLayout balanceRow(String amount, float size, int color) {
+        LinearLayout r = row();
+        r.addView(tv(amount, size, true, color));
+        gapH(r, 10);
+        r.addView(eyeBtn());
+        return r;
+    }
     String money(double v) {
-        if (privacyOn() && !balanceRevealed) return "৳••••";
+        if (balancesHidden()) return "৳••••";
         return Prefs.fmtBdt(this, v);
     }
     /** v1.9 Main Currency: a BDT total shown in the chosen main
@@ -622,13 +656,13 @@ public class MainActivity extends Activity {
     String moneyMain(double bdt) {
         String main = Prefs.currency(this);
         if ("BDT".equals(main)) return money(bdt);
-        if (privacyOn() && !balanceRevealed) return "•••• " + main;
+        if (balancesHidden()) return "•••• " + main;
         double r = rateFor(main);
         if (r <= 0) return money(bdt);
         return moneyCur(bdt / r, main);
     }
     String moneySigned(double v, String type) {
-        if (privacyOn() && !balanceRevealed)
+        if (balancesHidden())
             return ("income".equals(type) ? "+" : "expense".equals(type) ? "-" : "") + "৳••••";
         if ("income".equals(type)) return "+৳" + num(Math.abs(v));
         if ("expense".equals(type)) return "-৳" + num(Math.abs(v));
@@ -643,7 +677,7 @@ public class MainActivity extends Activity {
      *  must not collapse to 0.00). Privacy mode masks it too. */
     String moneyCur(double v, String cur) {
         if (cur == null || "BDT".equals(cur)) return money(v);
-        if (privacyOn() && !balanceRevealed)
+        if (balancesHidden())
             return "•••• " + cur;
         java.text.DecimalFormat df = new java.text.DecimalFormat("#,##0.########",
                 new java.text.DecimalFormatSymbols(Locale.US));
@@ -664,6 +698,27 @@ public class MainActivity extends Activity {
     String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
     String monthOf(String date) { return date != null && date.length() >= 7 ? date.substring(0, 7) : ""; }
     int monthStartDay() { int d = sp().getInt("month_start_day", 1); return d < 1 ? 1 : Math.min(d, 28); }
+    /** Week start day (Calendar constant 1=Sunday..7=Saturday),
+     *  chosen in Settings beside month start date. Default Sunday
+     *  (the previous behaviour); Bangladesh users often pick Saturday. */
+    int weekStartDay() {
+        int d = sp().getInt("week_start_day", Calendar.SUNDAY);
+        return d < 1 || d > 7 ? Calendar.SUNDAY : d;
+    }
+    String weekDayName(int dow, boolean full) {
+        String[] bnF = {"রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার"};
+        String[] bnS = {"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"};
+        String[] enF = {"Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"};
+        String[] enS = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        int i = Math.max(0, Math.min(6, dow - 1));
+        return bn() ? (full ? bnF[i] : bnS[i]) : (full ? enF[i] : enS[i]);
+    }
+    /** First date of the week containing iso, per weekStartDay(). */
+    String weekStartDate(String iso) {
+        int dow = calOf(iso).get(Calendar.DAY_OF_WEEK);
+        int offset = (dow - weekStartDay() + 7) % 7;
+        return addDays(iso, -offset);
+    }
     String thisMonth() {
         // With a salary-day month start (e.g. 25th), days before that day
         // still belong to the previous month's period.
@@ -2308,7 +2363,7 @@ public class MainActivity extends Activity {
         balTop.addView(monthPill);
         bal.addView(balTop);
         gap(bal, 4);
-        bal.addView(tv(moneyMain(totalBalanceBdt()), 34, true, heroDark));
+        bal.addView(balanceRow(moneyMain(totalBalanceBdt()), 34, heroDark), lpW());
         double savDiff = savings - (prevIncomeH - prevExpenseH);
         TextView diffChip = tv((savDiff >= 0 ? "▲ " : "▼ ")
                 + money(Math.abs(savDiff))
@@ -2324,11 +2379,7 @@ public class MainActivity extends Activity {
                     "⚠️ USD/USDT accounts are not included — set their rate in Settings."),
                     11.5f, false, Color.parseColor("#7C2D12")));
         }
-        bal.setOnClickListener(v -> {
-            if (privacyOn()) {
-                balanceRevealed = !balanceRevealed; render();
-            } else goRoot("accounts");
-        });
+bal.setOnClickListener(v -> goRoot("accounts"));
 
         // This Month: Income / Expense / Savings mini cards (mockup)
         LinearLayout tmHead = row();
@@ -3587,6 +3638,8 @@ public class MainActivity extends Activity {
             amtCol.addView(bvBdt);
         }
         line.addView(amtCol);
+        gapH(line, 8);
+        line.addView(eyeBtn());
         if (manage) {
             gapH(line, 6);
             line.addView(tv("›", 20, true, GOLD2));
@@ -3603,7 +3656,7 @@ public class MainActivity extends Activity {
         head.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
                 13, true, Color.parseColor("#5C4A12")));
         gap(head, 3);
-        head.addView(tv(moneyMain(totalBalanceBdt()), 32, true, Color.parseColor("#123524")));
+        head.addView(balanceRow(moneyMain(totalBalanceBdt()), 32, Color.parseColor("#123524")), lpW());
         gap(head, 4);
         head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
                 "Balances update automatically from your entries. Tap an account to edit or delete it."),
@@ -5239,16 +5292,16 @@ public class MainActivity extends Activity {
         double[] vals; String[] labels; String chartTitle;
         final String[] tapDates;
         if (analysisTab.equals("week")) {
-            chartTitle = t("📊 গত ৭ দিনের খরচ", "📊 Last 7 days' expense");
+            String wkStart = weekStartDate(today());
+            chartTitle = t("📊 এই সপ্তাহের খরচ (", "📊 This week's expense (")
+                    + weekDayName(weekStartDay(), false) + "–"
+                    + weekDayName(weekStartDay() % 7 + 1, false) + ")";
             vals = new double[7]; labels = new String[7]; tapDates = new String[7];
-            String[] wdBn = {"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"};
-            String[] wdEn = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
             for (int i = 0; i < 7; i++) {
-                String date = addDays(today(), i - 6);
+                String date = addDays(wkStart, i);
                 tapDates[i] = date;
                 vals[i] = db().sumBdt("expense", date, date);
-                int dow = calOf(date).get(Calendar.DAY_OF_WEEK) - 1;
-                labels[i] = bn() ? wdBn[dow] : wdEn[dow];
+                labels[i] = weekDayName(calOf(date).get(Calendar.DAY_OF_WEEK), false);
             }
         } else if (analysisTab.equals("year")) {
             chartTitle = t("📊 মাস অনুযায়ী খরচ (গত ১২ মাস)", "📊 Monthly expense (last 12 months)");
@@ -5289,7 +5342,8 @@ public class MainActivity extends Activity {
                 11.5f, false, MUTED));
         gap(chartCard, 8);
         BarChart chart = new BarChart(vals, labels);
-        chart.highlight = analysisTab.equals("week") ? 6
+        chart.highlight = analysisTab.equals("week")
+                ? (int) daysBetween(weekStartDate(today()), today())
                 : analysisTab.equals("month") ? dayOfMonth(today()) - 1 : 11;
         chart.onTap = idx -> {
             if (analysisTab.equals("year")) {
@@ -5459,9 +5513,9 @@ public class MainActivity extends Activity {
         root.addView(nav, lpW());
         gap(root, 11);
         LinearLayout c = card(root);
-        String[] wd = bn()
-                ? new String[]{"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"}
-                : new String[]{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        String[] wd = new String[7];
+        for (int i = 0; i < 7; i++)
+            wd[i] = weekDayName((weekStartDay() - 1 + i) % 7 + 1, false);
         LinearLayout head = row();
         for (String d : wd) {
             TextView v = tv(d, 11.5f, true, MUTED);
@@ -5474,7 +5528,8 @@ public class MainActivity extends Activity {
                 Db.parseDay(monthStart(calMonth)), Db.parseDay(monthEnd(calMonth)) + 86399999L);
         java.util.Map<Long, Double> dailyInc = db().dailyTotals("income",
                 Db.parseDay(monthStart(calMonth)), Db.parseDay(monthEnd(calMonth)) + 86399999L);
-        int firstDow = calOf(monthStart(calMonth)).get(Calendar.DAY_OF_WEEK) - 1;
+        int firstDow = (calOf(monthStart(calMonth)).get(Calendar.DAY_OF_WEEK)
+                - weekStartDay() + 7) % 7;
         int dim = daysInMonth(calMonth);
         int cells = firstDow + dim;
         int rows = (cells + 6) / 7;
@@ -6436,6 +6491,8 @@ public class MainActivity extends Activity {
         line.addView(mid, lpWeight());
         if (value != null && !value.isEmpty()) {
             line.addView(tv(value, 12.5f, true, GOLD));
+            gapH(line, 6);
+            line.addView(eyeBtn());
             gapH(line, 4);
         }
         line.addView(tv("›", 22, true, MUTED));
@@ -6480,10 +6537,14 @@ public class MainActivity extends Activity {
             mid.addView(tv("@" + Gold.username(this), 12.5f, true, GOLD2));
         if (!email.isEmpty()) mid.addView(tv("✉️ " + email, 12, false, MUTED));
         if (!phone.isEmpty()) mid.addView(tv("☎️ " + phone, 12, false, MUTED));
-        mid.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
+        LinearLayout balLine = row();
+        balLine.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
                 + money(db().sumBdt("expense", monthStart(month), monthEnd(month)))
                 + t(" • Balance ", " • Balance ") + money(totalBalanceBdt()),
-                12, true, ACCENT2));
+                12, true, ACCENT2), lpWeight());
+        gapH(balLine, 6);
+        balLine.addView(eyeBtn());
+        mid.addView(balLine, lpW());
         hr.addView(mid, lpWeight());
         head.addView(hr, lpW());
         gap(head, 12);
@@ -6650,10 +6711,8 @@ public class MainActivity extends Activity {
                                 totalSav * 100.0 / (goal * 12))))) + "%"
                 : t("লক্ষ্য বসান ›", "Set a goal ›");
         Runnable privacyTap = () -> {
-            if (privacyOn()) {
-                balanceRevealed = !balanceRevealed;
-                render();
-            } else go("savings");
+            if (balancesHidden()) toggleBalances();
+            else go("savings");
         };
         LinearLayout trio = row();
         trio.setGravity(Gravity.TOP);
@@ -7060,8 +7119,8 @@ public class MainActivity extends Activity {
                             }
                         }));
         toggleRow(sec, "🙈", t("গোপন Mode (Privacy Mode)", "Privacy Mode"),
-                t("Balance •••• হয়ে থাকবে, চাপ দিলে দেখা যাবে",
-                        "Balances hidden as ••••, tap to reveal"),
+                t("Balance •••• হয়ে থাকবে, পাশের 👁️ চোখে চাপ দিলে দেখা যাবে",
+                        "Balances hidden as ••••, tap the 👁️ eye to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
                     if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
@@ -7693,6 +7752,20 @@ public class MainActivity extends Activity {
                             render();
                             return null;
                         }));
+        settingRow(more, "🗓️", t("সপ্তাহ শুরুর দিন", "Week start day"),
+                t("সাপ্তাহিক Analysis ও Calendar এই দিন থেকে শুরু হবে",
+                        "Weekly analysis & calendar start from this day"),
+                weekDayName(weekStartDay(), true),
+                () -> {
+                    String[] days = new String[7];
+                    for (int i = 0; i < 7; i++) days[i] = weekDayName(i + 1, true);
+                    showPicker(t("সপ্তাহ কোন দিন থেকে শুরু হবে?",
+                                    "Which day does your week start?"),
+                            days, weekStartDay() - 1, idx -> {
+                                sp().edit().putInt("week_start_day", idx + 1).apply();
+                                render();
+                            });
+                });
         settingRow(more, "💱", t("প্রধান মুদ্রা (Main Currency)", "Main Currency"),
                 t("হিসাবের মূল মুদ্রা", "Base currency for totals"),
                 Prefs.currency(this),
@@ -7751,8 +7824,8 @@ public class MainActivity extends Activity {
                     render();
                 });
         toggleRow(more, "🙈", t("গোপন Mode (Balance লুকানো)", "Privacy mode (hide balance)"),
-                t("Balance •••• দেখাবে, Profile-এ চাপ দিলে দেখা যাবে",
-                        "Balances show as ••••; tap in Profile to reveal"),
+                t("Balance •••• দেখাবে, Balance-এর পাশের 👁️ চোখে চাপ দিলে দেখা যাবে",
+                        "Balances show as ••••; tap the 👁️ eye beside a balance to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
                     if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
@@ -8300,7 +8373,7 @@ public class MainActivity extends Activity {
         // weekly / monthly summary into in-app notifications (once each)
         if (!sp().getBoolean("remind_summary", true)) return;
         Calendar now = Calendar.getInstance();
-        String weekKey = now.get(Calendar.YEAR) + "-W" + now.get(Calendar.WEEK_OF_YEAR);
+        String weekKey = weekStartDate(today());
         if (!weekKey.equals(sp().getString("summary_week_done", ""))) {
             String from = addDays(today(), -7);
             double inc = db().sumBdt("income", from, today());
