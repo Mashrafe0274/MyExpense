@@ -695,9 +695,10 @@ public class MainActivity extends Activity {
         }
         render();
     }
-    /** Small eye icon beside a balance: 👁️ shown / 🙈 hidden, tap toggles. */
-    /** Small simple line-eye (not emoji): 36dp easy tap target, ~18dp icon. */
-    View eyeBtn() {
+    /** Small simple line-eye (not emoji): 36dp easy tap target, ~18dp icon.
+     *  This eye is the ONLY tap target that hides/shows balances. */
+    View eyeBtn() { return eyeBtn(GOLD2); }
+    View eyeBtn(final int eyeColor) {
         View e = new View(this) {
             @Override protected void onDraw(Canvas c) {
                 super.onDraw(c);
@@ -707,7 +708,7 @@ public class MainActivity extends Activity {
                 p.setStyle(Paint.Style.STROKE);
                 p.setStrokeWidth(dp(1.6f));
                 p.setStrokeCap(Paint.Cap.ROUND);
-                p.setColor(GOLD2);
+                p.setColor(eyeColor);
                 android.graphics.Path eye = new android.graphics.Path();
                 eye.moveTo(cx - w / 2, cy);
                 eye.quadTo(cx, cy - h, cx + w / 2, cy);
@@ -729,21 +730,14 @@ public class MainActivity extends Activity {
         e.setOnClickListener(v -> toggleBalances());
         return e;
     }
-    /** Balance amount; eye icon ONLY on Wallet balance (user correction
-     *  2026-12-30) — tapping it hides/shows balances across the whole app. */
+    /** Balance amount with an optional eye. Tapping the amount does
+     *  nothing; only the eye hides/shows balances (user correction
+     *  2026-12-30, reference-style total-value card). */
     LinearLayout balanceRow(String amount, float size, int color, boolean withEye) {
         LinearLayout r = row();
-        TextView amt = tv(amount, size, true, color);
-        r.addView(amt);
+        r.addView(tv(amount, size, true, color));
         if (withEye) {
             gapH(r, 6); r.addView(eyeBtn());
-            // Wallet Total Balance: tapping the amount itself (or the
-            // eye) toggles hide/show everywhere. Settings Privacy
-            // Mode stays as it is.
-            amt.setOnClickListener(v -> toggleBalances());
-            amt.setContentDescription(t("Balance লুকাতে/দেখাতে চাপ দিন",
-                    "Tap to hide/show balance"));
-            r.setOnClickListener(v -> toggleBalances());
         }
         return r;
     }
@@ -2420,6 +2414,302 @@ public class MainActivity extends Activity {
         }
         return false;
     }
+    /** Net BDT effect of each day's entries on the displayed total
+     *  (visible accounts only, current/cached FX rates). Income adds,
+     *  expense subtracts; a transfer between two visible accounts is
+     *  normally neutral, while a transfer to/from a hidden account or
+     *  a cross-currency conversion difference changes the shown total.
+     *  Opening balances are not entries, so they never invent PNL. */
+    HashMap<String, Double> dailyNetBdt() {
+        HashMap<Long, Db.Account> visible = new HashMap<>();
+        HashMap<Long, Double> rates = new HashMap<>();
+        for (Db.Account a : db().listAccounts()) {
+            if (a.hidden != 0) continue;
+            visible.put(a.id, a);
+            String cur = a.currency == null ? "BDT" : a.currency;
+            rates.put(a.id, "BDT".equals(cur) ? 1.0 : rateFor(cur));
+        }
+        HashMap<String, Double> out = new HashMap<>();
+        for (Db.Txn tx : db().listTxns()) {
+            String day = iso(tx.date);
+            if (day.isEmpty()) continue;
+            double effect = 0;
+            Db.Account src = visible.get(tx.accountId);
+            if ("transfer".equals(tx.type)) {
+                if (src != null && rates.get(src.id) > 0)
+                    effect -= txnDeltaOwn(tx, src) * rates.get(src.id);
+                Db.Account dst = visible.get(tx.toAccountId);
+                if (dst != null && rates.get(dst.id) > 0) {
+                    double received = tx.toAmount > 0 ? tx.toAmount
+                            : txnDeltaOwn(tx, dst);
+                    effect += received * rates.get(dst.id);
+                }
+            } else if (src != null && rates.get(src.id) > 0) {
+                double delta = txnDeltaOwn(tx, src) * rates.get(src.id);
+                effect += "income".equals(tx.type) ? delta : -delta;
+            }
+            if (effect != 0) out.put(day, out.getOrDefault(day, 0.0) + effect);
+        }
+        return out;
+    }
+    /** Entry amount in the account's own currency, matching Db's
+     *  accountBalance convention for foreign-currency entries. */
+    double txnDeltaOwn(Db.Txn tx, Db.Account a) {
+        String txCur = tx.currency == null ? "BDT" : tx.currency;
+        String acctCur = a.currency == null ? "BDT" : a.currency;
+        return txCur.equalsIgnoreCase(acctCur) ? tx.amount : txnBdt(tx);
+    }
+    /** End-of-day displayed totals for the last {@code days} days,
+     *  reconstructed from entry dates at current/cached FX rates.
+     *  The last point is exactly today's displayed total. */
+    double[] totalTrendBdt(double currentTotal,
+            HashMap<String, Double> dailyNet, int days) {
+        double[] values = new double[days];
+        String today = today();
+        for (int i = 0; i < days; i++) {
+            String day = addDays(today, i - (days - 1));
+            double after = 0;
+            for (HashMap.Entry<String, Double> e : dailyNet.entrySet())
+                if (e.getKey().compareTo(day) > 0
+                        && e.getKey().compareTo(today) <= 0)
+                    after += e.getValue();
+            values[i] = currentTotal - after;
+        }
+        return values;
+    }
+    /** Small yellow balance-trend sparkline (reference-style). When
+     *  balances are hidden it draws a flat muted line so the shape
+     *  cannot leak the hidden amounts. */
+    class SparklineView extends View {
+        final double[] vals;
+        final boolean hidden;
+        SparklineView(double[] vals, boolean hidden) {
+            super(MainActivity.this);
+            this.vals = vals;
+            this.hidden = hidden;
+            setLayoutParams(lp(dp(88), dp(44)));
+            setContentDescription(hidden
+                    ? t("Balance লুকানো আছে", "Balance hidden")
+                    : t("শেষ ১৪ দিনের মোট মূল্যের graph",
+                            "Total value trend, last 14 days"));
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            float left = dp(3), right = getWidth() - dp(3);
+            float top = dp(5), bottom = getHeight() - dp(5);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setStyle(Paint.Style.STROKE);
+            p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            if (hidden || vals == null || vals.length == 0) {
+                p.setColor(Color.parseColor("#7C8698"));
+                p.setStrokeWidth(dp(1.6f));
+                p.setPathEffect(new android.graphics.DashPathEffect(
+                        new float[]{dp(4), dp(4)}, 0));
+                float mid = (top + bottom) / 2f;
+                c.drawLine(left, mid, right, mid, p);
+                return;
+            }
+            double min = vals[0], max = vals[0];
+            for (double v : vals) {
+                min = Math.min(min, v);
+                max = Math.max(max, v);
+            }
+            double range = max - min;
+            android.graphics.Path line = new android.graphics.Path();
+            for (int i = 0; i < vals.length; i++) {
+                float x = vals.length == 1 ? right
+                        : left + (right - left) * i / (vals.length - 1f);
+                float y = range <= 0 ? (top + bottom) / 2f
+                        : (float) (bottom - (vals[i] - min) / range
+                                * (bottom - top));
+                if (i == 0) line.moveTo(x, y); else line.lineTo(x, y);
+            }
+            // Soft yellow wash under the line, then the yellow line itself.
+            android.graphics.Path fill = new android.graphics.Path(line);
+            fill.lineTo(right, bottom);
+            fill.lineTo(left, bottom);
+            fill.close();
+            Paint fp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            fp.setStyle(Paint.Style.FILL);
+            fp.setColor(Color.parseColor("#26FACC15"));
+            c.drawPath(fill, fp);
+            p.setColor(Color.parseColor("#FACC15"));
+            p.setStrokeWidth(dp(2f));
+            c.drawPath(line, p);
+        }
+    }
+    /** Reference-style amount: symbol + two decimals, converted from
+     *  BDT into the chosen display currency at its cached/live rate. */
+    String formatTotalValue(double bdt, String cur, boolean signed) {
+        double rate = "BDT".equals(cur) ? 1.0 : rateFor(cur);
+        double value = rate > 0 ? bdt / rate : bdt;
+        String sign = value < 0 ? "-" : signed ? "+" : "";
+        java.text.DecimalFormat df = new java.text.DecimalFormat(
+                "#,##0.00", new java.text.DecimalFormatSymbols(Locale.US));
+        String symbol;
+        switch (cur) {
+            case "BDT": symbol = "৳"; break;
+            case "USD": symbol = "$"; break;
+            case "USDT": symbol = "₮"; break;
+            case "EUR": symbol = "€"; break;
+            case "GBP": symbol = "£"; break;
+            case "INR": symbol = "₹"; break;
+            case "JPY": symbol = "¥"; break;
+            default: symbol = ""; break;
+        }
+        return sign + symbol + bnNum(df.format(Math.abs(value)));
+    }
+    /** Main-currency dropdown used by the total-value card and Settings.
+     *  Gold gating for non-free/custom currencies is unchanged. */
+    void pickMainCurrency() {
+        java.util.List<String> codes = new java.util.ArrayList<>();
+        for (CurrencyRates.Cur cc : CurrencyRates.list(this)) codes.add(cc.symbol);
+        String[] items = new String[codes.size() + 1];
+        for (int i = 0; i < codes.size(); i++) items[i] = codes.get(i);
+        items[codes.size()] = t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)");
+        showPicker(t("প্রধান মুদ্রা বেছে নিন", "Choose main currency"),
+                items, Math.max(0, codes.indexOf(Prefs.currency(this))), idx -> {
+                    if (idx == codes.size()) {
+                        if (!requireGold("নিজের বানানো currency/crypto",
+                                "Custom currencies/crypto")) return;
+                        inputDialogChecked(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
+                                        "✏️ Other — write the currency symbol"),
+                                "", false, val -> {
+                                    String sym = val.trim().toUpperCase(Locale.US);
+                                    if (sym.isEmpty())
+                                        return t("Symbol লিখুন।", "Enter a symbol.");
+                                    if (!codes.contains(sym))
+                                        CurrencyRates.add(this, sym, sym, "fiat", "");
+                                    sp().edit().putString("currency", sym).apply();
+                                    refreshRates(false);
+                                    render();
+                                    return null;
+                                });
+                    } else {
+                        String picked = codes.get(idx);
+                        if (!picked.equals(Prefs.currency(this))
+                                && !isGold() && !Gold.freeCurrency(picked)) {
+                            requireGold("সব currency/crypto (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)",
+                                    "All currencies/crypto (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)");
+                            return;
+                        }
+                        sp().edit().putString("currency", picked).apply();
+                        if (!"BDT".equals(picked) && rateFor(picked) <= 0)
+                            refreshRates(false);
+                        render();
+                    }
+                });
+    }
+    /** Reference-style total-value card shared by Home and Wallet:
+     *  "Est. Total Value" + eye, big amount + currency dropdown, and
+     *  "Today's PNL" (green when plus, red when minus) beside a small
+     *  yellow 14-day trend graph. Only the eye hides/shows balances;
+     *  tapping the amount itself does nothing. */
+    void addTotalValueCard(LinearLayout card) {
+        card.setBackground(gradBg(Color.parseColor("#1B2230"),
+                Color.parseColor("#101722"),
+                Color.parseColor("#2B3446"), 24));
+        pad(card, 18, 16, 18, 16);
+        final int white = Color.WHITE;
+        final int mutedOnDark = Color.parseColor("#AEB6C2");
+        final int green = Color.parseColor("#22C55E");
+        final int red = Color.parseColor("#F87171");
+
+        double total = totalBalanceBdt();
+        HashMap<String, Double> dailyNet = dailyNetBdt();
+        double pnl = dailyNet.getOrDefault(today(), 0.0);
+        double startOfDay = total - pnl;
+        boolean hidden = balancesHidden();
+
+        String chosen = Prefs.currency(this);
+        boolean rateMissing = !"BDT".equals(chosen) && rateFor(chosen) <= 0;
+        String shownCur = rateMissing ? "BDT" : chosen;
+        if (rateMissing && CurrencyRates.autoRefreshOn(this)
+                && CurrencyRates.isStale(this))
+            handler.postDelayed(() -> refreshRates(false), 400);
+
+        LinearLayout top = row();
+        top.addView(tv("Est. Total Value", 14, false, mutedOnDark));
+        gapH(top, 2);
+        top.addView(eyeBtn(mutedOnDark));
+        card.addView(top, lpW());
+
+        LinearLayout amountRow = row();
+        TextView amount = tv(hidden ? "••••••"
+                : formatTotalValue(total, shownCur, false), 34, true, white);
+        amount.setSingleLine(true);
+        amount.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        amountRow.addView(amount, lpWeight());
+        TextView curDrop = tv(shownCur + "  ▼", 16, true,
+                Color.parseColor("#D7DCE5"));
+        curDrop.setSingleLine(true);
+        pad(curDrop, 8, 8, 2, 8);
+        curDrop.setContentDescription(t("মুদ্রা বদলান", "Change currency"));
+        curDrop.setOnClickListener(v -> pickMainCurrency());
+        amountRow.addView(curDrop);
+        card.addView(amountRow, lpW());
+
+        gap(card, 8);
+        LinearLayout pnlRow = row();
+        LinearLayout pnlLeft = row();
+        TextView pnlLabel = tv("Today's PNL", 13.5f, false, mutedOnDark);
+        pnlLabel.setPaintFlags(pnlLabel.getPaintFlags()
+                | Paint.UNDERLINE_TEXT_FLAG);
+        pnlLabel.setSingleLine(true);
+        pnlLeft.addView(pnlLabel);
+        gapH(pnlLeft, 6);
+        String pnlText;
+        int pnlColor;
+        if (hidden) {
+            pnlText = "•••• (••%)";
+            pnlColor = mutedOnDark;
+        } else {
+            String pct;
+            if (startOfDay > 0) {
+                double p = pnl * 100.0 / startOfDay;
+                pct = (p < 0 ? "-" : "+") + bnNum(String.format(Locale.US,
+                        "%.2f", Math.abs(p))) + "%";
+            } else if (pnl == 0) {
+                pct = "+" + bnNum("0.00") + "%";
+            } else {
+                // No positive starting value: a percentage would be
+                // meaningless, so show the honest amount only.
+                pct = "—";
+            }
+            pnlText = formatTotalValue(pnl, shownCur, true)
+                    + " (" + pct + ")";
+            pnlColor = pnl >= 0 ? green : red;
+        }
+        TextView pnlValue = tv(pnlText, 13.5f, true, pnlColor);
+        pnlValue.setSingleLine(true);
+        pnlValue.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        pnlLeft.addView(pnlValue, lpWeight());
+        pnlLeft.addView(tv("›", 18, true, mutedOnDark));
+        pnlLeft.setContentDescription(t("আজকের হিসাব দেখুন",
+                "See today's entries"));
+        pnlLeft.setOnClickListener(v -> go("daytxns", today()));
+        pnlRow.addView(pnlLeft, lpWeight());
+        gapH(pnlRow, 8);
+        pnlRow.addView(new SparklineView(
+                totalTrendBdt(total, dailyNet, 14), hidden));
+        card.addView(pnlRow, lpW());
+
+        if (rateMissing) {
+            gap(card, 6);
+            card.addView(tv(t("⚠️ " + chosen
+                            + "-এর দাম এখনো আসেনি বলে BDT-তে দেখানো হচ্ছে।",
+                    "⚠️ " + chosen
+                            + " price has not loaded yet, so BDT is shown."),
+                    11.5f, false, Color.parseColor("#FBBF24")));
+        }
+        if (hasUnratedForeignAccount()) {
+            gap(card, 6);
+            card.addView(tv(t("⚠️ কোনো খাতার currency-র দাম আসেনি বলে সেটা মোটে যোগ হয়নি।",
+                    "⚠️ An account currency has no price yet, so it is not in the total."),
+                    11.5f, false, Color.parseColor("#FBBF24")));
+        }
+    }
     List<Db.Txn> sortedTxns(List<Db.Txn> in) {
         List<Db.Txn> list = new ArrayList<>(in);
         Collections.sort(list, (a, b) -> {
@@ -2611,42 +2901,14 @@ public class MainActivity extends Activity {
             return;
         }
 
-        // total balance — gold hero card (mockup), tap toggles privacy reveal
+        // Est. Total Value card (reference-style): eye, currency
+        // dropdown, Today's PNL and yellow trend graph. Only the eye
+        // hides/shows balances; tapping the amount does nothing.
         String prevMonthH = shiftMonth(month, -1);
         double prevIncomeH = db().sumBdt("income", monthStart(prevMonthH), monthEnd(prevMonthH));
         double prevExpenseH = db().sumBdt("expense", monthStart(prevMonthH), monthEnd(prevMonthH));
         LinearLayout bal = card(root);
-        bal.setBackground(goldBg(24));
-        int heroDark = Color.parseColor("#123524");
-        int heroMuted = Color.parseColor("#5C4A12");
-        LinearLayout balTop = row();
-        balTop.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
-                13, true, heroMuted), lpWeight());
-        TextView monthPill = tv(monthLabel(month), 11, true, heroDark);
-        monthPill.setBackground(roundBg(Color.parseColor("#33FFFFFF"),
-                Color.parseColor("#8A6D1F"), 999));
-        pad(monthPill, 9, 4, 9, 4);
-        balTop.addView(monthPill);
-        bal.addView(balTop);
-        gap(bal, 4);
-        bal.addView(balanceRow(moneyMain(totalBalanceBdt()), 34, heroDark, false), lpW());
-        double savDiff = savings - (prevIncomeH - prevExpenseH);
-        TextView diffChip = tv((savDiff >= 0 ? "▲ " : "▼ ")
-                + money(Math.abs(savDiff))
-                + t(" গত মাসের তুলনায় সঞ্চয়", " savings vs last month"),
-                11.5f, true, savDiff >= 0 ? Color.parseColor("#14532D") : RED);
-        diffChip.setBackground(roundBg(Color.parseColor("#33FFFFFF"), 0, 999));
-        pad(diffChip, 9, 4, 9, 4);
-        LinearLayout chipRow = row(); chipRow.addView(diffChip);
-        gap(bal, 6); bal.addView(chipRow, lpW());
-        if (hasUnratedForeignAccount()) {
-            gap(bal, 6);
-            bal.addView(tv(t("⚠️ USD/USDT খাতার Rate বসানো নেই বলে সেগুলো মোটে যোগ হয়নি। Settings থেকে Rate বসান।",
-                    "⚠️ USD/USDT accounts are not included — set their rate in Settings."),
-                    11.5f, false, Color.parseColor("#7C2D12")));
-        }
-bal.setOnClickListener(v -> goRoot("accounts"));
-
+        addTotalValueCard(bal);
         // This Month: Income / Expense / Savings mini cards (mockup)
         LinearLayout tmHead = row();
         LinearLayout.LayoutParams thp = lpW(); thp.bottomMargin = dp(8);
@@ -3947,28 +4209,23 @@ bal.setOnClickListener(v -> goRoot("accounts"));
     void screenAccounts(LinearLayout root) {
         List<Db.Account> accounts = db().listAccounts();
         LinearLayout head = card(root);
-        head.setBackground(goldBg(24));
-        head.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
-                13, true, Color.parseColor("#5C4A12")));
-        gap(head, 3);
-        head.addView(balanceRow(moneyMain(totalBalanceBdt()), 32, Color.parseColor("#123524"), true), lpW());
-        gap(head, 4);
-        head.addView(tv(t("Balance-এর অঙ্কে বা চোখের আইকনে চাপ দিলে লুকাবে/দেখাবে। প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
-                "Tap the balance amount or the eye icon to hide/show it. Balances update automatically from your entries. Tap an account to edit or delete it."),
-                12, false, Color.parseColor("#5C4A12")));
+        addTotalValueCard(head);
+        gap(head, 10);
+        head.addView(tv(t("শুধু চোখের আইকনে চাপ দিলে Balance লুকাবে/দেখাবে। প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
+                "Only the eye icon hides/shows balances. Balances update automatically from your entries. Tap an account to edit or delete it."),
+                12, false, Color.parseColor("#AEB6C2")));
         boolean hasForeign = false;
         for (Db.Account a : accounts) {
             String c2 = a.currency == null ? "BDT" : a.currency;
             if (!"BDT".equals(c2)) { hasForeign = true; break; }
         }
         if (hasForeign) {
-            gap(head, 4);
-            head.addView(tv(hasUnratedForeignAccount()
-                    ? t("⚠️ কোনো currency-র live দাম এখনো আসেনি — সেটা মোটে যোগ হয়নি। Currency পেজে Refresh করুন।",
-                            "⚠️ A currency price has not loaded yet — it is not in the total. Refresh on the Currencies page.")
-                    : t("💱 Dollar/crypto খাতা live দামে টাকায় বদলে মোটে যোগ করা হয়েছে।",
-                            "💱 Dollar/crypto accounts are converted at live prices into this total."),
-                    11.5f, true, Color.parseColor("#5C4A12")));
+            if (!hasUnratedForeignAccount()) {
+                gap(head, 4);
+                head.addView(tv(t("💱 Dollar/crypto খাতা live দামে টাকায় বদলে মোটে যোগ করা হয়েছে।",
+                        "💱 Dollar/crypto accounts are converted at live prices into this total."),
+                        11.5f, true, Color.parseColor("#D7DCE5")));
+            }
             if (CurrencyRates.autoRefreshOn(this) && CurrencyRates.isStale(this))
                 handler.postDelayed(() -> refreshRates(false), 400);
         }
@@ -8157,8 +8414,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                             }
                         }));
         toggleRow(sec, "🙈", t("গোপন Mode (Privacy Mode)", "Privacy Mode"),
-                t("Balance •••• হয়ে থাকবে, Wallet-এর চোখের icon-এ চাপ দিলে দেখা যাবে",
-                        "Balances hidden as ••••, tap the eye on Wallet balance to reveal"),
+                t("Balance •••• হয়ে থাকবে, Est. Total Value কার্ডের চোখের icon-এ চাপ দিলে দেখা যাবে",
+                        "Balances hidden as ••••; tap the eye on the Est. Total Value card to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
                     if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
@@ -8825,47 +9082,7 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 weeklyHolidaysLabel(), this::pickWeeklyHolidays);
         settingRow(more, "💱", t("প্রধান মুদ্রা (Main Currency)", "Main Currency"),
                 t("হিসাবের মূল মুদ্রা", "Base currency for totals"),
-                Prefs.currency(this),
-                () -> {
-                    java.util.List<String> codes = new java.util.ArrayList<>();
-                    for (CurrencyRates.Cur cc : CurrencyRates.list(this)) codes.add(cc.symbol);
-                    String[] items = new String[codes.size() + 1];
-                    for (int i = 0; i < codes.size(); i++) items[i] = codes.get(i);
-                    items[codes.size()] = t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)");
-                    showPicker(t("প্রধান মুদ্রা বেছে নিন", "Choose main currency"),
-                            items,
-                            Math.max(0, codes.indexOf(Prefs.currency(this))), idx -> {
-                                if (idx == codes.size()) {
-                                    if (!requireGold("নিজের বানানো currency/crypto",
-                                            "Custom currencies/crypto")) return;
-                                    inputDialogChecked(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
-                                                    "✏️ Other — write the currency symbol"),
-                                            "", false, val -> {
-                                                String sym = val.trim().toUpperCase(Locale.US);
-                                                if (sym.isEmpty())
-                                                    return t("Symbol লিখুন।", "Enter a symbol.");
-                                                if (!codes.contains(sym))
-                                                    CurrencyRates.add(this, sym, sym, "fiat", "");
-                                                sp().edit().putString("currency", sym).apply();
-                                                refreshRates(false);
-                                                render();
-                                                return null;
-                                            });
-                                } else {
-                                    String picked = codes.get(idx);
-                                    if (!picked.equals(Prefs.currency(this))
-                                            && !isGold() && !Gold.freeCurrency(picked)) {
-                                        requireGold("সব currency/crypto (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)",
-                                                "All currencies/crypto (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)");
-                                        return;
-                                    }
-                                    sp().edit().putString("currency", picked).apply();
-                                    if (!"BDT".equals(picked) && rateFor(picked) <= 0)
-                                        refreshRates(false);
-                                    render();
-                                }
-                            });
-                });
+                Prefs.currency(this), this::pickMainCurrency);
         toggleRow(more, "🔢", t("English সংখ্যা", "English digits"),
                 t("বাংলা মোডেও 123 সংখ্যা দেখাবে", "Show 123 digits even in Bangla mode"),
                 sp().getBoolean("digits_en", false), () -> {
@@ -8881,8 +9098,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                     render();
                 });
         toggleRow(more, "🙈", t("গোপন Mode (Balance লুকানো)", "Privacy mode (hide balance)"),
-                t("Balance •••• দেখাবে, Balance-এর পাশের 👁️ চোখে চাপ দিলে দেখা যাবে",
-                        "Balances show as ••••; tap the 👁️ eye beside a balance to reveal"),
+                t("Balance •••• দেখাবে, Est. Total Value কার্ডের চোখের icon-এ চাপ দিলে দেখা যাবে",
+                        "Balances show as ••••; tap the eye on the Est. Total Value card to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
                     if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
@@ -9554,8 +9771,8 @@ bal.setOnClickListener(v -> goRoot("accounts"));
                 t("Calculator keypad, বেতন/ATM/ধার preset, 👑 রসিদের ছবি ও Voice দিয়ে পরিমাণ",
                         "Calculator keypad, salary/ATM/loan presets, 👑 receipt photo & voice amount"), "add");
         featureRow(c, "👛", t("হিসাবের খাতা (Accounts / My Wallet)", "Accounts / My Wallet"),
-                t("নগদ, ব্যাংক, মোবাইল ব্যাংকিং, ডিজিটাল এক্সচেঞ্জ, কার্ড, ওয়ালেট — আলাদা ব্যালেন্স, মোট Balance টাকায়",
-                        "Cash, bank, mobile banking, digital exchange, card, wallet — separate balances, total in BDT"), "accounts");
+                t("নগদ, ব্যাংক, মোবাইল ব্যাংকিং, ডিজিটাল এক্সচেঞ্জ, কার্ড, ওয়ালেট — Est. Total Value, মুদ্রা dropdown, আজকের entry থেকে Today's PNL আর হলুদ trend graph",
+                        "Cash, bank, mobile banking, digital exchange, card, wallet — Est. Total Value, currency dropdown, Today's PNL from today's entries and a yellow trend graph"), "accounts");
         featureRow(c, "🏦", t("বাংলাদেশের সব ব্যাংকের তালিকা", "All Bangladesh banks list"),
                 t("সরকারি-বেসরকারি-ইসলামী-বিদেশি ৫৯ ব্যাংক, বাংলা/English search, আসল logo-সহ বেছে নিন",
                         "59 government/private/Islamic/foreign banks, Bangla/English search, real logos"), "accounts");
