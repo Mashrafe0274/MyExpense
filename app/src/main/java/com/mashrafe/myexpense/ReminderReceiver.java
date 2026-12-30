@@ -132,16 +132,32 @@ public class ReminderReceiver extends BroadcastReceiver {
         return c.getTimeInMillis();
     }
 
+    /** True when exact alarms are allowed (always pre-Android 12). */
+    public static boolean canExact(Context ctx){
+        if(Build.VERSION.SDK_INT<31) return true;
+        try{
+            AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
+            return am!=null&&am.canScheduleExactAlarms();
+        }catch(Exception e){ return false; }
+    }
     private static void arm(AlarmManager am,Context ctx,int req,
                             String kind,long when,long forDay){
         PendingIntent pi=pending(ctx,req,kind,forDay);
+        // Exact when the user granted SCHEDULE_EXACT_ALARM (bill and
+        // summary reminders then fire on the minute, even in Doze);
+        // otherwise the previous Doze-exempt inexact alarm, which may
+        // batch a few minutes. Either way the reminder still comes.
         try{
-            // Doze-exempt one-shot; still inexact (may batch a few
-            // minutes) so no exact-alarm permission is needed.
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+            if(canExact(ctx))
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+            else
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
         }catch(Exception e){
-            try{ am.set(AlarmManager.RTC_WAKEUP,when,pi); }
-            catch(Exception ignored){}
+            try{ am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi); }
+            catch(Exception e2){
+                try{ am.set(AlarmManager.RTC_WAKEUP,when,pi); }
+                catch(Exception ignored){}
+            }
         }
     }
 

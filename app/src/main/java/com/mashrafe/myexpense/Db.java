@@ -567,6 +567,71 @@ public class Db {
         return out;
     }
 
+
+    // ---------------- history pagination (v3.7) ----------------
+    private String[] historyWhere(String q,String type,String fromDay,
+            String toDay,List<String> args){
+        StringBuilder w=new StringBuilder(" WHERE 1=1");
+        if(fromDay!=null&&!fromDay.isEmpty()){
+            w.append(" AND t.date>=?"); args.add(String.valueOf(parseDay(fromDay)));
+        }
+        if(toDay!=null&&!toDay.isEmpty()){
+            long to=parseDay(toDay);
+            w.append(" AND t.date<=?");
+            args.add(String.valueOf(to<=0?Long.MAX_VALUE:to+24L*60*60*1000-1));
+        }
+        if(type!=null&&!type.isEmpty()&&!"all".equals(type)){
+            w.append(" AND t.type=?"); args.add(type);
+        }
+        String raw=q==null?"":q.trim();
+        if(!raw.isEmpty()){
+            String like="%"+raw.replace("\\","\\\\")
+                    .replace("%","\\%").replace("_","\\_")+"%";
+            w.append(" AND (t.note LIKE ? ESCAPE '\\' OR t.member LIKE ? ESCAPE '\\'"
+                    +" OR t.currency LIKE ? ESCAPE '\\' OR t.type LIKE ? ESCAPE '\\'"
+                    +" OR cat.name LIKE ? ESCAPE '\\' OR acc.name LIKE ? ESCAPE '\\')");
+            for(int i=0;i<6;i++) args.add(like);
+        }
+        return new String[]{w.toString()};
+    }
+    /** One page of History (newest first) without loading all entries. */
+    public synchronized List<Txn> historyPage(String q,String type,
+            String fromDay,String toDay,int limit,int offset){
+        List<Txn> out=new ArrayList<>();
+        List<String> args=new ArrayList<>();
+        String where=historyWhere(q,type,fromDay,toDay,args)[0];
+        args.add(String.valueOf(Math.max(1,limit)));
+        args.add(String.valueOf(Math.max(0,offset)));
+        String cols="t.id,t.type,t.amount,t.rate,t.currency,t.account_id,"
+                +"t.to_account_id,t.category_id,t.date,t.note,t.member,t.receipt,"
+                +"t.to_amount,t.to_currency";
+        try(Cursor c=db().rawQuery("SELECT "+cols+" FROM txns t"
+                +" LEFT JOIN categories cat ON cat.id=t.category_id"
+                +" LEFT JOIN accounts acc ON acc.id=t.account_id"+where
+                +" ORDER BY t.date DESC,t.id DESC LIMIT ? OFFSET ?",
+                args.toArray(new String[0]))){
+            while(c.moveToNext()) out.add(readTxn(c));
+        }
+        return out;
+    }
+    /** {count, incomeBdt, expenseBdt} for the whole filtered History,
+     *  computed in SQL so pagination never changes the totals. */
+    public synchronized double[] historyStats(String q,String type,
+            String fromDay,String toDay){
+        List<String> args=new ArrayList<>();
+        String where=historyWhere(q,type,fromDay,toDay,args)[0];
+        String sql="SELECT COUNT(*),"
+                +"COALESCE(SUM(CASE WHEN t.type='income' THEN t.amount*("+RATE_SQL+") ELSE 0 END),0),"
+                +"COALESCE(SUM(CASE WHEN t.type='expense' THEN t.amount*("+RATE_SQL+") ELSE 0 END),0)"
+                +" FROM txns t"
+                +" LEFT JOIN categories cat ON cat.id=t.category_id"
+                +" LEFT JOIN accounts acc ON acc.id=t.account_id"+where;
+        try(Cursor c=db().rawQuery(sql,args.toArray(new String[0]))){
+            if(c.moveToFirst()) return new double[]{c.getDouble(0),c.getDouble(1),c.getDouble(2)};
+        }
+        return new double[]{0,0,0};
+    }
+
     // ---------------- balances & sums ----------------
     /** Amount of txn t expressed in acctCurrency (see class doc). */
     private static double inAccountCurrency(Txn t,String acctCurrency){

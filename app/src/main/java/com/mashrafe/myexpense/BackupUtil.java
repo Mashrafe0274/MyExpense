@@ -75,9 +75,9 @@ public class BackupUtil {
 
     // Size limits: a backup must never exhaust memory on restore.
     static final int MAX_BACKUP_BYTES=128*1024*1024;
-    private static final int MAX_RECEIPTS=200;
-    private static final long MAX_RECEIPT_BYTES=8L*1024*1024;
-    private static final long MAX_RECEIPTS_TOTAL=32L*1024*1024;
+    private static final int MAX_RECEIPTS=1000;
+    private static final long MAX_RECEIPT_BYTES=16L*1024*1024;
+    private static final long MAX_RECEIPTS_TOTAL=64L*1024*1024;
     private static final Object IMPORT_LOCK=new Object();
 
     // ---------------- backup JSON ----------------
@@ -214,6 +214,13 @@ public class BackupUtil {
             }
             root.put("receipts",receipts);
             if(omitted>0) root.put("receiptsOmitted",omitted);
+            // Remember for the UI: receipts that could not be embedded
+            // must NEVER be dropped silently — export/auto-backup
+            // screens warn with this count (v3.7).
+            Prefs.sp(ctx).edit()
+                    .putInt("backup_receipts_omitted",omitted)
+                    .putLong("backup_receipts_omitted_at",
+                            System.currentTimeMillis()).apply();
             if(photoPath!=null&&receipts.has(photoPath))
                 root.put("profilePhoto",photoPath);
             return root.toString();
@@ -355,7 +362,7 @@ public class BackupUtil {
 
     public static class Summary{
         public long exportedAt; public int accounts,categories,txns,
-                budgets,recurring,goals,debts;
+                budgets,recurring,goals,debts,receiptsOmitted;
     }
     /** @return error key (not shown raw to the user), or null when the
      *  backup is strictly valid: data sections (Db strict rules —
@@ -546,6 +553,7 @@ public class BackupUtil {
             s.recurring=body.optJSONArray("recurring")==null?0:body.optJSONArray("recurring").length();
             s.goals=body.optJSONArray("goals")==null?0:body.optJSONArray("goals").length();
             s.debts=body.optJSONArray("debts")==null?0:body.optJSONArray("debts").length();
+            s.receiptsOmitted=Math.max(0,root.optInt("receiptsOmitted",0));
         }catch(Exception ignored){}
         return s;
     }
@@ -1037,6 +1045,10 @@ public class BackupUtil {
         if(last<=0||last>now) return true; // never, or clock moved back
         return now-last>=autoBackupIntervalDays(ctx)*24L*60*60*1000;
     }
+    /** Receipts left out of the most recent backup build (0 = all in). */
+    public static int lastReceiptsOmitted(Context ctx){
+        return Math.max(0,Prefs.safeInt(ctx,"backup_receipts_omitted",0));
+    }
     public static boolean autoBackupNeedsAttention(Context ctx){
         if(Prefs.safeBoolean(ctx,K_ATTENTION,false)) return true;
         // Enabled with a folder whose permission was revoked needs
@@ -1139,6 +1151,15 @@ public class BackupUtil {
                 Prefs.sp(ctx).edit()
                         .putLong(K_LAST,System.currentTimeMillis()).commit();
                 clearAutoBackupFailure(ctx);
+                int omittedReceipts=lastReceiptsOmitted(ctx);
+                if(omittedReceipts>0){
+                    // Backup written, but some receipt photos did not
+                    // fit — surface it instead of silently dropping.
+                    Prefs.sp(ctx).edit().putBoolean(K_ATTENTION,true)
+                            .putString(K_ERROR,omittedReceipts
+                                    +" receipt photo(s) did not fit in backup")
+                            .apply();
+                }
                 if(!pruned){
                     // Backup itself succeeded; surface prune trouble
                     // without counting it as a backup failure.

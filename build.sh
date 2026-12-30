@@ -69,14 +69,12 @@ for d in "${DEX_FILES[@]}"; do
 done
 
 echo "== sign (existing keystore only — signature continuity) =="
-# WARNING / assessed risk: debug.keystore is committed to the repo
-# with the well-known password "android", so anyone with the repo
-# can sign an APK with this app's signature. Rotating/removing it
-# here would BREAK in-place updates for every installed copy
-# (signature mismatch -> uninstall required -> data loss, backup is
-# off), so it is deliberately kept. A real fix needs a planned
-# migration (new release key + signing-key lineage, or a one-time
-# reinstall) decided by the owner — never a silent swap in build.sh.
+# debug.keystore is LOCAL ONLY since v3.7 (gitignored, untracked):
+# the repo no longer carries the signing key. The owner must keep
+# the file safely — it is the same key installed copies trust, and
+# rotating it would BREAK in-place updates (signature mismatch ->
+# uninstall required -> data loss, backup is off). Never a silent
+# swap in build.sh; a key change needs a planned owner migration.
 # Therefore: if the keystore is missing, FAIL instead of silently
 # generating a new key whose APKs cannot update installed copies.
 # Set ALLOW_NEW_KEYSTORE=1 only for a deliberate, understood reset.

@@ -2,6 +2,8 @@ package com.mashrafe.myexpense;
 
 import android.content.Context;
 import android.content.SharedPreferences;
+import android.provider.Settings;
+import android.os.SystemClock;
 
 import java.nio.charset.StandardCharsets;
 import java.util.Locale;
@@ -183,7 +185,80 @@ public class Gold {
         return matches(expectedCode(email), code);
     }
 
+    /** Hash of this device's Android ID (never the raw ID). Gold
+     *  activation is bound to the device it was activated on, so a
+     *  copied prefs file does not carry Gold to another phone; the
+     *  owner can simply re-enter the same code on the new phone. */
+    private static String deviceTag(Context c){
+        try{
+            String id=Settings.Secure.getString(c.getContentResolver(),
+                    Settings.Secure.ANDROID_ID);
+            if(id==null||id.isEmpty()) return "";
+            java.security.MessageDigest md=
+                    java.security.MessageDigest.getInstance("SHA-256");
+            byte[] h=md.digest(("myexpense-device:"+id)
+                    .getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb=new StringBuilder();
+            for(int i=0;i<8;i++) sb.append(String.format("%02x",h[i]));
+            return sb.toString();
+        }catch(Exception e){ return ""; }
+    }
+    /** True if stored activation belongs to this device. Activations
+     *  from before v3.7 have no tag: bind them to this device once
+     *  (so existing Gold keeps working) and enforce from then on. */
+    private static boolean deviceOk(Context c){
+        String tag=deviceTag(c);
+        if(tag.isEmpty()) return true; // cannot identify: do not punish
+        String stored=Prefs.safeString(c,"gold_device","");
+        if(stored.isEmpty()){
+            Prefs.sp(c).edit().putString("gold_device",tag).apply();
+            return true;
+        }
+        return stored.equals(tag);
+    }
+    /** Wrong-code lockout: 5 failures -> 30s, doubling to 15 min.
+     *  Persisted with elapsed-realtime anchor so clock changes do
+     *  not shorten it within the same boot. */
+    public static long activationLockMillis(Context c){
+        long until=Prefs.safeLong(c,"gold_lock_until_elapsed",0);
+        long boot=Prefs.safeLong(c,"gold_lock_boot",-1);
+        long curBoot=-1;
+        try{ curBoot=Settings.Global.getLong(c.getContentResolver(),
+                Settings.Global.BOOT_COUNT,-1); }catch(Exception ignored){}
+        if(boot>=0&&curBoot>=0&&boot!=curBoot){
+            // Rebooted: fall back to wall-clock lock end.
+            long wallUntil=Prefs.safeLong(c,"gold_lock_until_wall",0);
+            return Math.max(0,wallUntil-System.currentTimeMillis());
+        }
+        return Math.max(0,until-SystemClock.elapsedRealtime());
+    }
+    private static void noteActivationFailure(Context c){
+        int fails=(int)Prefs.safeLong(c,"gold_fail_count",0)+1;
+        SharedPreferences.Editor ed=Prefs.sp(c).edit()
+                .putLong("gold_fail_count",fails);
+        if(fails>=5){
+            long lockMs=Math.min(15L*60*1000,
+                    30_000L<<(Math.min(5,fails-5)));
+            long curBoot=-1;
+            try{ curBoot=Settings.Global.getLong(c.getContentResolver(),
+                    Settings.Global.BOOT_COUNT,-1); }catch(Exception ignored){}
+            ed.putLong("gold_lock_until_elapsed",
+                    SystemClock.elapsedRealtime()+lockMs)
+              .putLong("gold_lock_until_wall",
+                    System.currentTimeMillis()+lockMs)
+              .putLong("gold_lock_boot",curBoot);
+        }
+        ed.commit();
+    }
+    private static void noteActivationSuccess(Context c){
+        Prefs.sp(c).edit().remove("gold_fail_count")
+                .remove("gold_lock_until_elapsed")
+                .remove("gold_lock_until_wall")
+                .remove("gold_lock_boot").commit();
+    }
+
     public static boolean isGold(Context c) {
+        if(!deviceOk(c)) return false;
         SharedPreferences sp = Prefs.sp(c);
         String gu = normalizeUsername(Prefs.safeString(c, "gold_username", ""));
         String code = Prefs.safeString(c, "gold_code", "");
@@ -252,29 +327,35 @@ public class Gold {
 
     /** Activate only if code matches this exact username (and not revoked). */
     public static boolean activateUsername(Context c, String username, String code) {
+        if (activationLockMillis(c) > 0) return false;
         String u = normalizeUsername(username);
-        if (!validUsername(u) || isRevoked(u)) return false;
-        if (codeExpiryDays(u, code) < effectiveToday(c)) return false; // wrong or expired
+        if (!validUsername(u) || isRevoked(u)) { noteActivationFailure(c); return false; }
+        if (codeExpiryDays(u, code) < effectiveToday(c)) { noteActivationFailure(c); return false; } // wrong or expired
+        noteActivationSuccess(c);
         // commit(), not apply(): activation must survive an immediate
         // process death, and failure must be reported, not hidden.
         return Prefs.sp(c).edit()
                 .putString("gold_username", u)
                 .putString("username", u)
                 .putString("gold_code", normalizeCode(code))
+                .putString("gold_device", deviceTag(c))
                 .remove("gold_email")
                 .commit();
     }
 
     /** Legacy: activate only if code matches this exact email. */
     public static boolean activate(Context c, String email, String code) {
-        if (isRevoked(Prefs.safeString(c, "username", ""))) return false;
+        if (activationLockMillis(c) > 0) return false;
+        if (isRevoked(Prefs.safeString(c, "username", ""))) { noteActivationFailure(c); return false; }
         if (isRevoked(Prefs.safeString(c, "gold_revoked_username", "")))
-            return false;
-        if (isRevokedEmail(email)) return false;
-        if (!codeMatches(email, code)) return false;
+            { noteActivationFailure(c); return false; }
+        if (isRevokedEmail(email)) { noteActivationFailure(c); return false; }
+        if (!codeMatches(email, code)) { noteActivationFailure(c); return false; }
+        noteActivationSuccess(c);
         return Prefs.sp(c).edit()
                 .putString("gold_email", normalizeEmail(email))
                 .putString("gold_code", normalizeCode(code))
+                .putString("gold_device", deviceTag(c))
                 .commit();
     }
 
@@ -284,7 +365,7 @@ public class Gold {
         // legacy-email path cannot resurrect Gold afterwards.
         SharedPreferences.Editor ed = Prefs.sp(c).edit()
                 .remove("gold_email").remove("gold_username")
-                .remove("gold_code");
+                .remove("gold_code").remove("gold_device");
         String u = username(c);
         if (isRevoked(u)) ed.putString("gold_revoked_username", u);
         ed.commit();

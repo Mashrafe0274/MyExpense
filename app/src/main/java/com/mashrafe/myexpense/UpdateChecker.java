@@ -568,7 +568,10 @@ public class UpdateChecker {
         // re-arms the next cycle. Still inexact (no exact-alarm
         // permission needed); Android may batch it a little.
         try{
-            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+            if(ReminderReceiver.canExact(ctx))
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+            else
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
         }catch(Exception e){
             try{ am.set(AlarmManager.RTC_WAKEUP,when,pi); }
             catch(Exception ignored){ return; }

@@ -143,6 +143,7 @@ public class MainActivity extends Activity {
 
     // ---------- per-screen state ----------
     String histQuery = "", histFilter = "all", histMonth = "";
+    int histShown = 100; // history page size (v3.7 pagination)
     String analysisTab = "month";            // week | month | year
     String budgetMonth = "", calMonth = "", reportMonth = "";
     // Add/Edit transaction draft
@@ -5419,7 +5420,7 @@ public class MainActivity extends Activity {
         searchRow.addView(searchEt, lpWeight());
         gapH(searchRow, 8);
         Button searchBtn = btn(t("খুঁজুন", "Search"), true);
-        Runnable doSearch = () -> { histQuery = searchEt.getText().toString().trim(); render(); };
+        Runnable doSearch = () -> { histQuery = searchEt.getText().toString().trim(); histShown = 100; render(); };
         searchBtn.setOnClickListener(v -> doSearch.run());
         searchEt.setOnEditorActionListener((v, actionId, ev) -> {
             if (actionId == EditorInfo.IME_ACTION_SEARCH) { doSearch.run(); return true; }
@@ -5437,7 +5438,7 @@ public class MainActivity extends Activity {
             Button b = btn(cd[1], cd[0].equals(histFilter));
             b.setTextSize(ts(12.5f));
             final String f = cd[0];
-            b.setOnClickListener(v -> { histFilter = f; render(); });
+            b.setOnClickListener(v -> { histFilter = f; histShown = 100; render(); });
             chips.addView(b, lpWeight());
             if (!cd[0].equals("transfer")) gapH(chips, 6);
         }
@@ -5446,44 +5447,34 @@ public class MainActivity extends Activity {
         LinearLayout monthRow = row();
         Button allMonths = btn(t("সব মাস", "All months"), histMonth.isEmpty());
         allMonths.setTextSize(ts(12.5f));
-        allMonths.setOnClickListener(v -> { histMonth = ""; render(); });
+        allMonths.setOnClickListener(v -> { histMonth = ""; histShown = 100; render(); });
         monthRow.addView(allMonths, lpWeight());
         gapH(monthRow, 6);
         String shownMonth = histMonth.isEmpty() ? thisMonth() : histMonth;
         Button prev = btn("‹", false);
-        prev.setOnClickListener(v -> { histMonth = shiftMonth(shownMonth, -1); render(); });
+        prev.setOnClickListener(v -> { histMonth = shiftMonth(shownMonth, -1); histShown = 100; render(); });
         monthRow.addView(prev);
         gapH(monthRow, 6);
         Button thisM = btn(monthLabel(shownMonth), !histMonth.isEmpty());
         thisM.setTextSize(ts(12.5f));
-        thisM.setOnClickListener(v -> { histMonth = shownMonth; render(); });
+        thisM.setOnClickListener(v -> { histMonth = shownMonth; histShown = 100; render(); });
         monthRow.addView(thisM, lpWeight());
         gapH(monthRow, 6);
         Button next = btn("›", false);
-        next.setOnClickListener(v -> { histMonth = shiftMonth(shownMonth, 1); render(); });
+        next.setOnClickListener(v -> { histMonth = shiftMonth(shownMonth, 1); histShown = 100; render(); });
         monthRow.addView(next);
         sc.addView(monthRow, lpW());
 
-        List<Db.Txn> txns;
-        if (!histQuery.isEmpty()) txns = literalSearchFilter(sortedTxns(db().searchTxns(histQuery)), histQuery);
-        else if (!histMonth.isEmpty())
-            txns = sortedTxns(db().listTxns(monthStart(histMonth), monthEnd(histMonth)));
-        else txns = sortedTxns(db().listTxns("2000-01-01", "2100-12-31"));
-        List<Db.Txn> filtered = new ArrayList<>();
-        double sumIn = 0, sumOut = 0;
-        for (Db.Txn tx : txns) {
-            if (!histFilter.equals("all") && !histFilter.equals(tx.type)) continue;
-            if (!histMonth.isEmpty()) {
-                String d = iso(tx.date);
-                // Salary-day months spill into the next calendar
-                // month — filter by the period, not the label.
-                if (d.compareTo(monthStart(histMonth)) < 0
-                        || d.compareTo(monthEnd(histMonth)) > 0) continue;
-            }
-            filtered.add(tx);
-            if ("income".equals(tx.type)) sumIn += txnBdt(tx);
-            if ("expense".equals(tx.type)) sumOut += txnBdt(tx);
-        }
+        // v3.7 pagination: totals come from SQL aggregates and only
+        // one page of entries is loaded/rendered, however large the
+        // history grows. "Show more" loads the next page.
+        String fromDay = histMonth.isEmpty() ? "" : monthStart(histMonth);
+        String toDay = histMonth.isEmpty() ? "" : monthEnd(histMonth);
+        double[] stats = db().historyStats(histQuery, histFilter, fromDay, toDay);
+        int totalCount = (int) stats[0];
+        double sumIn = stats[1], sumOut = stats[2];
+        List<Db.Txn> filtered = db().historyPage(histQuery, histFilter,
+                fromDay, toDay, histShown, 0);
         LinearLayout sum = card(root);
         LinearLayout sumRow = row();
         sumRow.addView(statBox(t("💚 মোট আয়", "💚 Income"), moneyMain(sumIn), ACCENT2), lpWeight());
@@ -5491,7 +5482,7 @@ public class MainActivity extends Activity {
         sumRow.addView(statBox(t("🔴 মোট খরচ", "🔴 Expense"), moneyMain(sumOut), RED), lpWeight());
         gapH(sumRow, 8);
         sumRow.addView(statBox(t("🧾 হিসাব সংখ্যা", "🧾 Entries"),
-                bnNum(String.valueOf(filtered.size())), TEXT), lpWeight());
+                bnNum(String.valueOf(totalCount)), TEXT), lpWeight());
         sum.addView(sumRow, lpW());
 
         if (filtered.isEmpty()) {
@@ -5505,19 +5496,18 @@ public class MainActivity extends Activity {
                     t("➕ নতুন হিসাব", "➕ Add Entry"), () -> openAdd("expense", 0));
             return;
         }
-        // Precompute day sums once (was O(n^2) over the list).
+        // Day totals from SQL per shown day (full day, not just page).
         HashMap<String, double[]> daySums = new HashMap<>();
         for (Db.Txn tx : filtered) {
-            double[] a = daySums.computeIfAbsent(iso(tx.date),
-                    k -> new double[2]);
-            if ("income".equals(tx.type)) a[0] += txnBdt(tx);
-            if ("expense".equals(tx.type)) a[1] += txnBdt(tx);
+            String d = iso(tx.date);
+            if (!daySums.containsKey(d))
+                daySums.put(d, new double[]{
+                        db().sumBdt("income", d, d),
+                        db().sumBdt("expense", d, d)});
         }
         String lastDate = "";
         LinearLayout dayCard = null;
-        int shown = 0;
         for (Db.Txn tx : filtered) {
-            if (shown >= 300) break;
             if (!iso(tx.date).equals(lastDate)) {
                 lastDate = iso(tx.date);
                 dayCard = card(root);
@@ -5535,15 +5525,17 @@ public class MainActivity extends Activity {
                 divider(dayCard);
             }
             txnRow(dayCard, tx, false);
-            shown++;
         }
-        if (filtered.size() > shown) {
-            TextView more = tv(t("আরও ", "And ") + bnNum(String.valueOf(filtered.size() - shown))
-                    + t("টি হিসাব আছে — মাস বা খোঁজা দিয়ে ছোট করে দেখুন।",
-                            " more entries — narrow by month or search."),
-                    12, false, MUTED);
-            more.setGravity(Gravity.CENTER);
-            root.addView(more);
+        if (totalCount > filtered.size()) {
+            LinearLayout moreCard = card(root);
+            moreCard.addView(tv(t("আরও ", "And ")
+                    + bnNum(String.valueOf(totalCount - filtered.size()))
+                    + t("টি হিসাব আছে।", " more entries."),
+                    12.5f, false, MUTED));
+            gap(moreCard, 8);
+            Button moreBtn = btn(t("⬇️ আরও দেখুন", "⬇️ Show more"), true);
+            moreBtn.setOnClickListener(v -> { histShown += 100; render(); });
+            moreCard.addView(moreBtn, lpW());
         }
     }
     void screenDayTxns(LinearLayout root, String date) {
@@ -5654,6 +5646,7 @@ public class MainActivity extends Activity {
         histQuery = "";
         histFilter = "all";
         histMonth = "";
+        histShown = 100;
         tabScroll.remove("history|");
         goRoot("history");
     }
@@ -11612,6 +11605,33 @@ public class MainActivity extends Activity {
                     try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
                     render();
                 });
+        // Exact-alarm permission (Android 12+): reminders on the minute.
+        boolean exactOk = ReminderReceiver.canExact(this);
+        settingRow(rem, "⏰", t("ঠিক সময়ে Reminder (Exact Alarm)",
+                        "On-time reminders (exact alarm)"),
+                exactOk
+                        ? t("চালু আছে ✓ বিল ও সারাংশ ঠিক সময়েই আসবে",
+                                "On ✓ bills & summary arrive exactly on time")
+                        : t("বন্ধ আছে — Reminder কয়েক মিনিট দেরি হতে পারে। চাপ দিয়ে অনুমতি দিন",
+                                "Off — reminders may be a few minutes late. Tap to allow"),
+                exactOk ? t("চালু ✓", "On ✓") : t("অনুমতি দিন", "Allow"),
+                () -> {
+                    if (ReminderReceiver.canExact(this)) {
+                        toast(t("✅ Exact Alarm চালু আছে।", "✅ Exact alarm is on."));
+                        return;
+                    }
+                    try {
+                        Intent i2 = new Intent(
+                                Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM,
+                                Uri.parse("package:" + getPackageName()));
+                        externalIntent = true;
+                        startActivity(i2);
+                    } catch (Exception e) {
+                        externalIntent = false;
+                        toastLong(t("ফোনের Settings → Apps → My Expense → Alarms & reminders থেকে অনুমতি দিন।",
+                                "Allow it in Settings → Apps → My Expense → Alarms & reminders."));
+                    }
+                });
 
         // more options (v1.1)
         LinearLayout more = card(root);
@@ -12237,8 +12257,13 @@ public class MainActivity extends Activity {
         new Thread(() -> {
             boolean ok = BackupUtil.writeAutoBackup(this);
             BackupUtil.schedule(this);
+            int omitted = BackupUtil.lastReceiptsOmitted(this);
             handler.post(() -> {
-                if (ok) toastLong(t("✅ একই Folder-এ Backup হয়ে গেছে।",
+                if (ok && omitted > 0) toastLong(t("⚠️ Backup হয়ে গেছে, কিন্তু ", "⚠️ Backed up, but ")
+                        + bnNum(String.valueOf(omitted))
+                        + t("টি রসিদের ছবি Backup-এ যায়নি।",
+                                " receipt photo(s) did not fit in the backup."));
+                else if (ok) toastLong(t("✅ একই Folder-এ Backup হয়ে গেছে।",
                         "✅ Backed up to the same folder."));
                 else toastLong(t("Backup হয়নি। Folder-টা আছে কিনা দেখুন।",
                         "Backup failed. Check the folder still exists."));
@@ -12587,8 +12612,8 @@ public class MainActivity extends Activity {
                 t("মাসের খরচ এক নজরে, দ্রুত হিসাব যোগ; 👑 Balance-সহ সব ধরন",
                         "Month spending at a glance, quick add; 👑 all types incl. balance"), "settings");
         featureRow(c, "💾", "Backup",
-                t("Export/Import সবার জন্য, Password দিয়ে Encrypted Backup; 👑 Auto Backup Folder",
-                        "Export/import for everyone, password-encrypted backup; 👑 auto-backup folder"), "settings");
+                t("Export/Import সবার জন্য, Password দিয়ে Encrypted Backup, রসিদের ছবি বাদ গেলে সতর্কবার্তা; 👑 Auto Backup Folder",
+                        "Export/import for everyone, password-encrypted backup, warning if a receipt photo does not fit; 👑 auto-backup folder"), "settings");
         featureRow(c, "↩️", t("মুছলে ফিরিয়ে আনা (Undo)", "Undo Delete"),
                 t("হিসাব, খাতা, খাত, Budget, লক্ষ্য, দেনা মুছলে ৮ সেকেন্ডের মধ্যে ফিরিয়ে আনা যাবে",
                         "Deleted entries, accounts, categories, budgets, goals & debts can be restored within 8 seconds"), "history");
@@ -12860,8 +12885,14 @@ public class MainActivity extends Activity {
                 if (uri == null) return;
                 new Thread(() -> {
                     boolean ok = BackupUtil.exportToUri(this, uri);
+                    int omitted = BackupUtil.lastReceiptsOmitted(this);
                     handler.post(() -> toastLong(ok
-                            ? t("✅ Backup ফাইল সেভ হয়েছে।", "✅ Backup file saved.")
+                            ? (omitted > 0
+                                ? t("⚠️ Backup সেভ হয়েছে, কিন্তু ", "⚠️ Backup saved, but ")
+                                        + bnNum(String.valueOf(omitted))
+                                        + t("টি রসিদের ছবি জায়গা না হওয়ায় Backup-এ যায়নি। হিসাব সব আছে।",
+                                                " receipt photo(s) did not fit in the backup. All entries are included.")
+                                : t("✅ Backup ফাইল সেভ হয়েছে।", "✅ Backup file saved."))
                             : t("Backup সেভ করা যায়নি।", "Could not save backup.")));
                 }).start();
                 break;
@@ -12872,9 +12903,15 @@ public class MainActivity extends Activity {
                 if (uri == null || pw.isEmpty()) return;
                 new Thread(() -> {
                     boolean ok = BackupUtil.exportEncryptedToUri(this, uri, pw);
+                    int omitted = BackupUtil.lastReceiptsOmitted(this);
                     handler.post(() -> toastLong(ok
-                            ? t("✅ Encrypted Backup সেভ হয়েছে। Password মনে রাখুন।",
-                                    "✅ Encrypted backup saved. Remember the password.")
+                            ? (omitted > 0
+                                ? t("⚠️ Encrypted Backup সেভ হয়েছে, কিন্তু ", "⚠️ Encrypted backup saved, but ")
+                                        + bnNum(String.valueOf(omitted))
+                                        + t("টি রসিদের ছবি Backup-এ যায়নি। Password মনে রাখুন।",
+                                                " receipt photo(s) did not fit. Remember the password.")
+                                : t("✅ Encrypted Backup সেভ হয়েছে। Password মনে রাখুন।",
+                                        "✅ Encrypted backup saved. Remember the password."))
                             : t("Encrypted Backup সেভ করা যায়নি।",
                                     "Could not save encrypted backup.")));
                 }).start();
@@ -12954,7 +12991,13 @@ public class MainActivity extends Activity {
                         + bnNum(String.valueOf(s.txns))
                         + t("টি • Budget: ", " • Budgets: ")
                         + bnNum(String.valueOf(s.budgets))
-                        + t("টি", ""),
+                        + t("টি", "")
+                        + (s.receiptsOmitted > 0
+                            ? t("\n\n⚠️ এই Backup-এ ", "\n\n⚠️ This backup is missing ")
+                                    + bnNum(String.valueOf(s.receiptsOmitted))
+                                    + t("টি রসিদের ছবি নেই (Backup নেওয়ার সময় জায়গা হয়নি)। হিসাব সব আসবে।",
+                                            " receipt photo(s) (they did not fit when the backup was made). All entries will restore.")
+                            : ""),
                 () -> new Thread(() -> {
                     boolean ok = BackupUtil.importJson(this, text);
                     handler.post(() -> {

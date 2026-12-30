@@ -18,7 +18,10 @@ assets/*.json
 .DS_Store
 local.properties
 
-# NOTE: debug.keystore is intentionally committed (same keystore as
-# My Step Counter) so updates install over the same signature.
+# Signing key: LOCAL ONLY, never committed (v3.7). The same keystore
+# file must be kept safely by the owner so updates keep installing
+# over installed copies; losing it means a signature reset.
+*.keystore
+*.jks
 .github/
 GOLD_CODES.md
