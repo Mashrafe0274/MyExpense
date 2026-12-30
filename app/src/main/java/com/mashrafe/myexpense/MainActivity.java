@@ -157,13 +157,25 @@ public class MainActivity extends Activity {
     SharedPreferences sp() { return Prefs.sp(this); }
     boolean bn() { return Prefs.bn(this); }
     boolean isGold() { return Gold.isGold(this); }
+    /** Gold is a free gift from the admin — never sold for money. */
+    String goldFreeNotice() {
+        return t("🎁 সম্পূর্ণ ফ্রি: Gold Member code-এর জন্য কোনো টাকা লাগবে না। Admin কোনো টাকা নেন না এবং এর পেছনে লাভ বা ব্যবসার কোনো উদ্দেশ্য নেই। কেউ code-এর জন্য টাকা চাইলে দেবেন না।",
+                "🎁 Completely free: the Gold Member code costs no money. The admin takes no payment and has no profit or business purpose behind it. If anyone asks for money for a code, do not pay.");
+    }
+    TextView goldFreeNoticeView(float size) {
+        TextView notice = tv(goldFreeNotice(), size, true, ACCENT2);
+        notice.setBackground(roundBg(iconBg(), GOLD2, 14));
+        notice.setPadding(dp(12), dp(10), dp(12), dp(10));
+        return notice;
+    }
     /** Gate a Gold-only feature. Free users see lock dialog + Gold page. */
     boolean requireGold(String featureBn, String featureEn) {
         if (isGold()) return true;
         messageDialog(t("👑 Gold Member feature", "👑 Gold Member feature"),
                 t("🔒 ", "🔒 ") + t(featureBn, featureEn)
                         + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে নিজের Username দিয়ে Email-এ অনুরোধ পাঠান — অনুমতি পেলে শুধু আপনার Username-এর জন্য আলাদা code দেওয়া হবে।",
-                             " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username."),
+                             " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username.")
+                        + "\n\n" + goldFreeNotice(),
                 t("👑 Gold Member দেখুন", "👑 See Gold Member"),
                 () -> go("gold"), t("পরে", "Later"));
         return false;
@@ -280,6 +292,8 @@ public class MainActivity extends Activity {
                 13, true, GOLD2);
         status.setGravity(Gravity.CENTER);
         box.addView(status, lpW());
+        gap(box, 10);
+        box.addView(goldFreeNoticeView(12.5f), lpW());
         gap(box, 10);
         ScrollView sv = new ScrollView(this);
         LinearLayout list = col();
@@ -2226,8 +2240,8 @@ public class MainActivity extends Activity {
              t("মাসিক Budget আর সতর্কতা, সঞ্চয়ের লক্ষ্য ও streak, সাপ্তাহিক-মাসিক graph, বিলের Reminder, Dollar-USDT-BTC-র লাইভ টাকার দাম।",
                "Monthly budget with warnings, savings goals and streaks, weekly-monthly graphs, bill reminders, live BDT prices for USD, USDT, BTC and more.")},
             {"👑", t("Gold Member", "Gold Member"),
-             t("সাধারণভাবে ৫টি খাতা পর্যন্ত ফ্রি। Gold Member হলে সীমাহীন খাতা, সব currency/crypto, PDF-Excel রিপোর্ট, যাকাত, রসিদের ছবি, Voice, Auto Backupসহ সব premium feature আর Verified ✔ badge। প্রত্যেকের আলাদা Username থাকে — Profile-এর উপরে Gold Member থেকে Username দিয়ে Email-এ অনুরোধ পাঠাতে পারবেন, code শুধু ওই Username-এর জন্যই কাজ করবে।",
-               "Free includes up to 5 accounts. Gold Members get unlimited accounts, all currencies/crypto, PDF-Excel reports, zakat, receipt photos, voice, auto backup, every premium feature and the Verified ✔ badge. Everyone has their own username — request by email with your username from Gold Member at the top of Profile; the code works only for that username.")},
+             t("সাধারণভাবে ৫টি খাতা পর্যন্ত ফ্রি। Gold Member হলে সীমাহীন খাতা, সব currency/crypto, PDF-Excel রিপোর্ট, যাকাত, রসিদের ছবি, Voice, Auto Backupসহ সব premium feature আর Verified ✔ badge। প্রত্যেকের আলাদা Username থাকে — Profile-এর উপরে Gold Member থেকে Username দিয়ে Email-এ অনুরোধ পাঠাতে পারবেন, code শুধু ওই Username-এর জন্যই কাজ করবে। Gold code সম্পূর্ণ ফ্রি — কোনো টাকা লাগবে না, Admin-এর লাভ বা ব্যবসার উদ্দেশ্য নেই।",
+               "Free includes up to 5 accounts. Gold Members get unlimited accounts, all currencies/crypto, PDF-Excel reports, zakat, receipt photos, voice, auto backup, every premium feature and the Verified ✔ badge. Everyone has their own username — request by email with your username from Gold Member at the top of Profile; the code works only for that username. The Gold code is completely free — no money is needed, and the admin has no profit or business purpose.")},
         };
         LinearLayout root = col();
         root.setBackgroundColor(BG);
@@ -10617,6 +10631,8 @@ public class MainActivity extends Activity {
         c.addView(tv(t("🔒 এই feature শুধু Verified Gold Member-দের জন্য।",
                 "🔒 This feature is for Verified Gold Members only."),
                 13, false, MUTED));
+        gap(c, 10);
+        c.addView(goldFreeNoticeView(12.5f), lpW());
         gap(c, 12);
         Button b = btn(t("👑 Gold Member দেখুন", "👑 See Gold Member"), true);
         b.setOnClickListener(v -> go("gold"));
@@ -10672,6 +10688,9 @@ public class MainActivity extends Activity {
                     "Request by email with your own username to get the Verified ✔ badge and all premium features. Every username is unique — if approved, you receive a code made only for your username; nobody else's code works for you, and yours works for nobody else."),
                     13, false, MUTED));
         }
+
+        gap(head, 12);
+        head.addView(goldFreeNoticeView(13f), lpW());
 
         LinearLayout colorCard = card(root);
         addVerifiedColorPicker(colorCard);
@@ -12634,6 +12653,8 @@ public class MainActivity extends Activity {
         g.setBackground(cardBg(22));
         g.addView(tv(t("👑 Gold Member — সাধারণ বনাম Gold", "👑 Gold Member — Free vs Gold"),
                 16, true, GOLD2));
+        gap(g, 8);
+        g.addView(goldFreeNoticeView(12.5f), lpW());
         gap(g, 6);
         String[][] diffs = {
             {t("খাতা (Accounts)", "Accounts"), t("সাধারণ: ৫টি পর্যন্ত", "Free: up to 5"), t("Gold: সীমাহীন", "Gold: unlimited")},
