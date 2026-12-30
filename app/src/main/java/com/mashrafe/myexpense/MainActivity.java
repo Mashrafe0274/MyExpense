@@ -776,7 +776,7 @@ public class MainActivity extends Activity {
     View logoView(int sizeDp) {
         try {
             Drawable icon = null;
-            try { icon = getResources().getDrawable(R.drawable.ic_logo_png, getTheme()); }
+            try { icon = getResources().getDrawable(R.drawable.ic_logo_plaque, getTheme()); }
             catch (Exception ignored) {}
             int resId = icon == null ? getApplicationInfo().icon : 0;
             if (resId != 0) icon = getResources().getDrawable(resId, getTheme());
@@ -790,11 +790,11 @@ public class MainActivity extends Activity {
                 plaque.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
                 GradientDrawable plaqueBg = new GradientDrawable(
                         GradientDrawable.Orientation.TL_BR,
-                        new int[]{Color.parseColor("#FFFDF4"),
-                                Color.parseColor("#F7E7B0"),
-                                Color.parseColor("#E9CF7E")});
+                        new int[]{Color.parseColor("#FFFFFF"),
+                                Color.parseColor("#FFFDF4"),
+                                Color.parseColor("#FFF3D6")});
                 plaqueBg.setCornerRadius(dp(sizeDp * 0.28f));
-                plaqueBg.setStroke(Math.max(dp(2.5f), dp(sizeDp * 0.06f)),
+                plaqueBg.setStroke(Math.max(dp(3f), dp(sizeDp * 0.085f)),
                         Color.parseColor("#B8912A"));
                 plaque.setBackground(plaqueBg);
                 plaque.setElevation(dp(3f));
@@ -810,7 +810,7 @@ public class MainActivity extends Activity {
                     }
                 });
                 iv.setClipToOutline(true);
-                int m = Math.max(dp(2f), dp(sizeDp * 0.055f));
+                int m = Math.max(dp(1.5f), dp(sizeDp * 0.035f));
                 FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(-1, -1);
                 ip.setMargins(m, m, m, m);
                 plaque.addView(iv, ip);
@@ -1619,7 +1619,7 @@ public class MainActivity extends Activity {
             {"💰", t("সঞ্চয় (Savings)", "Savings"), t("মাসিক লক্ষ্য, streak, graph", "Monthly goal, streak, graph"), "savings"},
             {"🤝", t("পাওনা-দেনা", "Debts & Loans"), t("ধার, Loan আর EMI", "Loans & EMI"), "debts"},
             {"🕌", t("যাকাত হিসাব", "Zakat Calculator"), t("সম্পদের ২.৫% হিসাব", "2.5% of eligible wealth"), "zakat"},
-            {"📄", t("রিপোর্ট (Reports)", "Reports"), t("CSV, ছবি, PDF শেয়ার", "Share CSV, image, PDF"), "reports"},
+            {"📑", t("রিপোর্ট (Reports)", "Reports"), t("CSV, ছবি, PDF শেয়ার", "Share CSV, image, PDF"), "reports"},
             {"🗓️", t("ক্যালেন্ডার", "Calendar"), t("প্রতিদিনের খরচ", "Daily spending"), "calendar"},
             {"💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"), t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices"), "currencies"},
             {"🔔", t("নোটিফিকেশন", "Notifications"), t("বিল আর Budget-এর খবর", "Bill & budget alerts"), "notifs"},
@@ -1628,11 +1628,11 @@ public class MainActivity extends Activity {
             {"🔍", t("খুঁজুন (Search)", "Search"), t("হিসাব, খাত, পেজ খুঁজুন", "Search entries, categories, screens"), "search"},
             {"⚙️", "Settings", t("ভাষা, থিম, Backup", "Language, theme, backup"), "settings"},
             {"🌟", t("সব Feature", "All Features"), t("অ্যাপে কী কী আছে", "Everything in this app"), "features"},
-            {"📄", "Privacy Policy", t("তথ্য থাকে আপনার ফোনে", "Data stays on your phone"), "privacy"},
+            {"📜", "Privacy Policy", t("তথ্য থাকে আপনার ফোনে", "Data stays on your phone"), "privacy"},
             {"👨‍💻", "Developer Info", t("কার তৈরি এই অ্যাপ", "Who built this app"), "developer"},
             {"ℹ️", "About", t("অ্যাপটা কী কাজে লাগে", "What this app is for"), "about"},
             {"⏰", t("Reminder", "Reminders"), t("বিল ও সারাংশের খবর", "Bill & summary alerts"), "recurring"},
-            {"🛡️", t("Permissions", "Permissions"), t("কী কী অনুমতি লাগে", "What permissions are used"), "privacy"},
+            {"✅", t("Permissions", "Permissions"), t("কী কী অনুমতি লাগে", "What permissions are used"), "privacy"},
             {"🛡️", "Security", t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy"), "security"},
             {"❓", "Help & Support", t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us"), "help"},
             {"🔒", t("এখনই Lock করুন", "Lock now"), t("Password দিয়ে বন্ধ করুন", "Lock with password"), "lock"},
@@ -2456,7 +2456,7 @@ public class MainActivity extends Activity {
                 "", () -> go("currencies"));
         settingRow(explore, "🕌", t("যাকাত হিসাব", "Zakat Calculator"),
                 t("সম্পদের ২.৫% হিসাব", "2.5% of eligible wealth"), "", () -> go("zakat"));
-        settingRow(explore, "📄", t("রিপোর্ট (Reports)", "Reports"),
+        settingRow(explore, "📑", t("রিপোর্ট (Reports)", "Reports"),
                 t("CSV, ছবি, PDF শেয়ার", "Share CSV, image, PDF"), "", () -> go("reports"));
 
         // accounts
@@ -6010,7 +6010,7 @@ public class MainActivity extends Activity {
         add.setOnClickListener(v -> currencyPickerDialog());
         br.addView(add, lpWeight());
         head.addView(br, lpW());
-        toggleRow(head, "⏰", t("নিজে থেকে দাম হালনাগাদ", "Auto-refresh prices"),
+        toggleRow(head, "🔄", t("নিজে থেকে দাম হালনাগাদ", "Auto-refresh prices"),
                 t("অ্যাপ খুললে পুরোনো দাম (৬ ঘণ্টার বেশি) নিজে থেকে হালনাগাদ হবে",
                         "On app open, prices older than 6 hours refresh automatically"),
                 CurrencyRates.autoRefreshOn(this), () -> {
@@ -6361,12 +6361,22 @@ public class MainActivity extends Activity {
     }
     // ---------- PROFILE (mockup-style, own implementation) ----------
     TextView goldCircle(String icon, int sizeDp) {
-        TextView v = tv(icon, sizeDp * 0.46f, false, Color.parseColor("#3A2A00"));
+        // v2.1: bright white-cream circle with thick gold border so every
+        // section emoji is clearly legible on dark and light cards alike
+        // (yellow/gold emoji blended into the old gold-gradient circle).
+        TextView v = tv(icon, sizeDp * 0.52f, false, Color.parseColor("#3A2A00"));
         v.setGravity(Gravity.CENTER);
         v.setIncludeFontPadding(false);
         v.setSingleLine(true);
         v.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
-        v.setBackground(goldBg(999)); v.setElevation(dp(2));
+        GradientDrawable bg = new GradientDrawable(
+                GradientDrawable.Orientation.TL_BR,
+                new int[]{Color.parseColor("#FFFFFF"),
+                        Color.parseColor("#FFF8E1")});
+        bg.setCornerRadius(dp(999));
+        bg.setStroke(Math.max(dp(2f), dp(sizeDp * 0.05f)),
+                Color.parseColor("#B8912A"));
+        v.setBackground(bg); v.setElevation(dp(2));
         return v;
     }
     void goldProgress(LinearLayout parent, double frac) {
@@ -7524,7 +7534,7 @@ public class MainActivity extends Activity {
         }
         settingRow(cur, "💱", t("মুদ্রা সাজান (Currencies)", "Manage Currencies"),
                 curSummary.toString(), "", () -> go("currencies"));
-        toggleRow(cur, "⏰", t("নিজে থেকে দাম হালনাগাদ", "Auto-refresh prices"),
+        toggleRow(cur, "🔄", t("নিজে থেকে দাম হালনাগাদ", "Auto-refresh prices"),
                 t("অ্যাপ খুললে পুরোনো দাম নিজে থেকে হালনাগাদ হবে",
                         "Stale prices refresh on app open"),
                 CurrencyRates.autoRefreshOn(this), () -> {
@@ -7593,7 +7603,7 @@ public class MainActivity extends Activity {
         // reminders
         LinearLayout rem = card(root);
         rem.addView(tv(t("⏰ Reminder", "⏰ Reminders"), 16, true, TEXT));
-        toggleRow(rem, "🧾", t("বিলের Reminder", "Bill reminders"),
+        toggleRow(rem, "🔔", t("বিলের Reminder", "Bill reminders"),
                 t("নিয়মিত বিল/দেনার মেয়াদের আগে জানাবে",
                         "Alerts before recurring bills / debts are due"),
                 Prefs.notifBills(this), () -> {
@@ -7817,7 +7827,7 @@ public class MainActivity extends Activity {
                         ? t("বসানো হয়নি", "Not set") : t("বসানো আছে ✓", "Set ✓"),
                 this::pickAutoBackupFolder);
         if (!BackupUtil.autoBackupFolder(this).isEmpty()) {
-            toggleRow(bk, "⏰", t("Auto Backup চালু", "Auto Backup on"),
+            toggleRow(bk, "🔄", t("Auto Backup চালু", "Auto Backup on"),
                     t("বেছে দেওয়া Folder-এ নিজে থেকে Backup হবে",
                             "Backs up to the chosen folder automatically"),
                     BackupUtil.autoBackupOn(this), () -> {
@@ -7951,7 +7961,7 @@ public class MainActivity extends Activity {
         settingRow(pa, "🌟", t("সব Feature", "All Features"),
                 t("এই অ্যাপে কী কী আছে, সহজ ভাষায়", "Everything this app can do"),
                 "", () -> go("features"));
-        settingRow(pa, "📄", t("Privacy Policy (পুরোটা পড়ুন)", "Privacy Policy (read in full)"),
+        settingRow(pa, "📜", t("Privacy Policy (পুরোটা পড়ুন)", "Privacy Policy (read in full)"),
                 "", "", () -> go("privacy"));
         settingRow(pa, "👨‍💻", "Developer Info", t("কার তৈরি এই অ্যাপ", "Who built this app"),
                 "", () -> go("developer"));
