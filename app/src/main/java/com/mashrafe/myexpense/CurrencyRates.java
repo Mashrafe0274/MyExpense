@@ -44,6 +44,12 @@ public class CurrencyRates {
     }
 
     private static final String KEY_LIST = "user_currencies";
+    /** Guards list read-modify-write and the manual-rate race: a fetch
+     *  completing after the user set a manual rate must not overwrite
+     *  it, and two add/remove calls must not lose each other's edit. */
+    private static final Object LOCK = new Object();
+    private static final java.util.concurrent.atomic.AtomicBoolean FETCHING =
+            new java.util.concurrent.atomic.AtomicBoolean(false);
     /** Known symbol -> CoinGecko id (user can override/add their own id). */
     private static final Map<String, String> KNOWN_CG = new HashMap<>();
     static {
@@ -71,29 +77,90 @@ public class CurrencyRates {
         return symbol == null ? "" : symbol.trim().toUpperCase(Locale.US);
     }
 
+    /** Plausible currency symbol: 1-10 letters/digits (BTC, USDT, USD). */
+    public static boolean validSymbol(String symbol) {
+        return norm(symbol).matches("[A-Z0-9]{1,10}");
+    }
+    /** Validate a stored user_currencies JSON string (backup restore).
+     *  @return null if valid (or empty), else an error key. */
+    public static String validateListJson(String raw) {
+        if (raw == null || raw.trim().isEmpty()) return null;
+        try {
+            JSONArray arr = new JSONArray(raw);
+            if (arr.length() > 200) return "too_many_currencies";
+            java.util.Set<String> seen = new java.util.HashSet<>();
+            for (int i = 0; i < arr.length(); i++) {
+                JSONObject o = arr.optJSONObject(i);
+                if (o == null) return "bad_currency";
+                String sym = norm(o.optString("symbol", ""));
+                if (!validSymbol(sym) || sym.equals("BDT")
+                        || !seen.add(sym)) return "bad_currency";
+                Object name = o.opt("name"), type = o.opt("type"),
+                        cg = o.opt("cgId");
+                if ((name != null && !(name instanceof String))
+                        || (type != null && !(type instanceof String))
+                        || (cg != null && !(cg instanceof String)))
+                    return "bad_currency";
+                String t = o.optString("type", "fiat");
+                if (!t.equals("fiat") && !t.equals("crypto"))
+                    return "bad_currency";
+                if (o.optString("name", "").length() > 60
+                        || !o.optString("cgId", "")
+                                .matches("[a-z0-9-]{0,60}"))
+                    return "bad_currency";
+            }
+            return null;
+        } catch (Exception e) { return "bad_currency"; }
+    }
+
     /** All currencies: BDT (base, fixed) + user's list.
      *  First run seeds USD + USDT only (units, not personal data);
-     *  everything else the user adds himself. */
+     *  everything else the user adds himself. A corrupt stored list
+     *  never crashes and is never silently destroyed: the raw value
+     *  is preserved under user_currencies_corrupt_backup before any
+     *  later save replaces the list. */
     public static List<Cur> list(Context ctx) {
+        synchronized (LOCK) { return listLocked(ctx); }
+    }
+    private static List<Cur> listLocked(Context ctx) {
         List<Cur> out = new ArrayList<>();
         out.add(new Cur("BDT", Prefs.bn(ctx) ? "টাকা" : "Taka", "fiat", ""));
-        String raw = Prefs.sp(ctx).getString(KEY_LIST, null);
+        String raw = Prefs.safeString(ctx, KEY_LIST, null);
         if (raw == null) {
             out.add(new Cur("USD", "Dollar", "fiat", ""));
             out.add(new Cur("USDT", "Tether USDT", "crypto", "tether"));
-            save(ctx, out);
+            saveLocked(ctx, out);
             return out;
         }
+        JSONArray arr;
         try {
-            JSONArray arr = new JSONArray(raw);
-            for (int i = 0; i < arr.length(); i++) {
-                JSONObject o = arr.getJSONObject(i);
-                String sym = norm(o.optString("symbol", ""));
-                if (sym.isEmpty() || sym.equals("BDT")) continue;
-                out.add(new Cur(sym, o.optString("name", sym),
-                        o.optString("type", "fiat"), o.optString("cgId", "")));
-            }
-        } catch (Exception ignored) {}
+            arr = new JSONArray(raw);
+        } catch (Exception e) {
+            // Preserve the corrupt value once, then behave as an empty
+            // user list (BDT only) instead of crashing or pretending
+            // the user's currencies never existed.
+            if (Prefs.safeString(ctx, KEY_LIST + "_corrupt_backup", null) == null)
+                Prefs.sp(ctx).edit()
+                        .putString(KEY_LIST + "_corrupt_backup", raw).apply();
+            return out;
+        }
+        java.util.Set<String> seen = new java.util.HashSet<>();
+        seen.add("BDT");
+        for (int i = 0; i < arr.length() && out.size() <= 200; i++) {
+            JSONObject o = arr.optJSONObject(i);
+            if (o == null) continue; // one bad entry loses only itself
+            String sym = norm(o.optString("symbol", ""));
+            if (!validSymbol(sym) || !seen.add(sym)) continue;
+            String name = o.optString("name", sym);
+            if (name.trim().isEmpty()) name = sym;
+            if (name.length() > 60) name = name.substring(0, 60);
+            String type = "crypto".equals(o.optString("type", "fiat"))
+                    ? "crypto" : "fiat";
+            String cg = o.optString("cgId", "").trim()
+                    .toLowerCase(Locale.US);
+            if (!cg.matches("[a-z0-9-]{0,60}")) cg = "";
+            out.add(new Cur(sym, name, type, cg));
+        }
         return out;
     }
     /** Symbols for pickers: BDT first, then USDT (most used), then rest. */
@@ -107,39 +174,61 @@ public class CurrencyRates {
         for (Cur c : list(ctx)) if (c.symbol.equals(norm(symbol))) return c;
         return null;
     }
-    private static void save(Context ctx, List<Cur> list) {
+    private static void saveLocked(Context ctx, List<Cur> list) {
         try {
             JSONArray arr = new JSONArray();
+            java.util.Set<String> seen = new java.util.HashSet<>();
             for (Cur c : list) {
-                if ("BDT".equals(c.symbol)) continue;
+                String sym = norm(c.symbol);
+                if (sym.equals("BDT") || !validSymbol(sym)
+                        || !seen.add(sym)) continue;
                 JSONObject o = new JSONObject();
-                o.put("symbol", c.symbol); o.put("name", c.name);
-                o.put("type", c.type); o.put("cgId", c.cgId);
+                o.put("symbol", sym);
+                o.put("name", c.name == null || c.name.trim().isEmpty()
+                        ? sym : c.name.trim());
+                o.put("type", c.isCrypto() ? "crypto" : "fiat");
+                o.put("cgId", c.cgId == null ? "" : c.cgId);
                 arr.put(o);
             }
-            Prefs.sp(ctx).edit().putString(KEY_LIST, arr.toString()).apply();
+            // commit(): the currency list is user data; apply() could
+            // lose the last edit if the process dies right after.
+            Prefs.sp(ctx).edit().putString(KEY_LIST, arr.toString()).commit();
         } catch (Exception ignored) {}
     }
     /** @return false if the symbol already exists / is invalid. */
     public static boolean add(Context ctx, String symbol, String name,
                               String type, String cgId) {
         String sym = norm(symbol);
-        if (sym.isEmpty() || sym.equals("BDT") || find(ctx, sym) != null) return false;
-        List<Cur> list = list(ctx);
-        String id = cgId == null ? "" : cgId.trim().toLowerCase(Locale.US);
-        if (id.isEmpty() && "crypto".equals(type)) id = knownCgId(sym);
-        list.add(new Cur(sym, name == null || name.trim().isEmpty() ? sym : name.trim(),
-                "crypto".equals(type) ? "crypto" : "fiat", id));
-        save(ctx, list);
-        return true;
+        if (!validSymbol(sym) || sym.equals("BDT")) return false;
+        synchronized (LOCK) {
+            List<Cur> list = listLocked(ctx);
+            for (Cur c : list) if (c.symbol.equals(sym)) return false;
+            if (list.size() > 200) return false;
+            String id = cgId == null ? "" : cgId.trim().toLowerCase(Locale.US);
+            if (!id.matches("[a-z0-9-]{0,60}")) id = "";
+            if (id.isEmpty() && "crypto".equals(type)) id = knownCgId(sym);
+            String nm = name == null || name.trim().isEmpty() ? sym : name.trim();
+            if (nm.length() > 60) nm = nm.substring(0, 60);
+            list.add(new Cur(sym, nm,
+                    "crypto".equals(type) ? "crypto" : "fiat", id));
+            saveLocked(ctx, list);
+            return true;
+        }
     }
     public static boolean remove(Context ctx, String symbol) {
         String sym = norm(symbol);
         if (sym.equals("BDT")) return false;
-        List<Cur> list = list(ctx);
-        boolean removed = list.removeIf(c -> c.symbol.equals(sym));
-        if (removed) save(ctx, list);
-        return removed;
+        synchronized (LOCK) {
+            List<Cur> list = listLocked(ctx);
+            boolean removed = list.removeIf(c -> c.symbol.equals(sym));
+            if (removed) {
+                saveLocked(ctx, list);
+                // Drop its rate/manual flag too, or re-adding the
+                // currency later would resurrect a stale manual rate.
+                Prefs.removeRate(ctx, sym);
+            }
+            return removed;
+        }
     }
 
     // ---------- cached prices ----------
@@ -150,24 +239,37 @@ public class CurrencyRates {
         return Prefs.hasRate(ctx, sym) ? Prefs.rateFor(ctx, sym) : 0;
     }
     public static long lastUpdated(Context ctx, String symbol) {
-        return Prefs.sp(ctx).getLong("rate_time_" + norm(symbol), 0);
+        return Prefs.safeLong(ctx, "rate_time_" + norm(symbol), 0);
     }
     public static boolean isManual(Context ctx, String symbol) {
-        return Prefs.sp(ctx).getBoolean("rate_manual_" + norm(symbol), false);
+        return Prefs.safeBoolean(ctx, "rate_manual_" + norm(symbol), false);
     }
-    /** Manual fallback override (fetch will not overwrite it). */
+    /** Manual fallback override (fetch will not overwrite it).
+     *  Rate + flag + time are written in ONE editor under LOCK, so a
+     *  fetch finishing at the same moment cannot slip between them. */
     public static void setManualRate(Context ctx, String symbol, double rate) {
         String sym = norm(symbol);
-        if (rate <= 0 || sym.equals("BDT")) return;
-        Prefs.setRate(ctx, sym, rate);
-        Prefs.sp(ctx).edit().putBoolean("rate_manual_" + sym, true)
-                .putLong("rate_time_" + sym, System.currentTimeMillis()).apply();
+        if (!Double.isFinite(rate) || rate <= 0 || rate > 1e15
+                || sym.equals("BDT") || !validSymbol(sym)) return;
+        synchronized (LOCK) {
+            Prefs.sp(ctx).edit()
+                    .putString("rate_d_" + sym, Double.toString(rate))
+                    .putFloat("rate_" + sym, (float) rate)
+                    .putBoolean("rate_manual_" + sym, true)
+                    .putLong("rate_time_" + sym, System.currentTimeMillis())
+                    .commit();
+        }
     }
     public static void clearManualRate(Context ctx, String symbol) {
-        Prefs.sp(ctx).edit().remove("rate_manual_" + norm(symbol)).apply();
+        synchronized (LOCK) {
+            // Also zero the timestamp so the next fetch treats the
+            // (manual) price as stale and refreshes it.
+            Prefs.sp(ctx).edit().remove("rate_manual_" + norm(symbol))
+                    .putLong("rate_time_" + norm(symbol), 0).apply();
+        }
     }
     public static boolean autoRefreshOn(Context ctx) {
-        return Prefs.sp(ctx).getBoolean("rates_auto_refresh", true);
+        return Prefs.safeBoolean(ctx, "rates_auto_refresh", true);
     }
     public static void setAutoRefresh(Context ctx, boolean on) {
         Prefs.sp(ctx).edit().putBoolean("rates_auto_refresh", on).apply();
@@ -177,8 +279,9 @@ public class CurrencyRates {
         long now = System.currentTimeMillis();
         for (Cur c : list(ctx)) {
             if (c.symbol.equals("BDT") || isManual(ctx, c.symbol)) continue;
-            if (rateBdt(ctx, c.symbol) <= 0
-                    || now - lastUpdated(ctx, c.symbol) > 6L * 60 * 60 * 1000)
+            long at = lastUpdated(ctx, c.symbol);
+            if (rateBdt(ctx, c.symbol) <= 0 || at <= 0 || at > now + 60000
+                    || now - at > 6L * 60 * 60 * 1000)
                 return true;
         }
         return false;
@@ -187,86 +290,140 @@ public class CurrencyRates {
     public interface Callback { void done(boolean ok, int updated, String error); }
 
     /** Fetch live BDT prices for all user currencies (background thread;
-     *  callback on the main thread). Manual overrides are kept. */
+     *  callback on the main thread). Manual overrides are kept.
+     *  Crypto and fiat are fetched INDEPENDENTLY: a CoinGecko outage
+     *  must not block fiat prices and vice versa. Partial success is
+     *  reported as ok with the error noted. */
     public static void fetchAll(final Context ctx, final Callback cb) {
         final Context app = ctx.getApplicationContext();
+        if (!FETCHING.compareAndSet(false, true)) {
+            new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                if (cb != null) cb.done(false, 0, "busy");
+            });
+            return;
+        }
         new Thread(() -> {
             int updated = 0;
-            String error = null;
+            StringBuilder errors = new StringBuilder();
             try {
                 List<Cur> curs = list(app);
                 // --- crypto via CoinGecko (one batched call) ---
-                Map<String, String> idToSym = new HashMap<>();
-                StringBuilder ids = new StringBuilder();
-                for (Cur c : curs) {
-                    if (!c.isCrypto() || isManual(app, c.symbol)) continue;
-                    String id = c.cgId == null || c.cgId.isEmpty()
-                            ? knownCgId(c.symbol) : c.cgId;
-                    if (id.isEmpty()) continue;
-                    idToSym.put(id, c.symbol);
-                    if (ids.length() > 0) ids.append(',');
-                    ids.append(id);
-                }
-                if (ids.length() > 0) {
-                    String url = "https://api.coingecko.com/api/v3/simple/price?ids="
-                            + ids + "&vs_currencies=bdt";
-                    JSONObject root = new JSONObject(httpGet(url));
-                    for (Map.Entry<String, String> e : idToSym.entrySet()) {
-                        JSONObject o = root.optJSONObject(e.getKey());
-                        if (o == null) continue;
-                        double price = o.optDouble("bdt", 0);
-                        if (price > 0) { storeRate(app, e.getValue(), price); updated++; }
+                try {
+                    // id -> symbols (two symbols may share one cg id)
+                    Map<String, List<String>> idToSyms = new HashMap<>();
+                    StringBuilder ids = new StringBuilder();
+                    for (Cur c : curs) {
+                        if (!c.isCrypto() || isManual(app, c.symbol)) continue;
+                        String id = c.cgId == null || c.cgId.isEmpty()
+                                ? knownCgId(c.symbol) : c.cgId;
+                        if (id.isEmpty() || !id.matches("[a-z0-9-]{1,60}"))
+                            continue;
+                        if (!idToSyms.containsKey(id)) {
+                            idToSyms.put(id, new ArrayList<>());
+                            if (ids.length() > 0) ids.append(',');
+                            ids.append(id);
+                        }
+                        idToSyms.get(id).add(c.symbol);
                     }
+                    if (ids.length() > 0) {
+                        String url = "https://api.coingecko.com/api/v3/simple/price?ids="
+                                + ids + "&vs_currencies=bdt";
+                        JSONObject root = new JSONObject(httpGet(url));
+                        for (Map.Entry<String, List<String>> e : idToSyms.entrySet()) {
+                            JSONObject o = root.optJSONObject(e.getKey());
+                            if (o == null) continue;
+                            Object raw = o.opt("bdt");
+                            if (!(raw instanceof Number)) continue;
+                            double price = ((Number) raw).doubleValue();
+                            if (!Double.isFinite(price) || price <= 0
+                                    || price > 1e15) continue;
+                            for (String sym : e.getValue())
+                                if (storeRateIfNotManual(app, sym, price))
+                                    updated++;
+                        }
+                    }
+                } catch (Exception e) {
+                    errors.append("crypto:").append(e.getClass().getSimpleName());
                 }
                 // --- fiat via open.er-api.com (USD base), frankfurter fallback ---
-                boolean needFiat = false;
-                for (Cur c : curs)
-                    if (!c.isCrypto() && !c.symbol.equals("BDT")
-                            && !isManual(app, c.symbol)) needFiat = true;
-                if (needFiat) {
-                    JSONObject rates = null;
-                    try {
-                        JSONObject root = new JSONObject(
-                                httpGet("https://open.er-api.com/v6/latest/USD"));
-                        rates = root.optJSONObject("rates");
-                    } catch (Exception ignored) {}
-                    if (rates == null) {
-                        JSONObject root = new JSONObject(httpGet(
-                                "https://api.frankfurter.app/latest?from=USD"));
-                        rates = root.optJSONObject("rates");
-                        if (rates != null && !rates.has("USD")) rates.put("USD", 1.0);
-                    }
-                    if (rates != null) {
-                        double usdBdt = rates.optDouble("BDT", 0);
-                        if (usdBdt > 0) {
-                            for (Cur c : curs) {
-                                if (c.isCrypto() || c.symbol.equals("BDT")
-                                        || isManual(app, c.symbol)) continue;
-                                double perUsd = c.symbol.equals("USD") ? 1.0
-                                        : rates.optDouble(c.symbol, 0);
-                                if (perUsd > 0) {
-                                    storeRate(app, c.symbol, usdBdt / perUsd);
-                                    updated++;
+                try {
+                    boolean needFiat = false;
+                    for (Cur c : curs)
+                        if (!c.isCrypto() && !c.symbol.equals("BDT")
+                                && !isManual(app, c.symbol)) needFiat = true;
+                    if (needFiat) {
+                        JSONObject rates = null;
+                        try {
+                            JSONObject root = new JSONObject(
+                                    httpGet("https://open.er-api.com/v6/latest/USD"));
+                            rates = root.optJSONObject("rates");
+                            // A response without a usable BDT rate is a
+                            // failure too — fall through to the fallback.
+                            if (rates != null && !(rates.opt("BDT") instanceof Number))
+                                rates = null;
+                        } catch (Exception ignored) { rates = null; }
+                        if (rates == null) {
+                            JSONObject root = new JSONObject(httpGet(
+                                    "https://api.frankfurter.app/latest?from=USD"));
+                            rates = root.optJSONObject("rates");
+                            if (rates != null && !rates.has("USD"))
+                                rates.put("USD", 1.0);
+                        }
+                        if (rates != null && rates.opt("BDT") instanceof Number) {
+                            double usdBdt = ((Number) rates.opt("BDT")).doubleValue();
+                            if (Double.isFinite(usdBdt) && usdBdt > 0
+                                    && usdBdt <= 1e12) {
+                                for (Cur c : curs) {
+                                    if (c.isCrypto() || c.symbol.equals("BDT")
+                                            || isManual(app, c.symbol)) continue;
+                                    Object raw = c.symbol.equals("USD")
+                                            ? 1.0 : rates.opt(c.symbol);
+                                    if (!(raw instanceof Number)) continue;
+                                    double perUsd = ((Number) raw).doubleValue();
+                                    if (!Double.isFinite(perUsd) || perUsd <= 0)
+                                        continue;
+                                    double price = usdBdt / perUsd;
+                                    if (Double.isFinite(price) && price > 0
+                                            && price <= 1e15
+                                            && storeRateIfNotManual(app,
+                                                    c.symbol, price))
+                                        updated++;
                                 }
                             }
                         }
                     }
+                } catch (Exception e) {
+                    if (errors.length() > 0) errors.append("; ");
+                    errors.append("fiat:").append(e.getClass().getSimpleName());
                 }
             } catch (Exception e) {
-                error = e.getClass().getSimpleName();
+                if (errors.length() > 0) errors.append("; ");
+                errors.append(e.getClass().getSimpleName());
+            } finally {
+                FETCHING.set(false);
             }
             final int fUpdated = updated;
-            final String fError = error;
+            final String fError = errors.length() == 0 ? null : errors.toString();
             new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
                 if (cb != null) cb.done(fUpdated > 0, fUpdated, fError);
             });
         }).start();
     }
-    private static void storeRate(Context ctx, String symbol, double rate) {
-        Prefs.setRate(ctx, symbol, rate);
-        Prefs.sp(ctx).edit()
-                .putLong("rate_time_" + norm(symbol), System.currentTimeMillis())
-                .apply();
+    /** Store a fetched rate only if the user has not set a manual rate
+     *  in the meantime (checked and written atomically under LOCK). */
+    private static boolean storeRateIfNotManual(Context ctx, String symbol,
+                                                double rate) {
+        if (!Double.isFinite(rate) || rate <= 0 || rate > 1e15) return false;
+        synchronized (LOCK) {
+            if (isManual(ctx, symbol)) return false;
+            String sym = norm(symbol);
+            Prefs.sp(ctx).edit()
+                    .putString("rate_d_" + sym, Double.toString(rate))
+                    .putFloat("rate_" + sym, (float) rate)
+                    .putLong("rate_time_" + sym, System.currentTimeMillis())
+                    .apply();
+            return true;
+        }
     }
     private static String httpGet(String url) throws Exception {
         HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
@@ -274,13 +431,22 @@ public class CurrencyRates {
         con.setReadTimeout(12000);
         con.setRequestProperty("User-Agent", "MyExpense/1.0 (Android)");
         con.setRequestProperty("Accept", "application/json");
-        try (BufferedReader br = new BufferedReader(new InputStreamReader(
-                con.getInputStream(), StandardCharsets.UTF_8))) {
-            StringBuilder sb = new StringBuilder();
-            char[] buf = new char[8192];
-            int n;
-            while ((n = br.read(buf)) != -1) sb.append(buf, 0, n);
-            return sb.toString();
+        try {
+            int code = con.getResponseCode();
+            if (code < 200 || code >= 300)
+                throw new java.io.IOException("HTTP " + code);
+            try (BufferedReader br = new BufferedReader(new InputStreamReader(
+                    con.getInputStream(), StandardCharsets.UTF_8))) {
+                StringBuilder sb = new StringBuilder();
+                char[] buf = new char[8192];
+                int n;
+                while ((n = br.read(buf)) != -1) {
+                    sb.append(buf, 0, n);
+                    if (sb.length() > 1024 * 1024) // prices are tiny
+                        throw new java.io.IOException("response too large");
+                }
+                return sb.toString();
+            }
         } finally {
             con.disconnect();
         }

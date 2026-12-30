@@ -28,6 +28,12 @@ import javax.crypto.spec.SecretKeySpec;
  * re-validates every time, so flipping a boolean in prefs does nothing.
  * Wrong code never activates.
  *
+ * Known limits (offline design, cannot be fully fixed on-device):
+ * the secret ships inside the APK (obfuscated only) and codes are
+ * verified locally, so a determined attacker with the APK can forge
+ * codes; real enforcement needs a server. The expiry clock guard
+ * (effectiveToday) stops casual clock rollback but not data clearing.
+ *
  * REVOCATION (owner): to cancel someone's Gold, add their normalized
  * username (lowercase) to REVOKED_USERNAMES below and ship a new
  * release. Once they update, isGold() is false for that username and
@@ -43,6 +49,20 @@ public class Gold {
     private static final String[] REVOKED_USERNAMES = {
             // e.g. "baduser123",
     };
+
+    /** Legacy email activations the owner has revoked (normalized,
+     *  lowercase). Same owner flow as REVOKED_USERNAMES. Legacy codes
+     *  have no expiry, so revocation is the only way to end one. */
+    private static final String[] REVOKED_EMAILS = {
+            // e.g. "bad@example.com",
+    };
+
+    public static boolean isRevokedEmail(String email) {
+        String e = normalizeEmail(email);
+        if (e.isEmpty()) return false;
+        for (String r : REVOKED_EMAILS) if (r.equals(e)) return true;
+        return false;
+    }
 
     private static String secret() {
         byte[] b = new byte[S.length];
@@ -103,6 +123,26 @@ public class Gold {
         return java.time.LocalDate.now().toEpochDay();
     }
 
+    /**
+     * Expiry clock guard. The device clock is user-controlled: setting
+     * it back would otherwise extend Gold forever. We remember the
+     * latest epoch-day ever seen (gold_max_seen_day) and never let
+     * "today" go below it. Limits (offline, no server): clearing app
+     * data / reinstalling resets the memory, and a clock set far into
+     * the FUTURE is not persisted (jump > 400 days past last seen) so
+     * an accidental future date does not permanently poison expiry —
+     * it only makes Gold look expired until the clock is corrected.
+     */
+    static long effectiveToday(Context c) {
+        long today = todayEpochDay();
+        long seen = Prefs.safeLong(c, "gold_max_seen_day", 0);
+        if (today > seen && (seen == 0 || today - seen <= 400)) {
+            Prefs.sp(c).edit().putLong("gold_max_seen_day", today).apply();
+            seen = today;
+        }
+        return Math.max(today, seen);
+    }
+
     private static long decodeExpiry(String normalizedCode) {
         if (normalizedCode.length() != 16) return -1;
         long v = 0;
@@ -134,7 +174,8 @@ public class Gold {
     /** Expected code (12 chars, no dashes) for an email, or "" if invalid. */
     public static String expectedCode(String email) {
         String em = normalizeEmail(email);
-        if (!em.contains("@") || em.length() < 5) return "";
+        if (em.length() < 5 || em.length() > 254
+                || !em.matches("[^@\\s]+@[^@\\s]+\\.[^@\\s]+")) return "";
         return derive("myexpense-gold-v1:" + em);
     }
 
@@ -144,30 +185,36 @@ public class Gold {
 
     public static boolean isGold(Context c) {
         SharedPreferences sp = Prefs.sp(c);
-        String gu = normalizeUsername(sp.getString("gold_username", ""));
-        String code = sp.getString("gold_code", "");
+        String gu = normalizeUsername(Prefs.safeString(c, "gold_username", ""));
+        String code = Prefs.safeString(c, "gold_code", "");
         if (!gu.isEmpty()) {
             // Username activation is authoritative: a revoked username
             // cannot fall back to a legacy email code. Expired codes
             // auto-expire to free member.
             long expiry = codeExpiryDays(gu, code);
-            return !isRevoked(gu) && expiry >= todayEpochDay();
+            return !isRevoked(gu) && expiry >= effectiveToday(c);
         }
         // Legacy email activation (pre-v2.0) keeps working, unless the
-        // username this person set has been revoked.
-        if (isRevoked(sp.getString("username", ""))) return false;
-        return codeMatches(sp.getString("gold_email", ""), code);
+        // username/email has been revoked. A revoked username stays
+        // revoked even after deactivate()/username change (tombstone),
+        // so it cannot fall back to a never-expiring legacy code.
+        if (isRevoked(Prefs.safeString(c, "username", ""))) return false;
+        if (isRevoked(Prefs.safeString(c, "gold_revoked_username", "")))
+            return false;
+        String email = Prefs.safeString(c, "gold_email", "");
+        if (isRevokedEmail(email)) return false;
+        return codeMatches(email, code);
     }
 
     public static String goldEmail(Context c) {
-        return Prefs.sp(c).getString("gold_email", "");
+        return Prefs.safeString(c, "gold_email", "");
     }
 
     /** The account username: Gold-bound one if activated, else chosen one. */
     public static String username(Context c) {
         SharedPreferences sp = Prefs.sp(c);
-        String gu = normalizeUsername(sp.getString("gold_username", ""));
-        return !gu.isEmpty() ? gu : normalizeUsername(sp.getString("username", ""));
+        String gu = normalizeUsername(Prefs.safeString(c, "gold_username", ""));
+        return !gu.isEmpty() ? gu : normalizeUsername(Prefs.safeString(c, "username", ""));
     }
 
     /** Expiry epoch-day of the stored username code, -1 = none/legacy
@@ -175,15 +222,15 @@ public class Gold {
      *  MAC-verified — not from a trusted pref. */
     public static long expiryDays(Context c) {
         SharedPreferences sp = Prefs.sp(c);
-        return codeExpiryDays(sp.getString("gold_username", ""),
-                sp.getString("gold_code", ""));
+        return codeExpiryDays(Prefs.safeString(c, "gold_username", ""),
+                Prefs.safeString(c, "gold_code", ""));
     }
 
     /** Days left including... expiry minus today: 0 = today is last day,
      *  negative = already expired. Long.MIN_VALUE if no expiry. */
     public static long remainingDays(Context c) {
         long e = expiryDays(c);
-        return e < 0 ? Long.MIN_VALUE : e - todayEpochDay();
+        return e < 0 ? Long.MIN_VALUE : e - effectiveToday(c);
     }
 
     public static String expiryIso(Context c) {
@@ -194,7 +241,7 @@ public class Gold {
     /** Stored username code is authentic but its date has passed. */
     public static boolean isExpired(Context c) {
         long e = expiryDays(c);
-        return e >= 0 && e < todayEpochDay() && revokedUsername(c).isEmpty();
+        return e >= 0 && e < effectiveToday(c) && revokedUsername(c).isEmpty();
     }
 
     /** Non-empty if this device's username has been revoked by the owner. */
@@ -207,31 +254,40 @@ public class Gold {
     public static boolean activateUsername(Context c, String username, String code) {
         String u = normalizeUsername(username);
         if (!validUsername(u) || isRevoked(u)) return false;
-        if (codeExpiryDays(u, code) < todayEpochDay()) return false; // wrong or expired
-        Prefs.sp(c).edit()
+        if (codeExpiryDays(u, code) < effectiveToday(c)) return false; // wrong or expired
+        // commit(), not apply(): activation must survive an immediate
+        // process death, and failure must be reported, not hidden.
+        return Prefs.sp(c).edit()
                 .putString("gold_username", u)
                 .putString("username", u)
                 .putString("gold_code", normalizeCode(code))
                 .remove("gold_email")
-                .apply();
-        return true;
+                .commit();
     }
 
     /** Legacy: activate only if code matches this exact email. */
     public static boolean activate(Context c, String email, String code) {
-        if (isRevoked(Prefs.sp(c).getString("username", ""))) return false;
+        if (isRevoked(Prefs.safeString(c, "username", ""))) return false;
+        if (isRevoked(Prefs.safeString(c, "gold_revoked_username", "")))
+            return false;
+        if (isRevokedEmail(email)) return false;
         if (!codeMatches(email, code)) return false;
-        Prefs.sp(c).edit()
+        return Prefs.sp(c).edit()
                 .putString("gold_email", normalizeEmail(email))
                 .putString("gold_code", normalizeCode(code))
-                .apply();
-        return true;
+                .commit();
     }
 
     public static void deactivate(Context c) {
-        // Username identity is kept so re-requesting is easy; Gold turns off.
-        Prefs.sp(c).edit().remove("gold_email").remove("gold_username")
-                .remove("gold_code").apply();
+        // Username identity is kept so re-requesting is easy; Gold turns
+        // off. If the username was revoked, keep a tombstone so the
+        // legacy-email path cannot resurrect Gold afterwards.
+        SharedPreferences.Editor ed = Prefs.sp(c).edit()
+                .remove("gold_email").remove("gold_username")
+                .remove("gold_code");
+        String u = username(c);
+        if (isRevoked(u)) ed.putString("gold_revoked_username", u);
+        ed.commit();
     }
 
     /** Free-tier currencies; everything else needs Gold. */

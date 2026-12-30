@@ -41,18 +41,56 @@ javac -encoding UTF-8 -source 11 -target 11 \
   -d "$OUT/classes" @"$OUT/sources.txt"
 
 echo "== d8 =="
+# NUL-delimited so paths with spaces survive; d8 emits classes.dex,
+# classes2.dex, ... once the 64K method limit is passed (minSdk 26
+# loads multi-dex natively, no MultiDex library needed).
+find "$OUT/classes" -name '*.class' -print0 > "$OUT/classes.list"
+mapfile -d '' CLASS_FILES < "$OUT/classes.list"
+[ "${#CLASS_FILES[@]}" -gt 0 ] || { echo "ERROR: no .class files"; exit 1; }
 "$BT/d8" --lib "$PLATFORM" --min-api 26 --output "$OUT/dex" \
-  $(find "$OUT/classes" -name '*.class')
+  "${CLASS_FILES[@]}"
 
 echo "== package =="
-cd "$OUT"
-cp unsigned.apk app.apk
-zip -q app.apk -j dex/classes.dex
-cd ..
+# Package EVERY dex d8 produced, not just classes.dex — dropping
+# classes2.dex+ would ship an APK that crashes with
+# NoClassDefFoundError for every class in the extra dex files.
+shopt -s nullglob
+DEX_FILES=( "$OUT"/dex/classes*.dex )
+shopt -u nullglob
+[ "${#DEX_FILES[@]}" -gt 0 ] || { echo "ERROR: d8 produced no dex"; exit 1; }
+echo "dex files: ${DEX_FILES[*]##*/}"
+cp "$OUT/unsigned.apk" "$OUT/app.apk"
+( cd "$OUT/dex" && zip -q ../app.apk classes*.dex )
+# Prove the packaged dex set matches what d8 produced.
+APK_ENTRIES="$(jar tf "$OUT/app.apk")"
+for d in "${DEX_FILES[@]}"; do
+  grep -qx "${d##*/}" <<<"$APK_ENTRIES" \
+    || { echo "ERROR: ${d##*/} missing from APK"; exit 1; }
+done
 
-echo "== sign (debug keystore, created once and kept) =="
+echo "== sign (existing keystore only — signature continuity) =="
+# WARNING / assessed risk: debug.keystore is committed to the repo
+# with the well-known password "android", so anyone with the repo
+# can sign an APK with this app's signature. Rotating/removing it
+# here would BREAK in-place updates for every installed copy
+# (signature mismatch -> uninstall required -> data loss, backup is
+# off), so it is deliberately kept. A real fix needs a planned
+# migration (new release key + signing-key lineage, or a one-time
+# reinstall) decided by the owner — never a silent swap in build.sh.
+# Therefore: if the keystore is missing, FAIL instead of silently
+# generating a new key whose APKs cannot update installed copies.
+# Set ALLOW_NEW_KEYSTORE=1 only for a deliberate, understood reset.
 KS=debug.keystore
 if [ ! -f "$KS" ]; then
+  if [ "${ALLOW_NEW_KEYSTORE:-0}" != "1" ]; then
+    echo "ERROR: $KS missing. Refusing to generate a new signing key:" >&2
+    echo "  a new key cannot update already-installed copies." >&2
+    echo "  Restore the original keystore, or re-run with" >&2
+    echo "  ALLOW_NEW_KEYSTORE=1 for a deliberate signature reset." >&2
+    exit 1
+  fi
+  echo "WARNING: generating a NEW keystore (ALLOW_NEW_KEYSTORE=1);" >&2
+  echo "  this APK will NOT update copies signed with the old key." >&2
   keytool -genkeypair -keystore "$KS" -alias androiddebugkey \
     -storepass android -keypass android -keyalg RSA -keysize 2048 -validity 10000 \
     -dname "CN=Android Debug,O=My Expense,C=BD"
@@ -61,5 +99,20 @@ fi
 "$BT/apksigner" sign --ks "$KS" --ks-pass pass:android --key-pass pass:android \
   --out MyExpense.apk "$OUT/aligned.apk"
 "$BT/apksigner" verify --verbose MyExpense.apk | head -5
+# Pin the expected signer so an accidental keystore swap fails the
+# build instead of shipping an APK users cannot install as an update.
+# (Skipped only for a deliberate ALLOW_NEW_KEYSTORE=1 reset.)
+EXPECTED_CERT_SHA256="52c3a2e9cbe545dd26075d79ab2f1a9b86a5f004871c51fceb1e025c47b8112a"
+ACTUAL_CERT_SHA256="$("$BT/apksigner" verify --print-certs MyExpense.apk \
+  | sed -n 's/^Signer #1 certificate SHA-256 digest: //p' | head -1)"
+echo "signer SHA-256: $ACTUAL_CERT_SHA256"
+if [ "${ALLOW_NEW_KEYSTORE:-0}" != "1" ] \
+   && [ "$ACTUAL_CERT_SHA256" != "$EXPECTED_CERT_SHA256" ]; then
+  echo "ERROR: signer certificate changed!" >&2
+  echo "  expected: $EXPECTED_CERT_SHA256" >&2
+  echo "  actual:   $ACTUAL_CERT_SHA256" >&2
+  echo "  This APK would not update installed copies. Aborting." >&2
+  exit 1
+fi
 ls -lh MyExpense.apk
 echo "APK: $PWD/MyExpense.apk"

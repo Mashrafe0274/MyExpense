@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mashrafe.myexpense"
-    android:versionCode="26"
-    android:versionName="3.5">
+    android:versionCode="27"
+    android:versionName="3.6">
 
     <!-- All expense data is fully offline.
          INTERNET is used ONLY for the GitHub update check/download. -->
@@ -50,10 +50,15 @@
             android:exported="false"
             android:grantUriPermissions="true"/>
 
+        <!-- Exported only because the system delivers these actions;
+             BOOT_COMPLETED / MY_PACKAGE_REPLACED / TIME_SET /
+             TIMEZONE_CHANGED / DATE_CHANGED are protected broadcasts
+             other apps cannot fake. QUICKBOOT_POWERON was removed:
+             it is NOT protected, so any app could fake it and trigger
+             boot work (recurring posting / auto-backup) at will. -->
         <receiver android:name=".BootReceiver" android:exported="true">
             <intent-filter>
                 <action android:name="android.intent.action.BOOT_COMPLETED"/>
-                <action android:name="android.intent.action.QUICKBOOT_POWERON"/>
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED"/>
                 <action android:name="android.intent.action.TIMEZONE_CHANGED"/>
                 <action android:name="android.intent.action.TIME_SET"/>
@@ -61,10 +66,29 @@
             </intent-filter>
         </receiver>
 
+        <!-- Internal alarms / install results: never exported, so no
+             other app can fake a reminder, update check or install
+             result. They are reached only via our own PendingIntents. -->
         <receiver android:name=".ReminderReceiver" android:exported="false"/>
         <receiver android:name=".UpdateAlarmReceiver" android:exported="false"/>
         <receiver android:name=".InstallReceiver" android:exported="false"/>
 
+        <!-- Background work runs as JobScheduler jobs (not goAsync
+             broadcast threads, which Android kills after ~10s).
+             BIND_JOB_SERVICE means only the system can bind them. -->
+        <service android:name=".ReminderReceiver$ReminderJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name=".UpdateAlarmReceiver$UpdateJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+        <service android:name=".BootReceiver$BootJobService"
+            android:exported="true"
+            android:permission="android.permission.BIND_JOB_SERVICE"/>
+
+        <!-- Must stay exported for the widget host (launcher/system)
+             to deliver APPWIDGET_UPDATE; the provider validates that
+             widget ids really belong to it before doing any work. -->
         <receiver android:name=".ExpenseWidget" android:exported="true">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE"/>

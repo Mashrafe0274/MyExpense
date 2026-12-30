@@ -128,6 +128,14 @@ public class MainActivity extends Activity {
     String pendingBackupPassword = ""; // memory only, never saved
     View undoBar = null;
     Runnable undoDismiss = null;
+    java.util.function.BooleanSupplier undoRestore = null;
+    String undoMessage = "";
+    long undoDeadline = 0;
+    final java.util.List<Dialog> openDialogs = new ArrayList<>();
+    boolean bioPromptShowing = false, bioAutoTried = false;
+    HashMap<Long, Double> balanceCache = null;
+    final HashMap<String, Double> monthSavingsCache = new HashMap<>();
+    Bitmap avatarCacheBmp = null; String avatarCacheUri = "";
     String curTab = "fiat"; // photo picker / share / voice: no re-lock
     boolean pendingQuickAdd = false, pendingOpenUpdate = false, pendingOpenNotifs = false;
     boolean pendingOpenRecurring = false;
@@ -197,7 +205,7 @@ public class MainActivity extends Activity {
         @Override protected void onDraw(Canvas c) {
             drawVerifiedSeal(c, getWidth() / 2f, getHeight() / 2f,
                     Math.min(getWidth(), getHeight()) / 2f - dp(3), key);
-            if (animOn() && isShown()) postInvalidateDelayed(60);
+            if (animOn() && resumed && isShown()) postInvalidateDelayed(140);
         }
     }
     /** Colour picker for the Verified tick/seal. Premium only: free
@@ -439,6 +447,12 @@ public class MainActivity extends Activity {
                     ReminderReceiver.EXTRA_OPEN_NOTIFICATIONS, false);
             pendingOpenRecurring = in.getBooleanExtra(
                     ReminderReceiver.EXTRA_OPEN_RECURRING, false);
+            String dest0 = in.getStringExtra("open_screen");
+            if (dest0 == null) dest0 = in.getStringExtra("screen");
+            if ("recurring".equals(dest0)) pendingOpenRecurring = true;
+            else if ("notifs".equals(dest0)) pendingOpenNotifs = true;
+            else if ("add".equals(dest0)) pendingQuickAdd = true;
+            else if ("update".equals(dest0)) pendingOpenUpdate = true;
         }
         showSplash();
     }
@@ -481,7 +495,23 @@ public class MainActivity extends Activity {
     }
     @Override protected void onDestroy() {
         handler.removeCallbacksAndMessages(null);
+        if (bioCancel != null) { try { bioCancel.cancel(); } catch (Exception ignored) {} }
+        for (Dialog d : new ArrayList<>(openDialogs)) {
+            try { d.dismiss(); } catch (Exception ignored) {}
+        }
+        openDialogs.clear();
         super.onDestroy();
+    }
+    boolean canShowDialog() {
+        return !isFinishing() && !isDestroyed() && splashDone && unlocked
+                && !introShowing;
+    }
+    void dismissOpenDialogs() {
+        for (Dialog d : new ArrayList<>(openDialogs)) {
+            try { d.dismiss(); } catch (Exception ignored) {}
+        }
+        openDialogs.clear();
+        updateSheetShowing = false;
     }
     @Override public void onConfigurationChanged(android.content.res.Configuration c) {
         super.onConfigurationChanged(c);
@@ -503,9 +533,12 @@ public class MainActivity extends Activity {
             pendingOpenRecurring |= orc;
             return;
         }
-        if (qa) openAdd("expense", 0);
-        if (on) go("notifs");
-        if (orc) go("recurring");
+        String dest = intent.getStringExtra("open_screen");
+        if (dest == null) dest = intent.getStringExtra("screen");
+        if (dest != null && !dest.isEmpty()) go(dest);
+        else if (qa) openAdd("expense", 0);
+        else if (orc) go("recurring");
+        else if (on) go("notifs");
         if (ou) {
             updateDismissedVersion = "";
             handler.postDelayed(() -> maybeShowUpdateSheet(true), 300);
@@ -514,30 +547,64 @@ public class MainActivity extends Activity {
     @Override public void onBackPressed() {
         if (drawerOpen) { hideDrawer(); return; }
         if (!unlocked) { moveTaskToBack(true); return; }
+        // Drop stale duplicate entries for the screen we are on.
+        while (!stack.isEmpty()) {
+            String[] top = stack.get(stack.size() - 1);
+            if (top[0].equals(screen) && top[1].equals(param))
+                stack.remove(stack.size() - 1);
+            else break;
+        }
         if (!stack.isEmpty()) {
             String[] prev = stack.remove(stack.size() - 1);
             screen = prev[0]; param = prev[1];
             pendingScroll = prev.length > 2 ? parseIntSafe(prev[2], 0) : 0;
             render();
+        } else if (!screen.equals("home")) {
+            goRoot("home"); // root screens go Home first, not exit
         } else super.onBackPressed();
     }
     int parseIntSafe(String v, int d) { try { return Integer.parseInt(v); } catch (Exception e) { return d; } }
     double parseD(String v) {
         if (v == null) return 0;
         try {
-            double d = Double.parseDouble(v.trim().replace(",", ""));
+            String bnDigits = "০১২৩৪৫৬৭৮৯";
+            StringBuilder sb = new StringBuilder();
+            for (char c : v.trim().toCharArray()) {
+                int i = bnDigits.indexOf(c);
+                sb.append(i >= 0 ? (char) ('0' + i) : c);
+            }
+            double d = Double.parseDouble(sb.toString().replace(",", "")
+                    .replace(" ", ""));
             return Double.isFinite(d) ? d : 0; // "NaN"/"Infinity" typed text must not poison sums
         } catch (Exception e) { return 0; }
     }
 
     void go(String s) { go(s, ""); }
     void go(String s, String p) {
+        if (s == null || s.isEmpty()) s = "home";
+        if (p == null) p = "";
         if (screen.equals(s) && param.equals(p)) { render(); return; }
         drawerOpen = false; drawerOverlay = null;
+        // Going to the screen on top of the stack = going back to it,
+        // never a duplicate/cycle (A -> B -> A -> B ...).
+        if (!stack.isEmpty()) {
+            String[] top = stack.get(stack.size() - 1);
+            if (top[0].equals(s) && top[1].equals(p)) {
+                stack.remove(stack.size() - 1);
+                screen = s; param = p; pendingAnim = true;
+                pendingScroll = top.length > 2 ? parseIntSafe(top[2], 0) : 0;
+                render();
+                return;
+            }
+        }
         stack.add(new String[]{screen, param, String.valueOf(curScroll())});
+        while (stack.size() > 30) stack.remove(0);
         screen = s; param = p; pendingAnim = true; pendingScroll = 0; render();
     }
     void goRoot(String s) {
+        if (screen.equals(s) && param.isEmpty() && stack.isEmpty()) {
+            render(); return;
+        }
         drawerOpen = false; drawerOverlay = null;
         tabScroll.put(screen + "|" + param, curScroll());
         stack.clear(); screen = s; param = ""; pendingAnim = true;
@@ -563,9 +630,9 @@ public class MainActivity extends Activity {
         return g;
     }
     GradientDrawable cardBg(float radius) {
-        return themeDark
-                ? gradBg(Color.parseColor("#0B3D26"), Color.parseColor("#041F13"), BORDER, radius)
-                : gradBg(Color.parseColor("#FFFFFF"), Color.parseColor("#FFF6DC"), BORDER, radius);
+        // Follow the chosen theme/accent instead of a fixed green.
+        return gradBg(blend(ACCENT, CARD, themeDark ? 0.10f : 0.05f),
+                CARD, BORDER, radius);
     }
     GradientDrawable goldBg(float radius) {
         // Primary-button gradient in the chosen accent colour.
@@ -622,7 +689,8 @@ public class MainActivity extends Activity {
     }
     Button btn(String s, boolean primary) {
         Button b = new Button(this);
-        b.setText(s); b.setTextSize(ts(15)); b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setText(s); b.setTextSize(ts(15)); if (fontNormal == null) refreshUiCache();
+        b.setTypeface(fontBold);
         b.setTextColor(primary ? ONACCENT : TEXT);
         b.setBackground(primary ? goldBg(14) : cardBg(14));
         b.setAllCaps(false);
@@ -660,9 +728,11 @@ public class MainActivity extends Activity {
         et.setPadding(dp(14), dp(11), dp(14), dp(11));
         return et;
     }
-    void fieldLabel(LinearLayout parent, String label) {
-        parent.addView(tv(label, 13, true, MUTED));
+    TextView fieldLabel(LinearLayout parent, String label) {
+        TextView tv = tv(label, 13, true, MUTED);
+        parent.addView(tv);
         gap(parent, 4);
+        return tv;
     }
 
     // ---------- app-style dialogs (v2.9) ----------
@@ -703,7 +773,9 @@ public class MainActivity extends Activity {
     Button dangerBtn(String label) {
         Button b = btn(label, false);
         b.setTextColor(RED);
-        b.setBackground(roundBg(iconBg(), RED, 14));
+        // Red-tinted, never the (possibly green) accent tint.
+        b.setBackground(roundBg(blend(RED, BG, themeDark ? 0.18f : 0.10f),
+                RED, 14));
         return b;
     }
     AppDialog appDialog(String title, View content,
@@ -713,8 +785,7 @@ public class MainActivity extends Activity {
         AppDialog dlg = new AppDialog();
         LinearLayout cardBox = col();
         GradientDrawable bg = themeDark
-                ? gradBg(Color.parseColor("#0B3D26"),
-                        Color.parseColor("#041F13"), GOLD, 26)
+                ? gradBg(blend(ACCENT, CARD, 0.12f), CARD, GOLD, 26)
                 : gradBg(Color.parseColor("#FFFFFF"),
                         Color.parseColor("#FFF6DC"), GOLD, 26);
         bg.setStroke(dp(1.6f), GOLD);
@@ -794,6 +865,7 @@ public class MainActivity extends Activity {
             cardBox.addView(btnRow, lpW());
         }
         dlg.setContentView(cardBox);
+        dlg.setOnDismissListener(d -> openDialogs.remove(dlg));
         android.view.Window win = dlg.getWindow();
         if (win != null) {
             win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
@@ -805,23 +877,39 @@ public class MainActivity extends Activity {
             win.setSoftInputMode(android.view.WindowManager.LayoutParams
                     .SOFT_INPUT_ADJUST_RESIZE);
         }
-        dlg.show();
+        // Late/above-lock guard: a dialog requested after locking,
+        // during intro, or while finishing must not appear (and
+        // must not crash with a bad window token). Callers still
+        // get a dialog object with its buttons wired.
+        if (canShowDialog()) {
+            try {
+                dlg.show();
+                openDialogs.add(dlg);
+            } catch (Exception ignored) {}
+        }
         return dlg;
     }
     boolean isDangerLabel(String label) {
         if (label == null) return false;
         String l = label.toLowerCase(Locale.US);
+        // NOTE: "বন্ধ করুন" means Close, not danger — it must not
+        // turn every Close button red.
         return l.contains("delete") || l.contains("deactivate")
-                || l.contains("remove") || label.contains("মুছ")
-                || label.contains("বন্ধ করুন") || label.contains("সরিয়ে")
+                || l.contains("remove") || l.contains("wipe")
+                || label.contains("মুছ") || label.contains("সরিয়ে")
                 || label.contains("সরান");
     }
     AppDialog messageDialog(String title, String body,
                             String posLabel, Runnable posAction,
                             String negLabel) {
+        return messageDialog(title, body, posLabel, posAction, negLabel, null);
+    }
+    AppDialog messageDialog(String title, String body,
+                            String posLabel, Runnable posAction,
+                            String negLabel, Runnable negAction) {
         TextView msg = tv(body, 14.5f, false, TEXT);
         msg.setLineSpacing(0, 1.25f);
-        return appDialog(title, msg, posLabel, posAction, negLabel, null,
+        return appDialog(title, msg, posLabel, posAction, negLabel, negAction,
                 null, null);
     }
     /** Custom radio/checkbox picker row: icon, label, gold radio. */
@@ -848,12 +936,26 @@ public class MainActivity extends Activity {
         line.addView(radio);
         return line;
     }
-    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
-    void toastLong(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    void toast(String s) { if (!isFinishing() && !isDestroyed()) Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    void toastLong(String s) { if (!isFinishing() && !isDestroyed()) Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
     /** Undo bar after a delete (v2.5): 8 seconds to bring it back. */
     void showUndo(String message, java.util.function.BooleanSupplier restore) {
         dismissUndo();
-        if (contentHost == null) { toast(message); return; }
+        undoMessage = message;
+        undoRestore = restore;
+        undoDeadline = System.currentTimeMillis() + 8000;
+        if (contentHost == null || !unlocked) { toast(message); return; }
+        attachUndoBar();
+    }
+    /** (Re-)attach the undo bar; render() swaps the whole screen, so
+     *  the bar is re-added there until its deadline instead of
+     *  vanishing on the first navigation/re-render. */
+    void attachUndoBar() {
+        if (undoRestore == null || contentHost == null || !unlocked
+                || System.currentTimeMillis() > undoDeadline) return;
+        if (undoBar != null && undoBar.getParent() == contentHost) return;
+        String message = undoMessage;
+        java.util.function.BooleanSupplier restore = undoRestore;
         LinearLayout bar = row();
         bar.setBackground(roundBg(Color.parseColor(themeDark ? "#1F2937" : "#111827"),
                 GOLD, 16));
@@ -876,22 +978,34 @@ public class MainActivity extends Activity {
         lp.bottomMargin = dp(86);
         undoBar = bar;
         contentHost.addView(bar, lp);
+        if (undoDismiss != null) handler.removeCallbacks(undoDismiss);
         undoDismiss = this::dismissUndo;
-        handler.postDelayed(undoDismiss, 8000);
+        handler.postDelayed(undoDismiss,
+                Math.max(0, undoDeadline - System.currentTimeMillis()));
+    }
+    void detachUndoBar() {
+        if (undoBar != null && undoBar.getParent() instanceof ViewGroup)
+            ((ViewGroup) undoBar.getParent()).removeView(undoBar);
+        undoBar = null;
     }
     void dismissUndo() {
         if (undoDismiss != null) handler.removeCallbacks(undoDismiss);
         undoDismiss = null;
-        if (undoBar != null && undoBar.getParent() instanceof ViewGroup)
-            ((ViewGroup) undoBar.getParent()).removeView(undoBar);
-        undoBar = null;
+        detachUndoBar();
+        undoRestore = null; undoMessage = ""; undoDeadline = 0;
     }
     void infoDialog(String title, String body) {
         messageDialog(title, body, t("ঠিক আছে", "OK"), null, null);
     }
     void confirmDialog(String title, String body, Runnable yes) {
+        confirmDialog(title, body, yes, null);
+    }
+    /** Cancel runs {@code onCancel} — used to reopen the edit dialog
+     *  the delete was started from, instead of losing the form. */
+    void confirmDialog(String title, String body, Runnable yes,
+                       Runnable onCancel) {
         messageDialog(title, body, t("হ্যাঁ, করুন", "Yes"), yes,
-                t("বাতিল", "Cancel"));
+                t("বাতিল", "Cancel"), onCancel);
     }
     interface InputCb { void done(String v); }
     /** Return an error message to keep the dialog open (typed text
@@ -903,7 +1017,8 @@ public class MainActivity extends Activity {
     void inputDialogChecked(String title, String initial, boolean numeric,
                             ValidInputCb cb) {
         LinearLayout box = col();
-        EditText et = input(title, initial, numeric);
+        // Hint must not repeat the dialog title above it.
+        EditText et = input(t("এখানে লিখুন", "Type here"), initial, numeric);
         box.addView(et, lpW());
         TextView err = tv("", 12.5f, true, RED);
         err.setVisibility(View.GONE);
@@ -993,7 +1108,7 @@ public class MainActivity extends Activity {
         if (onClick != null) line.setOnClickListener(v -> onClick.run());
         parent.addView(line);
     }
-    void toggleRow(LinearLayout parent, String icon, String title, String sub,
+    TextView toggleRow(LinearLayout parent, String icon, String title, String sub,
                    boolean on, Runnable onClick) {
         LinearLayout line = row();
         LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(7); p.bottomMargin = dp(7);
@@ -1011,6 +1126,13 @@ public class MainActivity extends Activity {
         line.addView(sw);
         line.setOnClickListener(v -> onClick.run());
         parent.addView(line);
+        return sw;
+    }
+    void refreshToggle(TextView sw, boolean on) {
+        if (sw == null) return;
+        sw.setText(on ? "● ON" : "○ OFF");
+        sw.setTextColor(on ? INCOME : MUTED);
+        sw.setBackground(roundBg(on ? iconBg() : BG, on ? GOLD : BORDER, 999));
     }
     void emptyState(LinearLayout parent, String icon, String title, String sub,
                     String btnLabel, Runnable onClick) {
@@ -1044,7 +1166,7 @@ public class MainActivity extends Activity {
         final double f = Math.max(0, Math.min(1, frac));
         track.post(() -> {
             ViewGroup.LayoutParams fp = fill.getLayoutParams();
-            fp.width = Math.max(dp(9), (int) (track.getWidth() * f));
+            fp.width = f <= 0 ? 0 : Math.max(dp(9), (int) (track.getWidth() * f));
             fill.setLayoutParams(fp);
         });
         parent.addView(track);
@@ -1154,7 +1276,9 @@ public class MainActivity extends Activity {
         if ("BDT".equals(main)) return money(bdt);
         if (balancesHidden()) return "•••• " + main;
         double r = rateFor(main);
-        if (r <= 0) return money(bdt);
+        // No silent fallback: mark that BDT is shown because the
+        // chosen currency has no price yet (never pretend 1:1).
+        if (r <= 0) return "⚠️" + money(bdt);
         return moneyCur(bdt / r, main);
     }
     String moneySigned(double v, String type) {
@@ -1295,16 +1419,32 @@ public class MainActivity extends Activity {
         }
         return addDays(monthStart(shiftMonth(month, 1)), -1);
     }
+    boolean isValidIsoDate(String iso) {
+        if (iso == null || !iso.matches("\\d{4}-\\d{2}-\\d{2}")) return false;
+        try {
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            f.setLenient(false); // 2026-02-31 is invalid, not 3 Mar
+            Date d = f.parse(iso);
+            return d != null && iso.equals(f.format(d));
+        } catch (Exception e) { return false; }
+    }
     Calendar calOf(String iso) {
         Calendar c = Calendar.getInstance();
         try {
-            Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso);
+            SimpleDateFormat f = new SimpleDateFormat("yyyy-MM-dd", Locale.US);
+            f.setLenient(false);
+            Date d = f.parse(iso);
             if (d != null) c.setTime(d);
         } catch (Exception ignored) {}
         return c;
     }
     String fmtDate(Calendar c) {
         return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(c.getTime());
+    }
+    String shiftMonthDate(String isoDate, int months) {
+        Calendar c = calOf(isoDate);
+        c.add(Calendar.MONTH, months);
+        return fmtDate(c);
     }
     String addDays(String iso, int days) {
         Calendar c = calOf(iso); c.add(Calendar.DAY_OF_MONTH, days); return fmtDate(c);
@@ -1316,10 +1456,18 @@ public class MainActivity extends Activity {
     int daysInMonth(String month) { return calOf(month + "-01").getActualMaximum(Calendar.DAY_OF_MONTH); }
     int dayOfMonth(String iso) { return calOf(iso).get(Calendar.DAY_OF_MONTH); }
     long daysBetween(String from, String to) {
-        long a = calOf(from).getTimeInMillis(), b = calOf(to).getTimeInMillis();
-        return Math.round((b - a) / 86400000.0);
+        // Calendar-field difference (DST days are 23/25h, not 24h).
+        Calendar a = calOf(from), b = calOf(to);
+        long da = java.time.LocalDate.of(a.get(Calendar.YEAR),
+                a.get(Calendar.MONTH) + 1, a.get(Calendar.DAY_OF_MONTH))
+                .toEpochDay();
+        long db = java.time.LocalDate.of(b.get(Calendar.YEAR),
+                b.get(Calendar.MONTH) + 1, b.get(Calendar.DAY_OF_MONTH))
+                .toEpochDay();
+        return db - da;
     }
     String dateLabel(String iso) {
+        if (!isValidIsoDate(iso)) return iso == null ? "" : iso;
         try {
             Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso);
             if (d == null) return iso;
@@ -1337,6 +1485,7 @@ public class MainActivity extends Activity {
     }
     String dateShort(String iso) {
         if (iso == null || iso.isEmpty()) return "—";
+        if (!isValidIsoDate(iso)) return iso;
         try {
             Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso);
             if (d == null) return iso;
@@ -1351,6 +1500,8 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return iso; }
     }
     String monthLabel(String month) {
+        if (month == null || !month.matches("\\d{4}-(0[1-9]|1[0-2])"))
+            return month == null ? "" : month;
         try {
             Date d = new SimpleDateFormat("yyyy-MM", Locale.US).parse(month);
             if (d == null) return month;
@@ -1645,18 +1796,16 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return ""; }
     }
     void savePin(String pin) {
-        byte[] raw = new byte[16];
-        new SecureRandom().nextBytes(raw);
-        StringBuilder salt = new StringBuilder();
-        for (byte b : raw) salt.append(String.format(Locale.US, "%02x", b));
-        sp().edit().putString("pin_salt", salt.toString())
-                .putString("pin_hash", hashPin(pin, salt.toString())).apply();
+        // v3.6: PBKDF2 (120k rounds); legacy hash upgraded on verify.
+        if (!Prefs.setPinV2(this, pin)) {
+            toast(t("Password save হয়নি, আবার চেষ্টা করুন",
+                    "Password could not be saved, try again"));
+            return;
+        }
         Prefs.setLockEnabled(this, true);
     }
     boolean pinMatches(String pin) {
-        String salt = sp().getString("pin_salt", "");
-        String stored = sp().getString("pin_hash", "");
-        return !stored.isEmpty() && stored.equals(hashPin(pin, salt));
+        return Prefs.verifyAndMigratePin(this, pin);
     }
     // v1.9 brute-force guard: persisted fail count + lockout deadline.
     // 5 wrong tries -> 30s wait, then doubling (60s, 120s, ... 15 min cap).
@@ -1684,6 +1833,9 @@ public class MainActivity extends Activity {
     /** stage: set1 | set2 | unlock | change_old | change_new1 | change_new2 */
     void showLock(String stage) {
         lockStage = stage;
+        bioAutoTried = false;
+        dismissOpenDialogs();
+        detachUndoBar(); // never above the lock screen
         applyThemeColors();
         LinearLayout root = col();
         root.setBackgroundColor(BG);
@@ -1842,7 +1994,13 @@ public class MainActivity extends Activity {
             Button fp = btn(t("👆 Fingerprint দিয়ে খুলুন", "👆 Unlock with fingerprint"), false);
             fp.setOnClickListener(v -> tryFingerprint(err));
             root.addView(fp, lpW());
-            handler.postDelayed(() -> { if (!unlocked) tryFingerprint(err); }, 500);
+            handler.postDelayed(() -> {
+                if (!unlocked && resumed && !bioAutoTried
+                        && "unlock".equals(lockStage)) {
+                    bioAutoTried = true;
+                    tryFingerprint(err);
+                }
+            }, 500);
         }
         if (stage.equals("set1")) {
             gap(root, 10);
@@ -1868,7 +2026,14 @@ public class MainActivity extends Activity {
         TextView dev = tv("Md. Mashrafe Fardoush • Version " + appVersion(), 11, false, MUTED);
         dev.setGravity(Gravity.CENTER);
         root.addView(dev);
-        setScreenView(root);
+        // Scrollable: large text / small screens must not clip the
+        // password field or buttons off-screen.
+        ScrollView lockSv = new ScrollView(this);
+        lockSv.setFillViewport(true);
+        lockSv.setBackgroundColor(BG);
+        root.setLayoutParams(new ScrollView.LayoutParams(-1, -2));
+        lockSv.addView(root);
+        setScreenView(lockSv);
         pin.requestFocus();
         if ((stage.equals("unlock") || stage.equals("change_old"))
                 && lockoutRemainingMs() > 0) {
@@ -1893,6 +2058,22 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
     void tryFingerprint(TextView err) {
+        if (bioPromptShowing || unlocked || !resumed) return;
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                android.hardware.biometrics.BiometricManager bm =
+                        getSystemService(android.hardware.biometrics.BiometricManager.class);
+                int can = bm == null ? -1 : bm.canAuthenticate(
+                        android.hardware.biometrics.BiometricManager
+                                .Authenticators.BIOMETRIC_WEAK);
+                if (can != android.hardware.biometrics.BiometricManager
+                        .BIOMETRIC_SUCCESS) {
+                    err.setText(t("Fingerprint বসানো নেই বা চালু নেই — Password দিয়ে খুলুন।",
+                            "No fingerprint is enrolled/enabled — unlock with your password."));
+                    return;
+                }
+            } catch (Exception ignored) {}
+        }
         if (Build.VERSION.SDK_INT < 28) {
             err.setText(t("এই ফোনে Fingerprint সুবিধা নেই — Password দিন।",
                     "Fingerprint is not available on this phone — use your password."));
@@ -1908,16 +2089,32 @@ public class MainActivity extends Activity {
                                     getMainExecutor(), (d, w) -> {})
                             .build();
             bioCancel = new CancellationSignal();
+            bioPromptShowing = true;
             prompt.authenticate(bioCancel, getMainExecutor(),
                     new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                         @Override public void onAuthenticationSucceeded(
                                 android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                            bioPromptShowing = false;
+                            if (unlocked) return;
                             clearLockFailures();
                             enterApp();
                         }
                         @Override public void onAuthenticationError(int code, CharSequence msg) {
-                            err.setText(t("Fingerprint হয়নি — Password দিয়ে খুলুন।",
-                                    "Fingerprint did not work — unlock with your password."));
+                            bioPromptShowing = false;
+                            // User chose password / cancelled: not an error.
+                            if (code == 13 // BIOMETRIC_ERROR_NEGATIVE_BUTTON
+                                    || code == android.hardware.biometrics.BiometricPrompt
+                                        .BIOMETRIC_ERROR_USER_CANCELED
+                                    || code == android.hardware.biometrics.BiometricPrompt
+                                        .BIOMETRIC_ERROR_CANCELED) return;
+                            err.setText(code == android.hardware.biometrics.BiometricPrompt
+                                        .BIOMETRIC_ERROR_LOCKOUT
+                                    || code == android.hardware.biometrics.BiometricPrompt
+                                        .BIOMETRIC_ERROR_LOCKOUT_PERMANENT
+                                    ? t("অনেকবার ভুল Fingerprint — কিছুক্ষণ পর চেষ্টা করুন, অথবা Password দিন।",
+                                        "Too many fingerprint tries — wait a while, or use your password.")
+                                    : t("Fingerprint হয়নি — Password দিয়ে খুলুন।",
+                                        "Fingerprint did not work — unlock with your password."));
                         }
                         @Override public void onAuthenticationFailed() {
                             err.setText(t("Fingerprint মেলেনি, আবার চেষ্টা করুন অথবা Password দিন।",
@@ -1925,6 +2122,7 @@ public class MainActivity extends Activity {
                         }
                     });
         } catch (Exception e) {
+            bioPromptShowing = false;
             err.setText(t("Fingerprint চালু করা যায়নি — Password দিয়ে খুলুন।",
                     "Fingerprint could not start — unlock with your password."));
         }
@@ -1964,17 +2162,18 @@ public class MainActivity extends Activity {
             if (CurrencyRates.autoRefreshOn(this) && CurrencyRates.isStale(this))
                 handler.postDelayed(() -> refreshRates(false), 1200);
         }
+        // One tap = one destination (notification taps must not stack
+        // quick-add + notifs + recurring on top of each other).
         if (pendingQuickAdd) {
-            pendingQuickAdd = false;
-            handler.postDelayed(() -> openAdd("expense", 0), 250);
-        }
-        if (pendingOpenNotifs) {
-            pendingOpenNotifs = false;
-            handler.postDelayed(() -> go("notifs"), 250);
-        }
-        if (pendingOpenRecurring) {
+            pendingQuickAdd = false; pendingOpenNotifs = false;
             pendingOpenRecurring = false;
-            handler.postDelayed(() -> go("recurring"), 250);
+            handler.postDelayed(() -> { if (unlocked) openAdd("expense", 0); }, 250);
+        } else if (pendingOpenRecurring) {
+            pendingOpenRecurring = false; pendingOpenNotifs = false;
+            handler.postDelayed(() -> { if (unlocked) go("recurring"); }, 250);
+        } else if (pendingOpenNotifs) {
+            pendingOpenNotifs = false;
+            handler.postDelayed(() -> { if (unlocked) go("notifs"); }, 250);
         }
         if (pendingOpenUpdate) {
             pendingOpenUpdate = false;
@@ -1991,6 +2190,23 @@ public class MainActivity extends Activity {
         sp().edit().putBoolean("intro_seen", true).apply();
         screen = "home"; param = "";
         render();
+        // Notification tap that arrived before/during intro.
+        if (pendingQuickAdd) {
+            pendingQuickAdd = false; pendingOpenNotifs = false;
+            pendingOpenRecurring = false;
+            handler.postDelayed(() -> { if (unlocked) openAdd("expense", 0); }, 300);
+        } else if (pendingOpenRecurring) {
+            pendingOpenRecurring = false; pendingOpenNotifs = false;
+            handler.postDelayed(() -> { if (unlocked) go("recurring"); }, 300);
+        } else if (pendingOpenNotifs) {
+            pendingOpenNotifs = false;
+            handler.postDelayed(() -> { if (unlocked) go("notifs"); }, 300);
+        }
+        if (pendingOpenUpdate) {
+            pendingOpenUpdate = false;
+            updateDismissedVersion = "";
+            handler.postDelayed(() -> maybeShowUpdateSheet(true), 500);
+        }
         maybeAutoUpdateCheck();
         handler.postDelayed(() -> maybeShowUpdateSheet(false), 600);
         handler.postDelayed(this::maybeAskUpdateNotifPermissionOnce, 1600);
@@ -2060,7 +2276,12 @@ public class MainActivity extends Activity {
             back.setOnClickListener(v -> showIntro(page - 1));
             root.addView(back, lpW());
         }
-        setScreenView(root);
+        ScrollView introSv = new ScrollView(this);
+        introSv.setFillViewport(true);
+        introSv.setBackgroundColor(BG);
+        root.setLayoutParams(new ScrollView.LayoutParams(-1, -2));
+        introSv.addView(root);
+        setScreenView(introSv);
     }
     void lockNow() {
         if (!lockOn()) {
@@ -2070,12 +2291,15 @@ public class MainActivity extends Activity {
         }
         unlocked = false;
         drawerOpen = false;
+        if (bioCancel != null) { try { bioCancel.cancel(); } catch (Exception ignored) {} bioCancel = null; }
         showLock("unlock");
     }
 
     // ---------- render root (pinned top/bottom, middle scrolls) ----------
     void render() {
         if (!unlocked) return;
+        balanceCache = null;
+        monthSavingsCache.clear();
         refreshUiCache();
         animatingNow = pendingAnim; pendingAnim = false;
         cardAnimIndex = 0;
@@ -2149,6 +2373,7 @@ public class MainActivity extends Activity {
             setScreenView(root);
         }
         currentSv = sv; currentKey = key;
+        attachUndoBar();
         if (restoreY > 0) {
             sv.getViewTreeObserver().addOnGlobalLayoutListener(
                     new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
@@ -2174,9 +2399,11 @@ public class MainActivity extends Activity {
             LinearLayout.LayoutParams np = lp(0, -2); np.weight = 1; np.leftMargin = dp(8);
             TextView name = tv("My Expense", 16, true, TEXT);
             name.setSingleLine(true);
+            name.setEllipsize(android.text.TextUtils.TruncateAt.END);
             TextView tag = tv(t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে",
                     "Track easily, spend wisely"), 11, false, MUTED);
             tag.setSingleLine(true);
+            tag.setEllipsize(android.text.TextUtils.TruncateAt.END);
             names.addView(name); names.addView(tag);
             names.setOnClickListener(v -> go("about"));
             bar.addView(names, np);
@@ -2186,8 +2413,14 @@ public class MainActivity extends Activity {
                 gapH(bar, 6);
             }
             LinearLayout names = col();
-            names.addView(tv(screenTitle(), 19, true, TEXT));
-            names.addView(tv(screenSubtitle(), 12, false, MUTED));
+            TextView titleTv = tv(screenTitle(), 19, true, TEXT);
+            titleTv.setSingleLine(true);
+            titleTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            names.addView(titleTv);
+            TextView subTv = tv(screenSubtitle(), 12, false, MUTED);
+            subTv.setSingleLine(true);
+            subTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            names.addView(subTv);
             bar.addView(names, lpWeight());
         }
         bar.addView(iconBtn("🔍", 0, () -> go("search")));
@@ -2361,8 +2594,7 @@ public class MainActivity extends Activity {
             {"📜", "Privacy Policy", t("তথ্য থাকে আপনার ফোনে", "Data stays on your phone"), "privacy"},
             {"👨‍💻", "Developer Info", t("কার তৈরি এই অ্যাপ", "Who built this app"), "developer"},
             {"ℹ️", "About", t("অ্যাপটা কী কাজে লাগে", "What this app is for"), "about"},
-            {"⏰", t("Reminder", "Reminders"), t("বিল ও সারাংশের খবর", "Bill & summary alerts"), "recurring"},
-            {"✅", t("Permissions", "Permissions"), t("কী কী অনুমতি লাগে", "What permissions are used"), "privacy"},
+            {"⏰", t("Reminder", "Reminders"), t("বিল ও সারাংশের খবর", "Bill & summary alerts"), "settings"},
             {"🛡️", "Security", t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy"), "security"},
             {"❓", "Help & Support", t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us"), "help"},
             {"🔒", t("এখনই Lock করুন", "Lock now"), t("Password দিয়ে বন্ধ করুন", "Lock with password"), "lock"},
@@ -2445,8 +2677,11 @@ public class MainActivity extends Activity {
         l.setLayoutParams(lpWeight());
         TextView i = tv(icon, 19, false, active ? GOLD2 : MUTED);
         i.setGravity(Gravity.CENTER);
+        i.setSingleLine(true);
         TextView tx = tv(label, 11.5f, active, active ? GOLD2 : MUTED);
         tx.setGravity(Gravity.CENTER);
+        tx.setSingleLine(true);
+        tx.setEllipsize(android.text.TextUtils.TruncateAt.END);
         l.addView(i); l.addView(tx);
         if (active) {
             l.setBackground(roundBg(iconBg(), GOLD, 999));
@@ -2483,7 +2718,92 @@ public class MainActivity extends Activity {
         Db.Category c = categoryById(id);
         return c != null && c.color != 0 ? c.color : fallback;
     }
-    double txnBdt(Db.Txn tx) { return Db.bdtValue(tx); }
+    /** BDT value without silent 1:1: a stored rate of exactly 1 on a
+     *  foreign entry means "rate was missing" — use the live/cached
+     *  rate instead of pretending 1 USD = 1 BDT. */
+    double txnBdt(Db.Txn tx) {
+        String cur = tx.currency == null ? "BDT" : tx.currency;
+        if ("BDT".equalsIgnoreCase(cur)) return tx.amount;
+        if (tx.rate > 0 && tx.rate != 1.0) return tx.amount * tx.rate;
+        double live = rateFor(cur);
+        return live > 0 ? tx.amount * live : tx.amount * Math.max(tx.rate, 0);
+    }
+    boolean txnRateMissing(Db.Txn tx) {
+        String cur = tx.currency == null ? "BDT" : tx.currency;
+        return !"BDT".equalsIgnoreCase(cur)
+                && (tx.rate <= 0 || tx.rate == 1.0) && rateFor(cur) <= 0;
+    }
+    /** Amount expressed in an account's own currency. A foreign
+     *  entry into a foreign account converts via BDT — it is NOT
+     *  the BDT figure treated as foreign units (double conversion). */
+    double amountInAccountCurrency(double amount, String fromCur,
+                                   String acctCur) {
+        String f = fromCur == null || fromCur.isEmpty() ? "BDT" : fromCur;
+        String a = acctCur == null || acctCur.isEmpty() ? "BDT" : acctCur;
+        if (f.equalsIgnoreCase(a)) return amount;
+        double bdt;
+        if ("BDT".equalsIgnoreCase(f)) bdt = amount;
+        else {
+            double rf = rateFor(f);
+            if (rf <= 0) return 0; // unrated: excluded, warning shown
+            bdt = amount * rf;
+        }
+        if ("BDT".equalsIgnoreCase(a)) return bdt;
+        double ra = rateFor(a);
+        return ra > 0 ? bdt / ra : 0;
+    }
+    double txnDeltaOwnCorrect(Db.Txn tx, Db.Account a) {
+        String txCur = tx.currency == null ? "BDT" : tx.currency;
+        String acctCur = a.currency == null ? "BDT" : a.currency;
+        if (txCur.equalsIgnoreCase(acctCur)) return tx.amount;
+        double bdt = txnBdt(tx);
+        if ("BDT".equalsIgnoreCase(acctCur)) return bdt;
+        double ra = rateFor(acctCur);
+        return ra > 0 ? bdt / ra : 0;
+    }
+    /** Balances in each account's own currency, one pass, cached
+     *  per render (Db.accountBalance double-converts foreign
+     *  entries into foreign accounts). */
+    HashMap<Long, Double> accountBalancesOwn() {
+        if (balanceCache != null) return balanceCache;
+        HashMap<Long, Db.Account> byId = new HashMap<>();
+        HashMap<Long, Double> out = new HashMap<>();
+        for (Db.Account a : db().listAccounts()) {
+            byId.put(a.id, a);
+            out.put(a.id, a.opening);
+        }
+        for (Db.Txn tx : db().listTxns()) {
+            Db.Account src = byId.get(tx.accountId);
+            if ("transfer".equals(tx.type)) {
+                if (src != null) out.put(src.id,
+                        out.get(src.id) - txnDeltaOwnCorrect(tx, src));
+                Db.Account dst = byId.get(tx.toAccountId);
+                if (dst != null) {
+                    double received;
+                    if (tx.toAmount > 0) {
+                        String toCur = tx.toCurrency == null
+                                || tx.toCurrency.isEmpty()
+                                ? (dst.currency == null ? "BDT" : dst.currency)
+                                : tx.toCurrency;
+                        received = amountInAccountCurrency(tx.toAmount,
+                                toCur, dst.currency);
+                    } else received = txnDeltaOwnCorrect(tx, dst);
+                    out.put(dst.id, out.get(dst.id) + received);
+                }
+            } else if (src != null) {
+                double d = txnDeltaOwnCorrect(tx, src);
+                out.put(src.id, out.get(src.id)
+                        + ("income".equals(tx.type) ? d : -d));
+            }
+        }
+        balanceCache = out;
+        return out;
+    }
+    double accountBalanceOwn(Db.Account a) {
+        if (a == null) return 0;
+        Double v = accountBalancesOwn().get(a.id);
+        return v == null ? a.opening : v;
+    }
     boolean isOtherCategory(Db.Category c) {
         if (c == null || c.name == null) return false;
         String n = c.name.trim();
@@ -2551,9 +2871,27 @@ public class MainActivity extends Activity {
     }
     /** Brand badge drawn in-app (initial + brand colour, no logo files).
         Returns {initial, bgHex, brandName} or null. Detects Bangla/English. */
+    final HashMap<String, String[]> brandCache = new HashMap<>();
     String[] brandFor(String name, String type) {
         String n = ((name == null ? "" : name) + " " + (type == null ? "" : type))
                 .toLowerCase(Locale.US);
+        if (brandCache.containsKey(n)) return brandCache.get(n);
+        String[] result = brandForUncached(n);
+        if (brandCache.size() > 400) brandCache.clear();
+        brandCache.put(n, result);
+        return result;
+    }
+    final HashMap<String, java.util.regex.Pattern> brandPatterns =
+            new HashMap<>();
+    java.util.regex.Pattern brandPattern(String regex) {
+        java.util.regex.Pattern pat = brandPatterns.get(regex);
+        if (pat == null) {
+            pat = java.util.regex.Pattern.compile(regex);
+            brandPatterns.put(regex, pat);
+        }
+        return pat;
+    }
+    String[] brandForUncached(String n) {
         String[][] brands = {
             {"bkash|বিকাশ", "b", "#E2136E", "bKash", "bkash"},
             {"nagad|নগদ", "N", "#EE4023", "Nagad", "nagad"},
@@ -2638,7 +2976,7 @@ public class MainActivity extends Activity {
             {"htx|huobi|এইচটিএক্স", "H", "#1B5AF9", "HTX", "htx"},
         };
         for (String[] b : brands)
-            if (java.util.regex.Pattern.compile(b[0]).matcher(n).find())
+            if (brandPattern(b[0]).matcher(n).find())
                 return new String[]{b[1], b[2], b[3], b.length > 4 ? b[4] : ""};
         return null;
     }
@@ -2840,14 +3178,20 @@ public class MainActivity extends Activity {
             });
             list.addView(other, lpW());
         };
-        search.addTextChangedListener(simpleWatcher(v -> build.run()));
+        final Runnable[] buildPending = {null};
+        search.addTextChangedListener(simpleWatcher(v -> {
+            if (buildPending[0] != null)
+                handler.removeCallbacks(buildPending[0]);
+            buildPending[0] = () -> build.run();
+            handler.postDelayed(buildPending[0], 180);
+        }));
         build.run();
     }
     double totalBalanceBdt() {
         double sum = 0;
         for (Db.Account a : db().listAccounts()) {
             if (a.hidden != 0) continue;
-            double bal = db().accountBalance(a.id);
+            double bal = accountBalanceOwn(a);
             String cur = a.currency == null ? "BDT" : a.currency;
             if ("BDT".equals(cur)) sum += bal;
             else {
@@ -2891,8 +3235,15 @@ public class MainActivity extends Activity {
                     effect -= txnDeltaOwn(tx, src) * rates.get(src.id);
                 Db.Account dst = visible.get(tx.toAccountId);
                 if (dst != null && rates.get(dst.id) > 0) {
-                    double received = tx.toAmount > 0 ? tx.toAmount
-                            : txnDeltaOwn(tx, dst);
+                    double received;
+                    if (tx.toAmount > 0) {
+                        String toCur = tx.toCurrency == null
+                                || tx.toCurrency.isEmpty()
+                                ? (dst.currency == null ? "BDT" : dst.currency)
+                                : tx.toCurrency;
+                        received = amountInAccountCurrency(tx.toAmount,
+                                toCur, dst.currency);
+                    } else received = txnDeltaOwn(tx, dst);
                     effect += received * rates.get(dst.id);
                 }
             } else if (src != null && rates.get(src.id) > 0) {
@@ -2906,9 +3257,7 @@ public class MainActivity extends Activity {
     /** Entry amount in the account's own currency, matching Db's
      *  accountBalance convention for foreign-currency entries. */
     double txnDeltaOwn(Db.Txn tx, Db.Account a) {
-        String txCur = tx.currency == null ? "BDT" : tx.currency;
-        String acctCur = a.currency == null ? "BDT" : a.currency;
-        return txCur.equalsIgnoreCase(acctCur) ? tx.amount : txnBdt(tx);
+        return txnDeltaOwnCorrect(tx, a);
     }
     /** End-of-day displayed totals for the last {@code days} days,
      *  reconstructed from entry dates at current/cached FX rates.
@@ -2994,7 +3343,8 @@ public class MainActivity extends Activity {
      *  BDT into the chosen display currency at its cached/live rate. */
     String formatTotalValue(double bdt, String cur, boolean signed) {
         double rate = "BDT".equals(cur) ? 1.0 : rateFor(cur);
-        double value = rate > 0 ? bdt / rate : bdt;
+        if (rate <= 0) { cur = "BDT"; rate = 1.0; } // never label BDT as $
+        double value = bdt / rate;
         String sign = value < 0 ? "-" : signed ? "+" : "";
         java.text.DecimalFormat df = new java.text.DecimalFormat(
                 "#,##0.00", new java.text.DecimalFormatSymbols(Locale.US));
@@ -3091,6 +3441,8 @@ public class MainActivity extends Activity {
                 : formatTotalValue(total, shownCur, false), 34, true, white);
         amount.setSingleLine(true);
         amount.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        amount.setAutoSizeTextTypeUniformWithConfiguration(
+                18, 34, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         amountRow.addView(amount, lpWeight());
         TextView curDrop = tv(shownCur + "  ▼", 16, true,
                 Color.parseColor("#D7DCE5"));
@@ -3206,7 +3558,11 @@ public class MainActivity extends Activity {
         TextView av = tv(moneySigned(txnBdt(tx), tx.type), 14.5f, true, col);
         av.setGravity(Gravity.END);
         amt.addView(av);
-        if (tx.currency != null && !"BDT".equals(tx.currency)) {
+        if (txnRateMissing(tx)) {
+            TextView cv = tv(t("⚠️ Rate নেই", "⚠️ no rate"), 10.5f, true, AMBER);
+            cv.setGravity(Gravity.END);
+            amt.addView(cv);
+        } else if (tx.currency != null && !"BDT".equals(tx.currency)) {
             TextView cv = tv(moneyCur(tx.amount, tx.currency), 10.5f, false, MUTED);
             cv.setGravity(Gravity.END);
             amt.addView(cv);
@@ -3299,13 +3655,56 @@ public class MainActivity extends Activity {
             o.inJustDecodeBounds = true;
             BitmapFactory.decodeStream(is, null, o);
             is.close();
+            if (o.outWidth <= 0 || o.outHeight <= 0) return null;
             int sample = 1;
-            while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= maxDim) sample *= 2;
+            while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= maxDim)
+                sample *= 2;
+            // The loop above can still leave the result up to 2x
+            // maxDim; one more step when clearly over.
+            if (Math.max(o.outWidth, o.outHeight) / sample > maxDim * 3 / 2)
+                sample *= 2;
             InputStream is2 = getContentResolver().openInputStream(uri);
             BitmapFactory.Options o2 = new BitmapFactory.Options();
             o2.inSampleSize = sample;
             Bitmap bmp = BitmapFactory.decodeStream(is2, null, o2);
             if (is2 != null) is2.close();
+            if (bmp == null) return null;
+            // EXIF orientation: camera receipts are often rotated.
+            try {
+                InputStream is3 = getContentResolver().openInputStream(uri);
+                if (is3 != null) {
+                    android.media.ExifInterface exif =
+                            new android.media.ExifInterface(is3);
+                    int ori = exif.getAttributeInt(
+                            android.media.ExifInterface.TAG_ORIENTATION,
+                            android.media.ExifInterface.ORIENTATION_NORMAL);
+                    is3.close();
+                    android.graphics.Matrix m = new android.graphics.Matrix();
+                    switch (ori) {
+                        case android.media.ExifInterface.ORIENTATION_ROTATE_90:
+                            m.postRotate(90); break;
+                        case android.media.ExifInterface.ORIENTATION_ROTATE_180:
+                            m.postRotate(180); break;
+                        case android.media.ExifInterface.ORIENTATION_ROTATE_270:
+                            m.postRotate(270); break;
+                        case android.media.ExifInterface.ORIENTATION_FLIP_HORIZONTAL:
+                            m.postScale(-1, 1); break;
+                        case android.media.ExifInterface.ORIENTATION_FLIP_VERTICAL:
+                            m.postScale(1, -1); break;
+                        case android.media.ExifInterface.ORIENTATION_TRANSPOSE:
+                            m.postRotate(90); m.postScale(-1, 1); break;
+                        case android.media.ExifInterface.ORIENTATION_TRANSVERSE:
+                            m.postRotate(270); m.postScale(-1, 1); break;
+                        default: break;
+                    }
+                    if (!m.isIdentity()) {
+                        Bitmap rotated = Bitmap.createBitmap(bmp, 0, 0,
+                                bmp.getWidth(), bmp.getHeight(), m, true);
+                        if (rotated != bmp) bmp.recycle();
+                        bmp = rotated;
+                    }
+                }
+            } catch (Exception ignored) {}
             return bmp;
         } catch (Exception e) { return null; }
     }
@@ -3381,7 +3780,7 @@ public class MainActivity extends Activity {
         // Monthly Budget / safe-to-spend card with gold progress (mockup)
         LinearLayout bal2 = card(root);
         // safe to spend per day
-        int daysLeft = Math.max(1, daysInMonth(month) - dayOfMonth(today()) + 1);
+        int daysLeft = (int) Math.max(1, daysBetween(today(), monthEnd(month)) + 1);
         double totalBudget = budgetAmountFor(0, month);
         double safeBase = totalBudget > 0 ? totalBudget - expense : savings;
         double safePerDay = safeBase / daysLeft;
@@ -3455,7 +3854,10 @@ public class MainActivity extends Activity {
             bh.addView(all);
             bc.addView(bh);
             int shown = 0;
-            for (Db.Budget b : budgets) {
+            java.util.Set<Long> seenBudgetCats = new java.util.HashSet<>();
+            for (int bi = budgets.size() - 1; bi >= 0; bi--) {
+                Db.Budget b = budgets.get(bi); // newest row wins (dupes)
+                if (!seenBudgetCats.add(b.categoryId)) continue;
                 if (shown >= 4) break;
                 double spent = b.categoryId == 0 ? expense
                         : db().sumCategoryBdt(b.categoryId, monthStart(month), monthEnd(month));
@@ -3536,13 +3938,28 @@ public class MainActivity extends Activity {
         gap(box, 2);
         TextView v = tv(value, 15, true, valueColor);
         v.setSingleLine(true);
+        v.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        v.setAutoSizeTextTypeUniformWithConfiguration(
+                10, 15, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         box.addView(v);
         return box;
     }
     double budgetAmountFor(long categoryId, String month) {
+        double found = 0;
+        // Last (newest) row wins, matching the budgets screen, so a
+        // legacy duplicate row cannot show two different amounts.
         for (Db.Budget b : db().listBudgets(month))
-            if (b.categoryId == categoryId) return b.amount;
-        return 0;
+            if (b.categoryId == categoryId) found = b.amount;
+        return found;
+    }
+    String recurringAmountLabel(Db.Recurring r) {
+        Db.Account a = accountById(r.accountId);
+        String cur = a == null || a.currency == null ? "BDT" : a.currency;
+        String label = moneyCur(r.amount, cur);
+        String bracket = bdtBracket(r.amount, cur);
+        if (bracket == null) label += t(" (⚠️ Rate নেই)", " (⚠️ no rate)");
+        else if (!bracket.isEmpty()) label += " " + bracket;
+        return label;
     }
     void budgetProgressRow(LinearLayout parent, Db.Budget b, double spent) {
         gap(parent, 10);
@@ -3582,7 +3999,10 @@ public class MainActivity extends Activity {
                 LinearLayout mid = col();
                 long d = daysBetween(today(), iso(r.nextDate));
                 mid.addView(tv((r.note == null || r.note.isEmpty()
-                        ? categoryName(r.categoryId) : r.note) + " • " + money(r.amount),
+                        ? categoryName(r.categoryId) : r.note) + " • "
+                        + recurringAmountLabel(r)
+                        + (accountById(r.accountId) == null
+                            ? t(" ⚠️ খাতা মুছে গেছে", " ⚠️ account deleted") : ""),
                         13.5f, true, TEXT));
                 mid.addView(tv(d < 0 ? t("🚨 মেয়াদ পেরিয়ে গেছে (", "🚨 Overdue (")
                                 + dateShort(iso(r.nextDate)) + ")"
@@ -3638,13 +4058,29 @@ public class MainActivity extends Activity {
     }
     void postRecurring(Db.Recurring r) { postRecurring(r, r.amount); }
     void postRecurring(Db.Recurring r, double amount) {
+        if (accountById(r.accountId) == null) {
+            toastLong(t("এই নিয়মিত হিসাবের খাতাটি মুছে ফেলা হয়েছে — এটি বদলে নতুন খাতা বেছে নিন।",
+                    "This recurring item's account was deleted — edit it and choose an account."));
+            if (r.isBill()) billDialog(r); else recurringDialog(r);
+            return;
+        }
+        if (!(amount > 0) || !Double.isFinite(amount)) {
+            toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
+            return;
+        }
         Db.Txn tx = new Db.Txn();
         tx.type = r.type == null ? "expense" : r.type;
         tx.amount = amount;
         Db.Account acc = accountById(r.accountId);
         tx.currency = acc == null || acc.currency == null ? "BDT" : acc.currency;
         double liveRate = CurrencyRates.rateBdt(this, tx.currency);
-        tx.rate = liveRate > 0 ? liveRate : 1;
+        if (!"BDT".equals(tx.currency) && liveRate <= 0) {
+            // Never post at a silent 1:1 rate.
+            toastLong(t("⚠️ " + tx.currency + "-এর দাম এখনো আসেনি — মুদ্রা পেজ থেকে Refresh করুন, তারপর আবার চেষ্টা করুন।",
+                    "⚠️ No price yet for " + tx.currency + " — refresh on the Currencies page, then try again."));
+            return;
+        }
+        tx.rate = "BDT".equals(tx.currency) ? 1 : liveRate;
         tx.accountId = r.accountId;
         tx.categoryId = r.categoryId;
         tx.date = Db.parseDay(today());
@@ -3688,7 +4124,11 @@ public class MainActivity extends Activity {
                 + t("\nপরের বিলের তারিখ: ", "\nNext bill date: ")
                 + dateLabel(iso(next)), 12.5f, false, MUTED));
         gap(box, 12);
-        fieldLabel(box, t("এবার কত পরিশোধ করলেন (৳)", "Amount paid this time (BDT)"));
+        Db.Account billAcc = accountById(r.accountId);
+        String billCur = billAcc == null || billAcc.currency == null
+                ? "BDT" : billAcc.currency;
+        fieldLabel(box, t("এবার কত পরিশোধ করলেন (" + billCur + ")",
+                "Amount paid this time (" + billCur + ")"));
         EditText amtEt = input("0", trimNum(r.amount), true);
         box.addView(amtEt, lpW());
         gap(box, 6);
@@ -3744,19 +4184,29 @@ public class MainActivity extends Activity {
         go("add");
     }
     String trimNum(double v) {
-        if (v == Math.floor(v)) return String.valueOf((long) v);
-        return String.valueOf(v);
+        if (!Double.isFinite(v)) return "0";
+        // BigDecimal: no scientific notation, no (long) overflow,
+        // small crypto amounts keep their decimals.
+        return java.math.BigDecimal.valueOf(v).stripTrailingZeros()
+                .toPlainString();
     }
     /** Calculator expression evaluator: + - × ÷ ( ) % decimals. NaN on error. */
     double evalExpr(String expr) {
         if (expr == null) return Double.NaN;
-        String s = expr.replace("×", "*").replace("÷", "/").replace(",", "")
-                .replace(" ", "");
+        String bnDigits = "০১২৩৪৫৬৭৮৯";
+        StringBuilder norm = new StringBuilder();
+        for (char c : expr.toCharArray()) {
+            int i = bnDigits.indexOf(c);
+            norm.append(i >= 0 ? (char) ('0' + i) : c);
+        }
+        String s = norm.toString().replace("×", "*").replace("÷", "/")
+                .replace(",", "").replace(" ", "");
         if (s.isEmpty()) return Double.NaN;
         try {
             int[] pos = {0};
             double v = parseSum(s, pos);
-            if (pos[0] != s.length()) return Double.NaN;
+            if (pos[0] != s.length() || !Double.isFinite(v))
+                return Double.NaN;
             return v;
         } catch (Exception e) { return Double.NaN; }
     }
@@ -3764,8 +4214,27 @@ public class MainActivity extends Activity {
         double v = parseProduct(s, pos);
         while (pos[0] < s.length() && (s.charAt(pos[0]) == '+' || s.charAt(pos[0]) == '-')) {
             char op = s.charAt(pos[0]++);
-            double r = parseProduct(s, pos);
-            v = op == '+' ? v + r : v - r;
+            // "200+10%" means 200 + 10% of 200 (calculator style),
+            // not 200 + 0.1. Detect a bare number% term ahead.
+            int save = pos[0];
+            double pct = Double.NaN;
+            try {
+                int[] probe = {pos[0]};
+                double n = parseAtom(s, probe);
+                if (probe[0] > save && s.charAt(probe[0] - 1) == '%'
+                        && (probe[0] >= s.length()
+                            || "+-)".indexOf(s.charAt(probe[0])) >= 0))
+                    pct = n * 100.0; // parseAtom already divided by 100
+            } catch (Exception ignored) {}
+            if (!Double.isNaN(pct)) {
+                // consume the term for real
+                parseAtom(s, pos);
+                double r = v * pct / 100.0;
+                v = op == '+' ? v + r : v - r;
+            } else {
+                double r = parseProduct(s, pos);
+                v = op == '+' ? v + r : v - r;
+            }
         }
         return v;
     }
@@ -3774,6 +4243,8 @@ public class MainActivity extends Activity {
         while (pos[0] < s.length() && (s.charAt(pos[0]) == '*' || s.charAt(pos[0]) == '/')) {
             char op = s.charAt(pos[0]++);
             double r = parseAtom(s, pos);
+            if (op == '/' && r == 0)
+                throw new IllegalArgumentException("div0");
             v = op == '*' ? v * r : v / r;
         }
         return v;
@@ -4215,9 +4686,17 @@ public class MainActivity extends Activity {
         return name == null ? "" : name.toLowerCase(Locale.US)
                 .replaceAll("[^\\p{L}\\p{N}]", "");
     }
+    List<Db.Account> pickerAccountsCache = null;
+    long pickerAccountsCacheAt = 0;
     Db.Account findExistingPickerAccount(String type, String cardType,
                                          String... names) {
-        for (Db.Account a : db().listAccounts()) {
+        // Picker build calls this ~90 times; don't re-query each time.
+        if (pickerAccountsCache == null
+                || System.currentTimeMillis() - pickerAccountsCacheAt > 3000) {
+            pickerAccountsCache = db().listAccounts();
+            pickerAccountsCacheAt = System.currentTimeMillis();
+        }
+        for (Db.Account a : pickerAccountsCache) {
             boolean sameType = type.equals(a.type)
                     || ("other".equals(type) && a.type != null
                             && a.type.startsWith("other"));
@@ -4264,6 +4743,7 @@ public class MainActivity extends Activity {
         a.pinned = 0;
         a.hidden = 0;
         long id = db().addAccount(a);
+        pickerAccountsCache = null;
         dlg.dismiss();
         toast(t("✅ নতুন খাতা তৈরি হয়েছে: ", "✅ New account created: ") + name);
         cb.picked(id);
@@ -4292,6 +4772,7 @@ public class MainActivity extends Activity {
                     a.branch = "";
                     a.color = Color.parseColor("#78716C");
                     long id = db().addAccount(a);
+                    pickerAccountsCache = null;
                     toast(t("✅ নতুন খাতা তৈরি হয়েছে: ",
                             "✅ New account created: ") + n);
                     cb.picked(id);
@@ -4375,10 +4856,12 @@ public class MainActivity extends Activity {
                         + (a.hidden != 0 ? " • "
                                 + t("মোটে যোগ হয় না", "not in total") : "");
                 String cur2 = a.currency == null ? "BDT" : a.currency;
-                double bal2 = db().accountBalance(a.id);
+                double bal2 = accountBalanceOwn(a);
                 String right = moneyCur(bal2, cur2);
                 String bracket = bdtBracket(bal2, cur2);
-                if (bracket != null && !bracket.isEmpty())
+                if (bracket == null)
+                    right += "\n" + t("(⚠️ দাম আসেনি)", "(⚠️ no price)");
+                else if (!bracket.isEmpty())
                     right += "\n" + bracket;
                 LinearLayout line = pickerAccountRow(accountBadge(a, 44),
                         (a.pinned != 0 ? "📌 " : "") + a.name, sub, right,
@@ -4524,18 +5007,23 @@ public class MainActivity extends Activity {
                         "🔒👑 Free includes up to 5 accounts — creating more needs Gold Member."),
                         11.5f, true, GOLD2));
         };
-        search.addTextChangedListener(simpleWatcher(v -> build.run()));
+        final Runnable[] buildPending = {null};
+        search.addTextChangedListener(simpleWatcher(v -> {
+            if (buildPending[0] != null)
+                handler.removeCallbacks(buildPending[0]);
+            buildPending[0] = () -> build.run();
+            handler.postDelayed(buildPending[0], 180);
+        }));
         build.run();
     }
     void pickDate(String current, InputCb cb) {
         // Custom app-style calendar (never the system DatePicker):
         // gold-bordered card, month arrows, week-start aware,
         // today ring, selected day filled, holidays marked.
-        final Calendar shown = calOf(current == null || current.isEmpty()
-                ? today() : current);
+        String safeCurrent = isValidIsoDate(current) ? current : today();
+        final Calendar shown = calOf(safeCurrent);
         shown.set(Calendar.DAY_OF_MONTH, 1);
-        final String[] selected = {current == null || current.isEmpty()
-                ? today() : current};
+        final String[] selected = {safeCurrent};
         LinearLayout box = col();
         AppDialog dlg = appDialog(t("📅 তারিখ বেছে নিন", "📅 Choose date"),
                 box,
@@ -4660,6 +5148,10 @@ public class MainActivity extends Activity {
             requireGold("সব currency/crypto", "All currencies/crypto");
             return;
         }
+        if (!isValidIsoDate(fDate)) {
+            toastLong(t("তারিখ ঠিকমতো বেছে নিন।", "Choose a valid date."));
+            return;
+        }
         if (fType.equals("transfer")) {
             if (fToAccountId == 0 || accountById(fToAccountId) == null) {
                 toastLong(t("কোন খাতায় যাবে, তা বেছে নিন।", "Choose the destination account."));
@@ -4674,7 +5166,7 @@ public class MainActivity extends Activity {
         double rate = 1;
         if (!"BDT".equals(fCurrency)) {
             rate = parseD(fRate);
-            if (rate <= 0) {
+            if (rate <= 0 || !Double.isFinite(rate) || rate > 1e12) {
                 toastLong(t("লাইভ দাম আনা হয়নি — 🔄 Refresh করুন, অথবা Rate হাতে বসান।",
                         "No live price yet — tap Refresh, or type the rate manually."));
                 return;
@@ -4713,13 +5205,18 @@ public class MainActivity extends Activity {
                     double dstRate = rateFor(destCur);
                     if (dstRate > 0 && rate > 0) toAmt = amount * rate / dstRate;
                 }
-                if (toAmt <= 0 || !Double.isFinite(toAmt)) {
-                    toastLong(t("ওই খাতায় কত যাবে (" + destCur + ") তা বসান — Rate এখনো আসেনি।",
-                            "Enter the amount received (" + destCur + ") — no rate yet."));
+                if (toAmt <= 0 || !Double.isFinite(toAmt) || toAmt > 1e12) {
+                    toastLong(t("ওই খাতায় কত যাবে (" + destCur + ") তা ঠিকমতো বসান — Rate এখনো আসেনি বা পরিমাণ ঠিক নয়।",
+                            "Enter a valid amount received (" + destCur + ") — no rate yet, or the amount is invalid."));
                     return;
                 }
                 double tScale = "BDT".equals(destCur) ? 100.0 : 100000000.0;
                 tx.toAmount = Math.round(toAmt * tScale) / tScale;
+                if (tx.toAmount <= 0) {
+                    toastLong(t("ওই খাতায় যাওয়ার পরিমাণ খুব ছোট — Save করা যাচ্ছে না।",
+                            "Received amount is too small to save."));
+                    return;
+                }
             }
         }
         tx.categoryId = fType.equals("transfer") ? 0 : fCategoryId;
@@ -4801,27 +5298,63 @@ public class MainActivity extends Activity {
             }
             return v;
         }
-        // Bangla number words (common ones)
-        String[][] words = {
-            {"এক", "1"}, {"দুই", "2"}, {"তিন", "3"}, {"চার", "4"}, {"পাঁচ", "5"},
-            {"ছয়", "6"}, {"সাত", "7"}, {"আট", "8"}, {"নয়", "9"}, {"দশ", "10"},
-            {"বিশ", "20"}, {"পঞ্চাশ", "50"}, {"একশো", "100"}, {"দুইশো", "200"},
-            {"তিনশো", "300"}, {"চারশো", "400"}, {"পাঁচশো", "500"}, {"হাজার", "1000"},
+        // Sequential number-word parsing (Bangla + English):
+        // "দুই হাজার পাঁচশো" = 2500, "এক লাখ বিশ হাজার" = 120000.
+        // Longest-match-first over the whole string got these wrong.
+        java.util.Map<String, Double> words = new java.util.HashMap<>();
+        String[][] wordDef = {
+            {"শূন্য","0"},{"এক","1"},{"দুই","2"},{"তিন","3"},{"চার","4"},
+            {"পাঁচ","5"},{"ছয়","6"},{"সাত","7"},{"আট","8"},{"নয়","9"},
+            {"দশ","10"},{"এগারো","11"},{"বারো","12"},{"তেরো","13"},
+            {"চৌদ্দ","14"},{"পনেরো","15"},{"ষোলো","16"},{"সতেরো","17"},
+            {"আঠারো","18"},{"ঊনিশ","19"},{"বিশ","20"},{"ত্রিশ","30"},
+            {"চল্লিশ","40"},{"পঞ্চাশ","50"},{"ষাট","60"},{"সত্তর","70"},
+            {"আশি","80"},{"নব্বই","90"},
+            {"zero","0"},{"one","1"},{"two","2"},{"three","3"},
+            {"four","4"},{"five","5"},{"six","6"},{"seven","7"},
+            {"eight","8"},{"nine","9"},{"ten","10"},{"eleven","11"},
+            {"twelve","12"},{"twenty","20"},{"thirty","30"},
+            {"forty","40"},{"fifty","50"},{"sixty","60"},
+            {"seventy","70"},{"eighty","80"},{"ninety","90"},
         };
-        // Longest match first: পাঁচশো (500) must win over পাঁচ (5).
-        java.util.Arrays.sort(words,
-                (a, b) -> Integer.compare(b[0].length(), a[0].length()));
-        double total = 0;
-        String rest = s;
-        for (String[] w : words) {
-            if (rest.contains(w[0])) {
-                double v = parseD(w[1]);
-                if (v >= 1000 && total > 0 && total < 100) total *= v;
-                else total += v;
-                rest = rest.replace(w[0], " ");
+        for (String[] w : wordDef) words.put(w[0], parseD(w[1]));
+        java.util.Map<String, Double> mult = new java.util.HashMap<>();
+        mult.put("শো", 100.0); mult.put("শত", 100.0);
+        mult.put("hundred", 100.0);
+        mult.put("হাজার", 1000.0); mult.put("thousand", 1000.0);
+        mult.put("লাখ", 100000.0); mult.put("lakh", 100000.0);
+        mult.put("lac", 100000.0);
+        mult.put("কোটি", 10000000.0); mult.put("crore", 10000000.0);
+        // Compound hundreds as single tokens (পাঁচশো = 500).
+        java.util.Map<String, Double> compound = new java.util.HashMap<>();
+        compound.put("একশো", 100.0); compound.put("দুইশো", 200.0);
+        compound.put("তিনশো", 300.0); compound.put("চারশো", 400.0);
+        compound.put("পাঁচশো", 500.0); compound.put("ছয়শো", 600.0);
+        compound.put("সাতশো", 700.0); compound.put("আটশো", 800.0);
+        compound.put("নয়শো", 900.0);
+        double total = 0, current = 0;
+        boolean any = false;
+        for (String tok : s.toLowerCase(Locale.US).split("[^\\p{L}\\p{N}.]+")) {
+            if (tok.isEmpty()) continue;
+            if (compound.containsKey(tok)) {
+                current += compound.get(tok); any = true;
+            } else if (words.containsKey(tok)) {
+                current += words.get(tok); any = true;
+            } else if (mult.containsKey(tok)) {
+                double mul = mult.get(tok);
+                if (mul == 100.0) {
+                    current = (current == 0 ? 1 : current) * 100.0;
+                } else {
+                    total += (current == 0 ? 1 : current) * mul;
+                    current = 0;
+                }
+                any = true;
+            } else if (tok.matches("\\d+(\\.\\d+)?")) {
+                current += parseD(tok); any = true;
             }
         }
-        return total > 0 ? total : Double.NaN;
+        total += current;
+        return any && total > 0 ? total : Double.NaN;
     }
     void pickReceiptPhoto() {
         Intent i = new Intent(Intent.ACTION_GET_CONTENT);
@@ -4858,6 +5391,24 @@ public class MainActivity extends Activity {
         } catch (Exception e) { return ""; }
     }
 
+    /** Db search uses LIKE, so % and _ in the query act as wildcards
+     *  there; re-filter literally here so "100%" finds only "100%". */
+    List<Db.Txn> literalSearchFilter(List<Db.Txn> in, String q) {
+        if (q == null || (!q.contains("%") && !q.contains("_")
+                && !q.contains("\\"))) return in;
+        String needle = q.trim().toLowerCase(Locale.US);
+        List<Db.Txn> out = new ArrayList<>();
+        for (Db.Txn tx : in) {
+            String hay = ((tx.note == null ? "" : tx.note) + " "
+                    + (tx.member == null ? "" : tx.member) + " "
+                    + (tx.currency == null ? "" : tx.currency) + " "
+                    + (tx.type == null ? "" : tx.type) + " "
+                    + categoryName(tx.categoryId) + " "
+                    + accountName(tx.accountId)).toLowerCase(Locale.US);
+            if (hay.contains(needle)) out.add(tx);
+        }
+        return out;
+    }
     // ---------- HISTORY ----------
     void screenHistory(LinearLayout root) {
         LinearLayout sc = card(root);
@@ -4914,7 +5465,7 @@ public class MainActivity extends Activity {
         sc.addView(monthRow, lpW());
 
         List<Db.Txn> txns;
-        if (!histQuery.isEmpty()) txns = sortedTxns(db().searchTxns(histQuery));
+        if (!histQuery.isEmpty()) txns = literalSearchFilter(sortedTxns(db().searchTxns(histQuery)), histQuery);
         else if (!histMonth.isEmpty())
             txns = sortedTxns(db().listTxns(monthStart(histMonth), monthEnd(histMonth)));
         else txns = sortedTxns(db().listTxns("2000-01-01", "2100-12-31"));
@@ -4922,7 +5473,13 @@ public class MainActivity extends Activity {
         double sumIn = 0, sumOut = 0;
         for (Db.Txn tx : txns) {
             if (!histFilter.equals("all") && !histFilter.equals(tx.type)) continue;
-            if (!histMonth.isEmpty() && !monthOf(iso(tx.date)).equals(histMonth)) continue;
+            if (!histMonth.isEmpty()) {
+                String d = iso(tx.date);
+                // Salary-day months spill into the next calendar
+                // month — filter by the period, not the label.
+                if (d.compareTo(monthStart(histMonth)) < 0
+                        || d.compareTo(monthEnd(histMonth)) > 0) continue;
+            }
             filtered.add(tx);
             if ("income".equals(tx.type)) sumIn += txnBdt(tx);
             if ("expense".equals(tx.type)) sumOut += txnBdt(tx);
@@ -4948,6 +5505,14 @@ public class MainActivity extends Activity {
                     t("➕ নতুন হিসাব", "➕ Add Entry"), () -> openAdd("expense", 0));
             return;
         }
+        // Precompute day sums once (was O(n^2) over the list).
+        HashMap<String, double[]> daySums = new HashMap<>();
+        for (Db.Txn tx : filtered) {
+            double[] a = daySums.computeIfAbsent(iso(tx.date),
+                    k -> new double[2]);
+            if ("income".equals(tx.type)) a[0] += txnBdt(tx);
+            if ("expense".equals(tx.type)) a[1] += txnBdt(tx);
+        }
         String lastDate = "";
         LinearLayout dayCard = null;
         int shown = 0;
@@ -4958,13 +5523,11 @@ public class MainActivity extends Activity {
                 dayCard = card(root);
                 LinearLayout dh = row();
                 dh.addView(tv(dateLabel(iso(tx.date)), 13.5f, true, TEXT), lpWeight());
-                double dayOut = 0, dayIn = 0;
-                for (Db.Txn d : filtered) {
-                    if (!iso(d.date).equals(lastDate)) continue;
-                    if ("expense".equals(d.type)) dayOut += txnBdt(d);
-                    if ("income".equals(d.type)) dayIn += txnBdt(d);
-                }
-                String daySum = (dayIn > 0 ? "+৳" + num(dayIn) + "  " : "")
+                double[] ds = daySums.get(lastDate);
+                double dayIn = ds == null ? 0 : ds[0];
+                double dayOut = ds == null ? 0 : ds[1];
+                String daySum = balancesHidden() ? "••••"
+                        : (dayIn > 0 ? "+৳" + num(dayIn) + "  " : "")
                         + (dayOut > 0 ? "-৳" + num(dayOut) : "");
                 dh.addView(tv(daySum.trim(), 12.5f, true, MUTED));
                 dayCard.addView(dh);
@@ -5045,7 +5608,7 @@ public class MainActivity extends Activity {
             sub2.append(" • ").append(t("মোটে যোগ হয় না", "not in total"));
         mid.addView(tv(sub2.toString(), 11.5f, false, MUTED));
         line.addView(mid, lpWeight());
-        double bal = db().accountBalance(a.id);
+        double bal = accountBalanceOwn(a);
         String cur = a.currency == null ? "BDT" : a.currency;
         LinearLayout amtCol = col();
         amtCol.setGravity(Gravity.END);
@@ -5053,6 +5616,9 @@ public class MainActivity extends Activity {
         TextView bv = tv(moneyCur(bal, cur), 18, true, bal < 0 ? RED : TEXT);
         bv.setGravity(Gravity.END);
         bv.setSingleLine(true);
+        bv.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        bv.setAutoSizeTextTypeUniformWithConfiguration(
+                11, 18, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         amtCol.addView(bv);
         // Below, in brackets: BDT equivalent at the live price.
         String bracket = bdtBracket(bal, cur);
@@ -5258,7 +5824,8 @@ public class MainActivity extends Activity {
         }
         walletRecentHistory(root);
     }
-    void confirmDeleteAccount(Db.Account a) {
+    void confirmDeleteAccount(Db.Account a) { confirmDeleteAccount(a, null); }
+    void confirmDeleteAccount(Db.Account a, Runnable onCancel) {
         if (a == null) return;
         confirmDialog(t("খাতা মুছে ফেলবেন?", "Delete this account?"),
                 t("খাতাটা মুছে যাবে। এই খাতার হিসাবগুলো History-তে থেকে যাবে, কিন্তু ব্যালেন্সে আর যোগ হবে না।",
@@ -5270,7 +5837,7 @@ public class MainActivity extends Activity {
                     if (snapshot != null)
                         showUndo(t("খাতা মুছে ফেলা হয়েছে।", "Account deleted."),
                                 () -> db().restoreAccount(snapshot));
-                });
+                }, onCancel);
     }
     void accountActionsDialog(Db.Account a) {
         if (a == null) return;
@@ -5537,15 +6104,30 @@ public class MainActivity extends Activity {
         String[] acctColorHex = {"#22C55E", "#0EA5E9", "#F59E0B", "#EF4444",
                 "#8B5CF6", "#EC4899", "#E2136E", "#D4AF37"};
         LinearLayout colorRow = row();
+        List<View> colorDots = new ArrayList<>();
+        List<Integer> colorDotCols = new ArrayList<>();
+        final EditText[] customColorRef = {null};
+        Runnable redrawColorDots = () -> {
+            for (int i = 0; i < colorDots.size(); i++) {
+                int c = colorDotCols.get(i);
+                colorDots.get(i).setBackground(roundBg(c,
+                        colorSel[0] == c ? TEXT : c, 999));
+            }
+        };
         for (String hex : acctColorHex) {
             int col = Color.parseColor(hex);
             View dot = new View(this);
             dot.setBackground(roundBg(col, colorSel[0] == col ? TEXT : col, 999));
             dot.setLayoutParams(lp(dp(30), dp(30)));
+            dot.setContentDescription(hex);
             dot.setOnClickListener(v -> {
                 colorSel[0] = col;
-                dot.setBackground(roundBg(col, TEXT, 999));
+                // Tapped dot wins: clear the prefilled hex that used
+                // to silently override it on save.
+                if (customColorRef[0] != null) customColorRef[0].setText("");
+                redrawColorDots.run();
             });
+            colorDots.add(dot); colorDotCols.add(col);
             colorRow.addView(dot);
             gapH(colorRow, 7);
         }
@@ -5557,6 +6139,7 @@ public class MainActivity extends Activity {
                 existing != null && existing.color != 0
                         ? String.format(Locale.US, "#%06X", existing.color & 0xFFFFFF) : "",
                 false);
+        customColorRef[0] = customColorEt;
         box.addView(customColorEt, lpW());
         gap(box, 12);
         final boolean[] pinnedSel = {existing != null && existing.pinned != 0};
@@ -5639,6 +6222,8 @@ public class MainActivity extends Activity {
                     nameEt.setText(bn() ? e[1] : e[0]);
                     try { colorSel[0] = Color.parseColor(e[4]); }
                     catch (Exception ignored) {}
+                    customColorEt.setText(""); // brand colour wins
+                    redrawColorDots.run();
                     String wantCur = "exchange".equals(kind) ? "USDT"
                             : "wallet".equals(kind) ? "USD" : "BDT";
                     int ci = curList.indexOf(wantCur);
@@ -5684,7 +6269,8 @@ public class MainActivity extends Activity {
                 t("Save করুন", "Save"), null,
                 t("বাতিল", "Cancel"), null,
                 existing != null ? t("🗑️ মুছুন", "🗑️ Delete") : null,
-                existing != null ? () -> confirmDeleteAccount(existing) : null);
+                existing != null ? () -> confirmDeleteAccount(existing,
+                        () -> accountDialog(existing)) : null);
         wireSaveButton(dlg, saveAction);
     }
 
@@ -5835,22 +6421,27 @@ public class MainActivity extends Activity {
         final int[] colorSel = {existing == null || existing.color == 0
                 ? Color.parseColor(CAT_COLORS[0]) : existing.color};
         LinearLayout colorRow = row();
+        List<View> catDots = new ArrayList<>();
+        List<Integer> catDotCols = new ArrayList<>();
+        final EditText[] customCatColorRef = {null};
         for (String colHex : CAT_COLORS) {
             View dot = new View(this);
             int col = Color.parseColor(colHex);
             boolean sel = col == colorSel[0];
             dot.setBackground(roundBg(col, sel ? TEXT : col, 999));
             dot.setLayoutParams(lp(dp(30), dp(30)));
+            dot.setContentDescription(colHex);
             dot.setOnClickListener(v -> {
                 colorSel[0] = col;
-                for (int i = 0; i < colorRow.getChildCount(); i++) {
-                    View child = colorRow.getChildAt(i);
-                    if (child != dot && child.getLayoutParams().width == dp(30)) {
-                        // reset ring by re-setting plain bg is lossy; keep simple:
-                    }
+                if (customCatColorRef[0] != null)
+                    customCatColorRef[0].setText("");
+                for (int i = 0; i < catDots.size(); i++) {
+                    int c = catDotCols.get(i);
+                    catDots.get(i).setBackground(roundBg(c,
+                            c == col ? TEXT : c, 999));
                 }
-                dot.setBackground(roundBg(col, TEXT, 999));
             });
+            catDots.add(dot); catDotCols.add(col);
             colorRow.addView(dot);
             gapH(colorRow, 7);
         }
@@ -5859,11 +6450,31 @@ public class MainActivity extends Activity {
         fieldLabel(box, t("✏️ অন্যান্য রঙ — Hex code লিখুন (ইচ্ছা হলে)",
                 "✏️ Other colour — write a hex code (optional)"));
         EditText customCatColorEt = input("#RRGGBB", "", false);
+        customCatColorRef[0] = customCatColorEt;
         box.addView(customCatColorEt, lpW());
         java.util.function.Supplier<String> saveAction = () -> {
                     String name = nameEt.getText().toString().trim();
                     if (name.isEmpty()) {
                         return t("খাতের নাম লিখুন।", "Enter a category name.");
+                    }
+                    // Type change would reinterpret every past entry,
+                    // budget and recurring item using this category.
+                    if (existing != null && existing.type != null
+                            && !existing.type.equals(typeSel[0])) {
+                        boolean used = false;
+                        for (Db.Txn tx : db().listTxns())
+                            if (tx.categoryId == existing.id) { used = true; break; }
+                        if (!used) for (Db.Recurring r : db().listRecurring())
+                            if (r.categoryId == existing.id) { used = true; break; }
+                        if (used) return t("এই খাতে আগের হিসাব আছে — খরচ থেকে আয় (বা উল্টো) করা যাবে না। নতুন খাত বানান।",
+                                "This category has past entries — its type cannot be changed. Create a new category.");
+                    }
+                    for (Db.Category other : db().listCategories(typeSel[0])) {
+                        if ((existing == null || other.id != existing.id)
+                                && other.name != null
+                                && other.name.trim().equalsIgnoreCase(name))
+                            return t("এই নামে খাত আগেই আছে।",
+                                    "A category with this name already exists.");
                     }
                     Db.Category cat = existing == null ? new Db.Category() : existing;
                     cat.name = name;
@@ -5898,7 +6509,8 @@ public class MainActivity extends Activity {
             Button del = btn(t("🗑️ এই খাত মুছে ফেলুন", "🗑️ Delete this category"), false);
             del.setTextColor(RED);
             del.setOnClickListener(v -> {
-                dlg.dismiss();
+                // Confirm sits above this dialog: Cancel returns to
+                // the form exactly as it was.
                 confirmDialog(t("খাত মুছে ফেলবেন?", "Delete this category?"),
                         t("খাতটা মুছে যাবে। আগের হিসাবগুলো History-তে থাকবে।",
                                 "The category will be deleted. Past entries stay in History."),
@@ -5906,6 +6518,7 @@ public class MainActivity extends Activity {
                             Db.Category snapshot = db().getCategory(existing.id);
                             db().deleteCategory(existing.id);
                             render();
+                            dlg.dismiss();
                             showUndo(t("খাত মুছে ফেলা হয়েছে।", "Category deleted."),
                                     () -> db().restoreCategory(snapshot));
                         });
@@ -6058,7 +6671,9 @@ public class MainActivity extends Activity {
                         + t(" Budget — ", " Budget — ") + monthLabel(month);
         inputDialogChecked(title, current > 0 ? trimNum(current) : "", true, v -> {
             double amount = parseD(v);
-            if (amount <= 0)
+            if (amount <= 0 || !Double.isFinite(amount) || amount > 1e12
+                    || month == null
+                    || !month.matches("\\d{4}-(0[1-9]|1[0-2])"))
                 return t("Budget-এর পরিমাণ ঠিকমতো বসান।", "Enter a valid budget amount.");
             db().setBudget(categoryId, month, amount);
             toast(t("✅ Budget বসানো হয়েছে।", "✅ Budget set."));
@@ -6165,7 +6780,7 @@ public class MainActivity extends Activity {
                 String name = r.note == null || r.note.isEmpty()
                         ? t(billTypeDef(r.billType)[2], billTypeDef(r.billType)[3])
                         : r.note;
-                mid.addView(tv(name + "  •  " + money(r.amount), 14, true,
+                mid.addView(tv(name + "  •  " + recurringAmountLabel(r), 14, true,
                         r.active != 0 ? TEXT : MUTED));
                 long d = r.nextDate <= 0 ? 999 : daysBetween(today(), iso(r.nextDate));
                 String dueText = r.active == 0 ? t("বন্ধ আছে (Paused)", "Paused")
@@ -6231,7 +6846,7 @@ public class MainActivity extends Activity {
             LinearLayout mid = col();
             String name = r.note == null || r.note.isEmpty()
                     ? categoryName(r.categoryId) : r.note;
-            mid.addView(tv(name + "  •  " + money(r.amount), 14, true,
+            mid.addView(tv(name + "  •  " + recurringAmountLabel(r), 14, true,
                     r.active != 0 ? TEXT : MUTED));
             long d = r.nextDate <= 0 ? 999 : daysBetween(today(), iso(r.nextDate));
             String dueText = r.active == 0 ? t("বন্ধ আছে (Paused)", "Paused")
@@ -6295,7 +6910,13 @@ public class MainActivity extends Activity {
             });
         });
         gap(box, 12);
-        fieldLabel(box, t("পরিমাণ (Amount, ৳)", "Amount (BDT)"));
+        Db.Account billAcc0 = existing == null ? null
+                : accountById(existing.accountId);
+        String billCur0 = billAcc0 == null || billAcc0.currency == null
+                ? "BDT" : billAcc0.currency;
+        TextView billAmtLabel = fieldLabel(box,
+                t("পরিমাণ (Amount, " + billCur0 + ")",
+                        "Amount (" + billCur0 + ")"));
         EditText amtEt = input("0", existing == null ? "" : trimNum(existing.amount), true);
         box.addView(amtEt, lpW());
         gap(box, 12);
@@ -6343,15 +6964,25 @@ public class MainActivity extends Activity {
                 ? db().listAccounts().get(0).id : existing.accountId};
         Button accBtn = btn(accountName(accSel[0]) + "  ▾", false);
         accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
-                id -> { accSel[0] = id; accBtn.setText(accountName(id) + "  ▾"); }));
+                id -> {
+                    accSel[0] = id;
+                    accBtn.setText(accountName(id) + "  ▾");
+                    Db.Account na = accountById(id);
+                    String nc = na == null || na.currency == null
+                            ? "BDT" : na.currency;
+                    billAmtLabel.setText(t("পরিমাণ (Amount, " + nc + ")",
+                            "Amount (" + nc + ")"));
+                }));
         box.addView(accBtn, lpW());
         final boolean[] activeSel = {existing == null || existing.active != 0};
         if (existing != null) {
             gap(box, 6);
-            toggleRow(box, "⏰", t("Reminder চালু", "Reminder active"),
+            final TextView[] billSw = {null};
+            billSw[0] = toggleRow(box, "⏰", t("Reminder চালু", "Reminder active"),
                     t("বন্ধ রাখলে মনে করিয়ে দেবে না", "Paused bills do not remind"),
                     activeSel[0], () -> {
                         activeSel[0] = !activeSel[0];
+                        refreshToggle(billSw[0], activeSel[0]);
                         toast(activeSel[0] ? t("চালু হবে (Save চাপুন)", "Will activate (tap Save)")
                                 : t("বন্ধ হবে (Save চাপুন)", "Will pause (tap Save)"));
                     });
@@ -6397,13 +7028,13 @@ public class MainActivity extends Activity {
             Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
             del.setTextColor(RED);
             del.setOnClickListener(v -> {
-                dlg.dismiss();
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
                         t("মাসিক বিলটা মুছে যাবে, Reminder আর আসবে না।",
                                 "This monthly bill will be deleted and reminders will stop."),
                         () -> {
                             Db.Recurring snapshot = db().getRecurring(existing.id);
                             db().deleteRecurring(existing.id); render();
+                            dlg.dismiss();
                             showUndo(t("মাসিক বিল মুছে ফেলা হয়েছে।", "Monthly bill deleted."),
                                     () -> db().restoreRecurring(snapshot));
                         });
@@ -6446,7 +7077,13 @@ public class MainActivity extends Activity {
                 existing == null ? "" : existing.note, false);
         box.addView(nameEt, lpW());
         gap(box, 12);
-        fieldLabel(box, t("পরিমাণ (Amount, ৳)", "Amount (BDT)"));
+        Db.Account recAcc0 = existing == null ? null
+                : accountById(existing.accountId);
+        String recCur0 = recAcc0 == null || recAcc0.currency == null
+                ? "BDT" : recAcc0.currency;
+        TextView recAmtLabel = fieldLabel(box,
+                t("পরিমাণ (Amount, " + recCur0 + ")",
+                        "Amount (" + recCur0 + ")"));
         EditText amtEt = input("0", existing == null ? "" : trimNum(existing.amount), true);
         box.addView(amtEt, lpW());
         gap(box, 12);
@@ -6505,7 +7142,15 @@ public class MainActivity extends Activity {
                         "👛 Choose account — all accounts ▾")
                 : accountName(accSel[0]) + "  ▾", false);
         accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
-                id -> { accSel[0] = id; accBtn.setText(accountName(id) + "  ▾"); }));
+                id -> {
+                    accSel[0] = id;
+                    accBtn.setText(accountName(id) + "  ▾");
+                    Db.Account na = accountById(id);
+                    String nc = na == null || na.currency == null
+                            ? "BDT" : na.currency;
+                    recAmtLabel.setText(t("পরিমাণ (Amount, " + nc + ")",
+                            "Amount (" + nc + ")"));
+                }));
         box.addView(accBtn, lpW());
         gap(box, 12);
         fieldLabel(box, t("খাত (Category)", "Category"));
@@ -6544,10 +7189,12 @@ public class MainActivity extends Activity {
         final boolean[] activeSel = {existing == null || existing.active != 0};
         if (existing != null) {
             gap(box, 6);
-            toggleRow(box, "⏰", t("Reminder চালু", "Reminder active"),
+            final TextView[] recSw = {null};
+            recSw[0] = toggleRow(box, "⏰", t("Reminder চালু", "Reminder active"),
                     t("বন্ধ রাখলে মনে করিয়ে দেবে না", "Paused items do not remind"),
                     activeSel[0], () -> {
                         activeSel[0] = !activeSel[0];
+                        refreshToggle(recSw[0], activeSel[0]);
                         toast(activeSel[0] ? t("চালু হবে (Save চাপুন)", "Will activate (tap Save)")
                                 : t("বন্ধ হবে (Save চাপুন)", "Will pause (tap Save)"));
                     });
@@ -6604,12 +7251,12 @@ public class MainActivity extends Activity {
             Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
             del.setTextColor(RED);
             del.setOnClickListener(v -> {
-                dlg.dismiss();
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
                         t("নিয়মিত হিসাবটা মুছে যাবে।", "This recurring item will be deleted."),
                         () -> {
                             Db.Recurring snapshot = db().getRecurring(existing.id);
                             db().deleteRecurring(existing.id); render();
+                            dlg.dismiss();
                             showUndo(t("নিয়মিত হিসাব মুছে ফেলা হয়েছে।", "Recurring deleted."),
                                     () -> db().restoreRecurring(snapshot));
                         });
@@ -6777,26 +7424,45 @@ public class MainActivity extends Activity {
         Button dateBtn = btn(deadlineSel[0] == null || deadlineSel[0].isEmpty()
                 ? t("📅 তারিখ বেছে নিন (ইচ্ছা হলে)", "📅 Pick a date (optional)")
                 : "📅  " + dateLabel(deadlineSel[0]) + "  ▾", false);
+        final TextView[] clearRef = {null};
         dateBtn.setOnClickListener(v -> pickDate(
                 deadlineSel[0] == null || deadlineSel[0].isEmpty() ? today() : deadlineSel[0],
                 iso -> {
                     deadlineSel[0] = iso;
                     dateBtn.setText("📅  " + dateLabel(iso) + "  ▾");
+                    if (clearRef[0] != null)
+                        clearRef[0].setVisibility(View.VISIBLE);
                 }));
         box.addView(dateBtn, lpW());
-        if (existing != null && existing.deadline > 0) {
-            gap(box, 6);
-            TextView clear = tv(t("তারিখ সরিয়ে দিন", "Clear deadline"), 12, true, RED);
-            clear.setPadding(dp(4), dp(6), dp(4), dp(6));
-            clear.setOnClickListener(v -> {
-                deadlineSel[0] = "";
-                dateBtn.setText(t("📅 তারিখ বেছে নিন (ইচ্ছা হলে)", "📅 Pick a date (optional)"));
-            });
-            box.addView(clear);
-        }
+        gap(box, 6);
+        TextView clear = tv(t("তারিখ সরিয়ে দিন", "Clear deadline"), 12, true, RED);
+        clear.setPadding(dp(4), dp(6), dp(4), dp(6));
+        clear.setVisibility(deadlineSel[0] == null || deadlineSel[0].isEmpty()
+                ? View.GONE : View.VISIBLE);
+        clear.setOnClickListener(v -> {
+            deadlineSel[0] = "";
+            dateBtn.setText(t("📅 তারিখ বেছে নিন (ইচ্ছা হলে)", "📅 Pick a date (optional)"));
+            clear.setVisibility(View.GONE);
+        });
+        clearRef[0] = clear;
+        box.addView(clear);
         java.util.function.Supplier<String> saveAction = () -> {
                     String name = nameEt.getText().toString().trim();
                     double target = parseD(targetEt.getText().toString());
+                    if (deadlineSel[0] != null && !deadlineSel[0].isEmpty()) {
+                        if (!isValidIsoDate(deadlineSel[0]))
+                            return t("শেষ তারিখ ঠিকমতো বেছে নিন।",
+                                    "Choose a valid deadline.");
+                        boolean unchanged = existing != null
+                                && existing.deadline > 0
+                                && deadlineSel[0].equals(iso(existing.deadline));
+                        if (!unchanged && deadlineSel[0].compareTo(today()) < 0)
+                            return t("শেষ তারিখ আজকের আগের হতে পারে না — সামনের তারিখ বেছে নিন, অথবা তারিখ সরিয়ে দিন।",
+                                    "Deadline cannot be in the past — pick a future date or clear it.");
+                    }
+                    if (!Double.isFinite(target) || target > 1e12)
+                        return t("কত টাকা জমাতে চান, তা ঠিকমতো বসান।",
+                                "Enter a valid target amount.");
                     if (name.isEmpty()) {
                         return t("লক্ষ্যের নাম লিখুন।", "Enter a goal name.");
                     }
@@ -6824,12 +7490,12 @@ public class MainActivity extends Activity {
             Button del = btn(t("🗑️ লক্ষ্য মুছে ফেলুন", "🗑️ Delete goal"), false);
             del.setTextColor(RED);
             del.setOnClickListener(v -> {
-                dlg.dismiss();
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this goal?"),
                         t("লক্ষ্যটা মুছে যাবে।", "This goal will be deleted."),
                         () -> {
                             Db.Goal snapshot = db().getGoal(existing.id);
                             db().deleteGoal(existing.id); render();
+                            dlg.dismiss();
                             showUndo(t("লক্ষ্য মুছে ফেলা হয়েছে।", "Goal deleted."),
                                     () -> db().restoreGoal(snapshot));
                         });
@@ -6967,13 +7633,17 @@ public class MainActivity extends Activity {
         calcBtn.setOnClickListener(v -> {
             double p = parseD(principalEt.getText().toString());
             double annual = parseD(rateEt.getText().toString());
-            int months = (int) parseD(monthsEt.getText().toString());
+            double monthsD = parseD(monthsEt.getText().toString());
             emiOut.removeAllViews();
-            if (p <= 0 || months <= 0) {
-                toastLong(t("Loan-এর পরিমাণ আর মেয়াদ বসান।",
-                        "Enter the loan amount and term."));
+            if (p <= 0 || !Double.isFinite(p) || p > 1e12
+                    || monthsD != Math.floor(monthsD)
+                    || monthsD < 1 || monthsD > 600
+                    || !Double.isFinite(annual) || annual < 0 || annual > 100) {
+                toastLong(t("Loan-এর পরিমাণ, সুদের হার (০–১০০%) আর মেয়াদ (১–৬০০ মাস, পুরো সংখ্যা) ঠিকমতো বসান।",
+                        "Enter a valid loan amount, rate (0–100%) and term (1–600 whole months)."));
                 return;
             }
+            int months = (int) monthsD;
             double monthlyRate = annual / 1200.0;
             double emiVal = monthlyRate > 0
                     ? p * monthlyRate * Math.pow(1 + monthlyRate, months)
@@ -6996,7 +7666,7 @@ public class MainActivity extends Activity {
                 d.paid = 0;
                 d.emi = Math.round(emiVal);
                 d.months = months;
-                d.dueDate = Db.parseDay(addDays(today(), months * 30));
+                d.dueDate = Db.parseDay(shiftMonthDate(today(), months));
                 debtDialog(d);
             });
             emiOut.addView(saveLoan, lpW());
@@ -7086,8 +7756,15 @@ public class MainActivity extends Activity {
                     debt.total = total;
                     debt.paid = Math.min(total,
                             Math.max(0, parseD(paidEt.getText().toString())));
-                    debt.emi = Math.max(0, parseD(emiEt.getText().toString()));
-                    debt.months = (int) Math.max(0, parseD(monthsEt.getText().toString()));
+                    double emiV = parseD(emiEt.getText().toString());
+                    double monthsV = parseD(monthsEt.getText().toString());
+                    if (!Double.isFinite(emiV) || emiV < 0 || emiV > 1e12
+                            || monthsV != Math.floor(monthsV)
+                            || monthsV < 0 || monthsV > 600)
+                        return t("EMI আর মেয়াদ (পুরো মাস, সর্বোচ্চ ৬০০) ঠিকমতো বসান।",
+                                "Enter a valid EMI and term (whole months, max 600).");
+                    debt.emi = emiV;
+                    debt.months = (int) monthsV;
                     if (debt.emi <= 0 && debt.months > 0)
                         debt.emi = Math.round((total - debt.paid) / debt.months);
                     debt.dueDate = dueSel[0] == null || dueSel[0].isEmpty()
@@ -7109,13 +7786,13 @@ public class MainActivity extends Activity {
             Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
             del.setTextColor(RED);
             del.setOnClickListener(v -> {
-                dlg.dismiss();
                 confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
                         t("এই পাওনা/দেনার হিসাবটা মুছে যাবে।",
                                 "This debt record will be deleted."),
                         () -> {
                             Db.Debt snapshot = db().getDebt(existing.id);
                             db().deleteDebt(existing.id); render();
+                            dlg.dismiss();
                             showUndo(t("পাওনা/দেনা মুছে ফেলা হয়েছে।", "Debt record deleted."),
                                     () -> db().restoreDebt(snapshot));
                         });
@@ -7269,17 +7946,18 @@ public class MainActivity extends Activity {
             }
         } else {
             chartTitle = t("📊 প্রতিদিনের খরচ — ", "📊 Daily expense — ") + monthLabel(month);
-            int dim = daysInMonth(month);
+            // Salary-day period days (may spill into next month).
+            int dim = (int) daysBetween(monthStart(month), monthEnd(month)) + 1;
             vals = new double[dim]; labels = new String[dim]; tapDates = new String[dim];
             java.util.Map<Long, Double> daily = db().dailyTotals("expense",
                     Db.parseDay(monthStart(month)), Db.parseDay(monthEnd(month)) + 86399999L);
             for (int d = 1; d <= dim; d++) {
-                String date = month + "-" + String.format(Locale.US, "%02d", d);
+                String date = addDays(monthStart(month), d - 1);
                 tapDates[d - 1] = date;
                 Double v = daily.get(Db.parseDay(date));
                 vals[d - 1] = v == null ? 0 : v;
                 labels[d - 1] = (d == 1 || d == 10 || d == 20 || d == dim)
-                        ? bnNum(String.valueOf(d)) : "";
+                        ? bnNum(String.valueOf(dayOfMonth(date))) : "";
             }
         }
         chartCard.addView(tv(chartTitle, 15, true, TEXT));
@@ -7305,7 +7983,10 @@ public class MainActivity extends Activity {
         }
         chart.highlight = analysisTab.equals("week")
                 ? (int) daysBetween(weekStartDate(today()), today())
-                : analysisTab.equals("month") ? dayOfMonth(today()) - 1 : 11;
+                : analysisTab.equals("month")
+                        ? (int) Math.max(0, Math.min(vals.length - 1,
+                                daysBetween(monthStart(month), today())))
+                        : 11;
         chart.onTap = idx -> {
             if (analysisTab.equals("year")) {
                 histMonth = monthOf(tapDates[idx]);
@@ -7340,8 +8021,11 @@ public class MainActivity extends Activity {
                 + t("খরচ ", "expense ") + money(prevExpense)
                 + " (" + diffLabel(expense - prevExpense) + ")",
                 12.5f, false, MUTED));
-        int elapsed = Math.max(1, dayOfMonth(today()));
-        int dim = daysInMonth(month);
+        int dim = (int) daysBetween(monthStart(month), monthEnd(month)) + 1;
+        int elapsed = month.equals(thisMonth())
+                ? (int) Math.max(1, Math.min(dim,
+                        daysBetween(monthStart(month), today()) + 1))
+                : dim;
         double forecast = expense / elapsed * dim;
         gap(sum, 6);
         sum.addView(tv(t("🔮 এই গতিতে চললে মাস শেষে খরচ হতে পারে প্রায় ",
@@ -7488,11 +8172,17 @@ public class MainActivity extends Activity {
         }
         c.addView(head, lpW());
         gap(c, 8);
+        // Grid is a calendar month: totals, weekday offset and the
+        // summary below all use that same calendar month (not the
+        // salary-day period, which shifted everything).
+        String calFirst = calMonth + "-01";
+        String calLast = calMonth + "-" + String.format(Locale.US, "%02d",
+                daysInMonth(calMonth));
         java.util.Map<Long, Double> dailyExp = db().dailyTotals("expense",
-                Db.parseDay(monthStart(calMonth)), Db.parseDay(monthEnd(calMonth)) + 86399999L);
+                Db.parseDay(calFirst), Db.parseDay(calLast) + 86399999L);
         java.util.Map<Long, Double> dailyInc = db().dailyTotals("income",
-                Db.parseDay(monthStart(calMonth)), Db.parseDay(monthEnd(calMonth)) + 86399999L);
-        int firstDow = (calOf(monthStart(calMonth)).get(Calendar.DAY_OF_WEEK)
+                Db.parseDay(calFirst), Db.parseDay(calLast) + 86399999L);
+        int firstDow = (calOf(calFirst).get(Calendar.DAY_OF_WEEK)
                 - weekStartDay() + 7) % 7;
         int dim = daysInMonth(calMonth);
         int cells = firstDow + dim;
@@ -7527,8 +8217,10 @@ public class MainActivity extends Activity {
                             isToday ? ACCENT2 : hol ? RED : TEXT);
                     dv.setGravity(Gravity.CENTER);
                     cell.addView(dv);
-                    TextView av = tv(expV > 0 ? "-" + num(expV)
-                            : inc != null && inc > 0 ? "+" + num(inc) : "·",
+                    TextView av = tv(balancesHidden()
+                                    ? (expV > 0 || (inc != null && inc > 0) ? "•" : "·")
+                                    : expV > 0 ? "-" + num(expV)
+                                    : inc != null && inc > 0 ? "+" + num(inc) : "·",
                             9.5f, true, expV > 0
                                     ? (expV >= maxDay * 0.66 ? RED : AMBER)
                                     : inc != null && inc > 0 ? ACCENT2 : MUTED);
@@ -7547,8 +8239,8 @@ public class MainActivity extends Activity {
         c.addView(tv(t("🏖️ = সাপ্তাহিক ছুটি (" + weeklyHolidaysLabel() + ")। লাল/হলুদ সংখ্যা = সেই দিনের খরচ, সবুজ = আয়। দিনে চাপ দিলে বিস্তারিত।",
                 "🏖️ = weekly holiday (" + weeklyHolidaysLabel() + "). Red/amber = that day's expense, green = income. Tap a day for details."),
                 11.5f, false, MUTED));
-        double monthExp = db().sumBdt("expense", monthStart(calMonth), monthEnd(calMonth));
-        double monthInc = db().sumBdt("income", monthStart(calMonth), monthEnd(calMonth));
+        double monthExp = db().sumBdt("expense", calFirst, calLast);
+        double monthInc = db().sumBdt("income", calFirst, calLast);
         LinearLayout sum = card(root);
         LinearLayout sumRow = row();
         sumRow.addView(statBox(t("💚 আয়", "💚 Income"), moneyMain(monthInc), ACCENT2), lpWeight());
@@ -7582,8 +8274,9 @@ public class MainActivity extends Activity {
                 15.5f, true, TEXT));
         gap(rem, 4);
         rem.addView(tv(t("আজ: ", "Today: ") + HijriUtil.formatToday(bn())
-                + t("। চাঁদ দেখার উপর ভিত্তি করে স্থানীয় তারিখ একদিন এদিক-ওদিক হতে পারে।",
-                    ". Local moon sighting can shift the date by a day."),
+                + t("। চাঁদ দেখার উপর ভিত্তি করে স্থানীয় তারিখ একদিন এদিক-ওদিক হতে পারে। (সময় অঞ্চল: ",
+                    ". Local moon sighting can shift the date by a day. (Timezone: ")
+                + java.util.TimeZone.getDefault().getID() + ")", 
                 12.5f, false, MUTED));
         int zMonth = sp().getInt("zakat_reminder_month", 9);
         int zDay = sp().getInt("zakat_reminder_day", 1);
@@ -7666,9 +8359,13 @@ public class MainActivity extends Activity {
                 11.5f, false, MUTED));
         useBalance.setOnClickListener(v -> {
             EditText bankEt = inputs.get("bank");
+            EditText cashEt = inputs.get("cash");
             if (bankEt != null) bankEt.setText(trimNum(balance));
-            toast(t("ব্যালেন্স বসানো হয়েছে — দরকার হলে বদলে নিন।",
-                    "Balance filled in — adjust if needed."));
+            // Total balance already includes cash accounts: clear
+            // cash so the same money is not counted twice.
+            if (cashEt != null) cashEt.setText("");
+            toastLong(t("সব খাতার মোট বসানো হয়েছে (নগদসহ) — নগদের ঘর খালি রাখা হয়েছে, আবার যোগ করবেন না। দরকার হলে বদলে নিন।",
+                    "Total of all accounts filled (cash included) — cash field cleared so it is not counted twice. Adjust if needed."));
         });
         gap(form, 12);
         LinearLayout out = col();
@@ -7787,6 +8484,7 @@ public class MainActivity extends Activity {
         return new File(dir, name);
     }
     void shareFile(File f, String title) {
+        if (isFinishing() || isDestroyed() || !unlocked) return;
         try {
             Intent i = ShareProvider.shareFileIntent(this, f, title);
             externalIntent = true;
@@ -7807,7 +8505,17 @@ public class MainActivity extends Activity {
             return "\"" + s.replace("\"", "\"\"") + "\"";
         return s;
     }
+    void confirmReportPrivacy(Runnable go) {
+        if (!balancesHidden()) { go.run(); return; }
+        confirmDialog(t("গোপন Mode চালু আছে", "Privacy mode is on"),
+                t("পর্দায় টাকা লুকানো থাকলেও এই ফাইলে সব টাকার অঙ্ক দেখা যাবে। তবু শেয়ার করবেন?",
+                        "Amounts are hidden on screen, but this file will show them. Share anyway?"),
+                go);
+    }
     void shareReportCsv() {
+        confirmReportPrivacy(this::shareReportCsvNow);
+    }
+    void shareReportCsvNow() {
         new Thread(() -> {
             try {
                 List<Db.Txn> txns = sortedTxns(db().listTxns(
@@ -7843,6 +8551,9 @@ public class MainActivity extends Activity {
         }).start();
     }
     void shareReportImage() {
+        confirmReportPrivacy(this::shareReportImageNow);
+    }
+    void shareReportImageNow() {
         new Thread(() -> {
             try {
                 double income = db().sumBdt("income",
@@ -7905,7 +8616,17 @@ public class MainActivity extends Activity {
             }
         }).start();
     }
+    String ellipsizePaint(Paint paint, String text, float maxWidth) {
+        if (text == null) return "";
+        if (paint.measureText(text) <= maxWidth) return text;
+        int n = paint.breakText(text, true, maxWidth - paint.measureText("…"),
+                null);
+        return n > 0 ? text.substring(0, n) + "…" : "…";
+    }
     void shareReportPdf() {
+        confirmReportPrivacy(this::shareReportPdfNow);
+    }
+    void shareReportPdfNow() {
         new Thread(() -> {
             try {
                 List<Db.Txn> txns = sortedTxns(db().listTxns(
@@ -7915,17 +8636,27 @@ public class MainActivity extends Activity {
                         monthStart(reportMonth), monthEnd(reportMonth));
                 double expense = db().sumBdt("expense",
                         monthStart(reportMonth), monthEnd(reportMonth));
-                List<String> lines = new ArrayList<>();
-                lines.add("My Expense - Monthly Report");
-                lines.add(monthLabel(reportMonth));
-                lines.add("");
-                lines.add("Income: " + money(income));
-                lines.add("Expense: " + money(expense));
-                lines.add("Savings: " + money(income - expense));
-                lines.add("Total balance: " + money(totalBalanceBdt()));
-                lines.add("");
-                lines.add("Date        Type      Category/Account              Amount (BDT)");
-                lines.add("---------------------------------------------------------------");
+                // Rows as columns (date | type | what | amount) drawn
+                // at fixed x positions with measured truncation, so
+                // Bangla text shapes correctly (monospace %-32s did
+                // not) and amounts right-align.
+                List<String[]> rows = new ArrayList<>();
+                rows.add(new String[]{"My Expense - "
+                        + t("মাসিক রিপোর্ট", "Monthly Report"), "", "", ""});
+                rows.add(new String[]{monthLabel(reportMonth), "", "", ""});
+                rows.add(new String[]{"", "", "", ""});
+                rows.add(new String[]{t("আয়: ", "Income: ")
+                        + num(income), "", "", ""});
+                rows.add(new String[]{t("খরচ: ", "Expense: ")
+                        + num(expense), "", "", ""});
+                rows.add(new String[]{t("সঞ্চয়: ", "Savings: ")
+                        + num(income - expense), "", "", ""});
+                rows.add(new String[]{t("মোট ব্যালেন্স: ", "Total balance: ")
+                        + num(totalBalanceBdt()), "", "", ""});
+                rows.add(new String[]{"", "", "", ""});
+                rows.add(new String[]{t("তারিখ", "Date"), t("ধরন", "Type"),
+                        t("খাত / খাতা", "Category / Account"),
+                        t("পরিমাণ (৳)", "Amount (BDT)")});
                 for (Db.Txn tx : txns) {
                     String what = "transfer".equals(tx.type)
                             ? accountName(tx.accountId) + " -> " + accountName(tx.toAccountId)
@@ -7934,37 +8665,54 @@ public class MainActivity extends Activity {
                     String amt = ("income".equals(tx.type) ? "+"
                             : "expense".equals(tx.type) ? "-" : "")
                             + String.format(Locale.US, "%,.2f", txnBdt(tx));
-                    lines.add(String.format(Locale.US, "%-11s %-9s %-32s %s",
-                            iso(tx.date), tx.type,
-                            what.length() > 32 ? what.substring(0, 32) : what, amt));
+                    rows.add(new String[]{iso(tx.date),
+                            tx.type == null ? "" : tx.type, what, amt});
                 }
+                List<String> lines = new ArrayList<>();
                 PdfDocument doc = new PdfDocument();
-                Paint paint = new Paint();
+                Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
                 paint.setTextSize(11);
-                paint.setTypeface(Typeface.MONOSPACE);
+                paint.setTypeface(Typeface.DEFAULT);
                 int pageW = 595, pageH = 842, margin = 40, lineH = 16;
                 int perPage = (pageH - margin * 2) / lineH;
                 int pageNum = 1;
-                for (int start = 0; start < lines.size() || start == 0; start += perPage) {
+                float[] colX = {margin, margin + 78, margin + 138};
+                float amtRight = pageW - margin;
+                for (int start = 0; start < rows.size() || start == 0; start += perPage) {
                     PdfDocument.PageInfo info = new PdfDocument.PageInfo
                             .Builder(pageW, pageH, pageNum++).create();
                     PdfDocument.Page page = doc.startPage(info);
                     Canvas c = page.getCanvas();
                     paint.setColor(Color.BLACK);
                     float y = margin + lineH;
-                    for (int i = start; i < Math.min(lines.size(), start + perPage); i++) {
+                    for (int i = start; i < Math.min(rows.size(), start + perPage); i++) {
+                        String[] r = rows.get(i);
                         if (i < 2) {
                             paint.setTextSize(16);
                             paint.setTypeface(Typeface.DEFAULT_BOLD);
                         } else {
                             paint.setTextSize(11);
-                            paint.setTypeface(Typeface.MONOSPACE);
+                            paint.setTypeface(Typeface.DEFAULT);
                         }
-                        c.drawText(lines.get(i), margin, y, paint);
+                        if (r[1].isEmpty() && r[2].isEmpty() && r[3].isEmpty()) {
+                            c.drawText(ellipsizePaint(paint, r[0],
+                                    pageW - margin * 2), margin, y, paint);
+                        } else {
+                            paint.setTextAlign(Paint.Align.LEFT);
+                            c.drawText(ellipsizePaint(paint, r[0], 74),
+                                    colX[0], y, paint);
+                            c.drawText(ellipsizePaint(paint, r[1], 56),
+                                    colX[1], y, paint);
+                            c.drawText(ellipsizePaint(paint, r[2],
+                                    amtRight - colX[2] - 92), colX[2], y, paint);
+                            paint.setTextAlign(Paint.Align.RIGHT);
+                            c.drawText(r[3], amtRight, y, paint);
+                            paint.setTextAlign(Paint.Align.LEFT);
+                        }
                         y += lineH;
                     }
                     doc.finishPage(page);
-                    if (lines.isEmpty()) break;
+                    if (rows.isEmpty()) break;
                 }
                 File f = reportFile("my-expense-" + reportMonth + ".pdf");
                 FileOutputStream fos = new FileOutputStream(f);
@@ -7979,6 +8727,12 @@ public class MainActivity extends Activity {
         }).start();
     }
 
+    String maskAmountsIfHidden(String text) {
+        if (text == null || !balancesHidden()) return text == null ? "" : text;
+        // Old notification bodies may contain amounts written when
+        // privacy was off; mask ৳-amounts while balances are hidden.
+        return text.replaceAll("৳[0-9০-৯][0-9০-৯,]*\\.?[0-9০-৯]*", "৳••••");
+    }
     // ---------- NOTIFICATIONS ----------
     void screenNotifs(LinearLayout root) {
         List<Db.Notif> notifs = db().listNotifs();
@@ -8041,7 +8795,7 @@ public class MainActivity extends Activity {
             mid.addView(tv(n.title == null ? "" : n.title, 14, n.read == 0,
                     n.read == 0 ? TEXT : MUTED));
             if (n.body != null && !n.body.isEmpty())
-                mid.addView(tv(n.body, 12.5f, false, MUTED));
+                mid.addView(tv(maskAmountsIfHidden(n.body), 12.5f, false, MUTED));
             mid.addView(tv(dateShort(iso(n.date)), 11, false, MUTED));
             line.addView(mid, lpWeight());
             if (n.read == 0) {
@@ -8366,7 +9120,13 @@ public class MainActivity extends Activity {
                 listBox.addView(line);
             }
         };
-        searchEt.addTextChangedListener(simpleWatcher(s -> rebuild.run()));
+        final Runnable[] rebuildPending = {null};
+        searchEt.addTextChangedListener(simpleWatcher(s -> {
+            if (rebuildPending[0] != null)
+                handler.removeCallbacks(rebuildPending[0]);
+            rebuildPending[0] = () -> rebuild.run();
+            handler.postDelayed(rebuildPending[0], 180);
+        }));
         rebuild.run();
     }
     void customCurrencyDialog() {
@@ -8434,7 +9194,14 @@ public class MainActivity extends Activity {
         String uri = sp().getString("user_photo_uri", "");
         if (uri != null && !uri.isEmpty()) {
             try {
-                Bitmap bmp = decodeUriBitmap(Uri.parse(uri), 256);
+                Bitmap bmp;
+                if (uri.equals(avatarCacheUri) && avatarCacheBmp != null
+                        && !avatarCacheBmp.isRecycled()) bmp = avatarCacheBmp;
+                else {
+                    bmp = decodeUriBitmap(Uri.parse(uri), 256);
+                    avatarCacheUri = uri;
+                    avatarCacheBmp = bmp;
+                }
                 if (bmp != null) {
                     ImageView iv = new ImageView(this);
                     iv.setImageBitmap(bmp);
@@ -8469,8 +9236,12 @@ public class MainActivity extends Activity {
     }
     static final int REQ_PROFILE_PHOTO = 66;
     double monthSavings(String month) {
-        return db().sumBdt("income", monthStart(month), monthEnd(month))
+        Double cached = monthSavingsCache.get(month);
+        if (cached != null) return cached;
+        double v = db().sumBdt("income", monthStart(month), monthEnd(month))
                 - db().sumBdt("expense", monthStart(month), monthEnd(month));
+        monthSavingsCache.put(month, v);
+        return v;
     }
     // ---------- PROFILE (mockup-style, own implementation) ----------
     TextView goldCircle(String icon, int sizeDp) {
@@ -8504,7 +9275,7 @@ public class MainActivity extends Activity {
         final double f = Math.max(0, Math.min(1, frac));
         track.post(() -> {
             ViewGroup.LayoutParams fp = fill.getLayoutParams();
-            fp.width = Math.max(dp(9), (int) (track.getWidth() * f));
+            fp.width = f <= 0 ? 0 : Math.max(dp(9), (int) (track.getWidth() * f));
             fill.setLayoutParams(fp);
         });
         parent.addView(track);
@@ -8526,6 +9297,10 @@ public class MainActivity extends Activity {
         gap(c, 3);
         TextView am = tv(amount, 15.5f, true, TEXT);
         am.setGravity(Gravity.CENTER);
+        am.setSingleLine(true);
+        am.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        am.setAutoSizeTextTypeUniformWithConfiguration(
+                10, 16, 1, android.util.TypedValue.COMPLEX_UNIT_SP);
         c.addView(am);
         gap(c, 6);
         TextView sb = tv(sub, 10.5f, true, subColor);
@@ -8585,7 +9360,7 @@ public class MainActivity extends Activity {
             super.onDraw(c);
             drawMemberCard(c, getWidth(), getHeight(), cardFlipped);
             // gentle Gold/Verified shine keeps moving on the card
-            if (animOn() && isGold() && isShown()) postInvalidateDelayed(60);
+            if (animOn() && resumed && isGold() && isShown()) postInvalidateDelayed(140);
         }
     }
     void flipMemberCard(View card) {
@@ -8860,7 +9635,7 @@ public class MainActivity extends Activity {
             float phase = badgePhase();
             drawGoldBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3),
                     label, phase);
-            if (animOn() && isShown()) postInvalidateDelayed(60);
+            if (animOn() && resumed && isShown()) postInvalidateDelayed(140);
         }
     }
     // Crisp vector verified seal (v3.2, Facebook/Telegram style):
@@ -9747,7 +10522,11 @@ public class MainActivity extends Activity {
                     + bnNum(String.valueOf(Math.round(pct))) + "%";
             changeColor = pct >= 0 ? ACCENT2 : RED;
         }
-        String goalSub = goal > 0
+        if (balancesHidden()) {
+            // Percentages/best-month leak amounts while hidden.
+            changeSub = "••••";
+        }
+        String goalSub = balancesHidden() ? "••••" : goal > 0
                 ? t("বছরের লক্ষ্যের ", "Year goal ")
                         + bnNum(String.valueOf(Math.max(0, Math.round(
                                 totalSav * 100.0 / (goal * 12))))) + "%"
@@ -9764,11 +10543,15 @@ public class MainActivity extends Activity {
                 t("এ মাসের savings", "Savings this month"),
                 money(thisSav), changeSub, changeColor, privacyTap));
         trio.addView(savingsMiniCard("🐷",
-                t("মোট savings", "Total savings"),
+                t("শেষ ২৪ মাসের savings", "Savings, last 24 months"),
                 money(totalSav), goalSub, GOLD, privacyTap));
         trio.addView(savingsMiniCard("🏆",
-                t("সেরা মাস", "Best month") + "\n" + monthLabel(bestMonth),
-                money(bestSav), monthLabel(bestMonth), GOLD, privacyTap));
+                t("সেরা মাস", "Best month") + "\n"
+                        + (bestSav > 0 ? monthLabel(bestMonth) : "—"),
+                money(Math.max(0, bestSav)),
+                balancesHidden() ? "••••"
+                        : bestSav > 0 ? monthLabel(bestMonth)
+                        : t("এখনো নয়", "not yet"), GOLD, privacyTap));
         root.addView(trio);
 
         // Monthly Goal card with gold progress
@@ -9784,7 +10567,8 @@ public class MainActivity extends Activity {
             gap(gc, 7);
             gc.addView(tv(money(Math.max(0, thisSav)) + t(" জমানো হয়েছে ", " saved of ")
                     + money(goal) + "  •  "
-                    + bnNum(String.valueOf(Math.min(999, Math.round(frac * 100)))) + "%"
+                    + (balancesHidden() ? "••"
+                            : bnNum(String.valueOf(Math.min(999, Math.round(frac * 100))))) + "%"
                     + (thisSav >= goal
                             ? t("  🏅 পূরণ হয়েছে! আলহামদুলিল্লাহ", "  🏅 Reached! 🎉")
                             : t("  •  আর বাকি ", "  •  Remaining ")
@@ -10283,7 +11067,10 @@ public class MainActivity extends Activity {
         LinearLayout g = card(root);
         g.addView(tv(t("📈 সঞ্চয়ের ধারা", "📈 Savings Trend"), 15, true, TEXT));
         int streak = 0;
-        for (int i = 0; i < 24; i++) {
+        // Current month is still running: if it is not positive yet,
+        // count the streak up to last month instead of showing 0.
+        int streakStart = monthSavings(month) > 0 ? 0 : 1;
+        for (int i = streakStart; i < 24; i++) {
             if (monthSavings(shiftMonth(month, -i)) > 0) streak++;
             else break;
         }
@@ -10305,7 +11092,8 @@ public class MainActivity extends Activity {
             lbl.setLayoutParams(lp(dp(92), -2));
             line.addView(lbl);
             View bar = new View(this);
-            int w = Math.max(dp(4), (int) (dp(130) * Math.abs(vals[i]) / maxAbs));
+            int w = balancesHidden() || vals[i] == 0 ? 0
+                    : Math.max(dp(4), (int) (dp(130) * Math.abs(vals[i]) / maxAbs));
             bar.setLayoutParams(lp(w, dp(14)));
             bar.setBackground(roundBg(vals[i] >= 0 ? ACCENT : RED, 0, 7));
             line.addView(bar);
@@ -10326,9 +11114,12 @@ public class MainActivity extends Activity {
         double bal = totalBalanceBdt();
         gap(plan, 6);
         plan.addView(tv(t("জরুরি তহবিল: ", "Emergency fund: ")
-                + (avgExp > 0
+                + (avgExp > 0 && bal > 0
                         ? bnNum(String.format(Locale.US, "%.1f", bal / avgExp))
                                 + t(" মাসের খরচ জমানো আছে", " months of expenses saved")
+                        : avgExp > 0
+                                ? t("এখনো জমানো নেই (ব্যালেন্স শূন্য বা ঋণাত্মক)",
+                                        "nothing saved yet (balance is zero or negative)")
                         : t("আগের মাসের খরচের হিসাব থাকলে দেখা যাবে",
                                 "Needs past months' expenses to calculate")),
                 13, false, TEXT));
@@ -10358,7 +11149,7 @@ public class MainActivity extends Activity {
             double remain = Math.max(0, bigTarget - Math.max(0, bal));
             plan.addView(tv(t("🛍️ বড় কেনাকাটা: ", "🛍️ Big purchase: ") + bigName
                     + " • " + money(bigTarget)
-                    + t(" • আর বাকি ", " • Remaining ") + money(remain)
+                    + t(" • বর্তমান ব্যালেন্স ধরে আর বাকি ", " • Remaining vs current balance ") + money(remain)
                     + (goal > 0 && remain > 0
                             ? t(" • প্রায় ", " • about ")
                                     + bnNum(String.valueOf((int) Math.ceil(remain / goal)))
@@ -10415,10 +11206,14 @@ public class MainActivity extends Activity {
 
         // net worth trend (cumulative balance estimate by month)
         LinearLayout nw = card(root);
-        nw.addView(tv(t("🏦 মোট সম্পদ (Net Worth)", "🏦 Net Worth"), 15, true, TEXT));
+        nw.addView(tv(t("🏦 খাতার ব্যালেন্সের ধারা (আনুমানিক)",
+                "🏦 Account balance trend (estimated)"), 15, true, TEXT));
         gap(nw, 6);
         nw.addView(tv(t("এখন মোট ব্যালেন্স: ", "Current total balance: ") + money(bal),
                 14, true, ACCENT2));
+        nw.addView(tv(t("আগের মাসগুলো মাসিক সঞ্চয় থেকে অনুমান করা — দেনা/পাওনা ও দামের ওঠানামা এতে নেই, তাই এটি পুরো Net Worth নয়।",
+                "Past months are estimated from monthly savings — debts and price changes are not included, so this is not full net worth."),
+                11.5f, false, MUTED));
         double run = bal;
         double[] nwVals = new double[6];
         for (int i = 5; i >= 0; i--) {
@@ -10434,7 +11229,8 @@ public class MainActivity extends Activity {
             lbl.setLayoutParams(lp(dp(92), -2));
             line.addView(lbl);
             View bar = new View(this);
-            int w = Math.max(dp(4), (int) (dp(130) * Math.abs(nwVals[i]) / nwMax));
+            int w = balancesHidden() || nwVals[i] == 0 ? 0
+                    : Math.max(dp(4), (int) (dp(130) * Math.abs(nwVals[i]) / nwMax));
             bar.setLayoutParams(lp(w, dp(14)));
             bar.setBackground(roundBg(ACCENT, 0, 7));
             line.addView(bar);
@@ -10494,8 +11290,10 @@ public class MainActivity extends Activity {
             {"👑 Gold Member verified premium", "gold"},
         };
         List<String[]> screenHits = new ArrayList<>();
+        java.util.Set<String> seenDest = new java.util.HashSet<>();
         for (String[] s : screens)
-            if (s[0].toLowerCase(Locale.US).contains(q)) screenHits.add(s);
+            if (s[0] != null && s[0].toLowerCase(Locale.US).contains(q)
+                    && seenDest.add(s[1])) screenHits.add(s);
         if (!screenHits.isEmpty()) {
             LinearLayout c = card(root);
             c.addView(tv(t("📱 পেজ", "📱 Screens"), 15, true, TEXT));
@@ -10517,7 +11315,7 @@ public class MainActivity extends Activity {
         List<Db.Category> catHits = new ArrayList<>();
         for (String type : new String[]{"expense", "income"})
             for (Db.Category cat : db().listCategories(type))
-                if (cat.name.toLowerCase(Locale.US).contains(q)) catHits.add(cat);
+                if (cat.name != null && cat.name.toLowerCase(Locale.US).contains(q)) catHits.add(cat);
         if (!catHits.isEmpty()) {
             LinearLayout c = card(root);
             c.addView(tv(t("🏷️ খাত (Categories)", "🏷️ Categories"), 15, true, TEXT));
@@ -10539,7 +11337,7 @@ public class MainActivity extends Activity {
             }
         }
         // transactions
-        List<Db.Txn> txns = sortedTxns(db().searchTxns(searchQuery.trim()));
+        List<Db.Txn> txns = literalSearchFilter(sortedTxns(db().searchTxns(searchQuery.trim())), searchQuery.trim());
         LinearLayout c = card(root);
         c.addView(tv(t("🧾 হিসাব (", "🧾 Entries (") + bnNum(String.valueOf(txns.size()))
                 + t("টি)", ")"), 15, true, TEXT));
@@ -10560,6 +11358,12 @@ public class MainActivity extends Activity {
         }
     }
 
+    String hourLabel12(int h24) {
+        int h = h24 % 12;
+        if (h == 0) h = 12;
+        return bnNum(String.valueOf(h)) + ":00 "
+                + (h24 < 12 ? "am" : "pm");
+    }
     // ---------- SETTINGS ----------
     void screenSettings(LinearLayout root) {
         // profile header (mockup) — blank until user fills it
@@ -10639,6 +11443,37 @@ public class MainActivity extends Activity {
                     sp().edit().putBoolean("animation_on", !animOn()).apply();
                     render();
                 });
+        String[] fontKeys = {"sans", "serif", "rounded"};
+        String[] fontLabels = {t("সাধারণ (Sans)", "Sans"),
+                t("Serif", "Serif"), t("গোলগাল (Rounded)", "Rounded")};
+        int fontSel = 0;
+        for (int i = 0; i < fontKeys.length; i++)
+            if (fontKeys[i].equals(Prefs.font(this))) fontSel = i;
+        final int fontSelF = fontSel;
+        settingRow(look, "🔡", t("লেখার ধরন (Font)", "Font"),
+                t("অ্যাপের লেখা কোন ধরনে দেখাবে", "Which font the app uses"),
+                fontLabels[fontSelF],
+                () -> showPicker(t("লেখার ধরন বেছে নিন", "Choose font"),
+                        fontLabels, fontSelF, idx -> {
+                            sp().edit().putString("font", fontKeys[idx]).apply();
+                            uiCacheKey = "";
+                            render();
+                        }));
+        String[] bgKeys = {"classic", "plain"};
+        String[] bgLabels = {t("Classic (রঙিন ধার)", "Classic"),
+                t("Plain (সাদামাটা)", "Plain")};
+        int bgSel = "plain".equals(sp().getString("bgdesign", "classic"))
+                ? 1 : 0;
+        final int bgSelF = bgSel;
+        settingRow(look, "🖼️", t("পেছনের নকশা (Background)", "Background design"),
+                t("কার্ডের ধার কেমন দেখাবে", "How card borders look"),
+                bgLabels[bgSelF],
+                () -> showPicker(t("নকশা বেছে নিন", "Choose design"),
+                        bgLabels, bgSelF, idx -> {
+                            sp().edit().putString("bgdesign", bgKeys[idx]).apply();
+                            uiCacheKey = "";
+                            render();
+                        }));
 
         // currencies
         LinearLayout cur = card(root);
@@ -10748,7 +11583,25 @@ public class MainActivity extends Activity {
                     boolean on = !sp().getBoolean("remind_summary", true);
                     sp().edit().putBoolean("remind_summary", on).apply();
                     if (on) maybeAskNotifPermission();
+                    try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
                     render();
+                });
+        int summaryHour = sp().getInt("summary_hour", 21);
+        if (summaryHour < 0 || summaryHour > 23) summaryHour = 21;
+        final int summaryHourF = summaryHour;
+        settingRow(rem, "🕘", t("দৈনিক সারাংশের সময়", "Daily summary time"),
+                t("প্রতিদিন এই সময়ে সারাংশ আসবে", "Summary arrives at this time daily"),
+                hourLabel12(summaryHourF),
+                () -> {
+                    String[] hours = new String[24];
+                    for (int i = 0; i < 24; i++) hours[i] = hourLabel12(i);
+                    showPicker(t("সময় বেছে নিন", "Choose time"), hours,
+                            summaryHourF, idx -> {
+                                sp().edit().putInt("summary_hour", idx).apply();
+                                try { ReminderReceiver.scheduleAll(this); }
+                                catch (Exception ignored) {}
+                                render();
+                            });
                 });
         toggleRow(rem, "🔔", t("দৈনিক সারাংশ Notification", "Daily summary notification"),
                 t("প্রতিদিন রাতে আজকের খরচ জানাবে", "Tonight's spending summary daily"),
@@ -10818,6 +11671,8 @@ public class MainActivity extends Activity {
                             if (d < 1 || d > 28)
                                 return t("১ থেকে ২৮-এর মধ্যে দিন।", "Enter 1 to 28.");
                             sp().edit().putInt("month_start_day", d).apply();
+                            budgetMonth = ""; calMonth = "";
+                            reportMonth = ""; histMonth = "";
                             render();
                             return null;
                         }));
@@ -11223,6 +12078,28 @@ public class MainActivity extends Activity {
         }
         ed.apply();
         balanceRevealed = false;
+        dismissUndo();
+        dismissOpenDialogs();
+        drawerOpen = false; drawerOverlay = null;
+        histQuery = ""; histFilter = "all"; histMonth = "";
+        analysisTab = "month";
+        budgetMonth = ""; calMonth = ""; reportMonth = "";
+        searchQuery = "";
+        fType = "expense"; fExpr = ""; fNote = ""; fMember = "";
+        fDate = today(); editTxnId = 0; fLoaded = false;
+        fCurrency = "BDT"; fRate = ""; fReceipt = "";
+        fCustomCategory = ""; fCategoryId = 0; fAccountId = 0;
+        fToAccountId = 0; fToExpr = ""; fToEdited = false;
+        pendingQuickAdd = false; pendingOpenUpdate = false;
+        pendingOpenNotifs = false; pendingOpenRecurring = false;
+        pendingBackupPassword = "";
+        updateDismissedVersion = ""; updateSheetShowing = false;
+        balanceCache = null; monthSavingsCache.clear();
+        brandCache.clear(); pickerAccountsCache = null;
+        avatarCacheBmp = null; avatarCacheUri = "";
+        catTab = "expense"; debtTab = "borrowed";
+        expandPrivacy = false; expandAbout = false;
+        uiCacheKey = "";
         stack.clear(); screen = "home"; param = "";
         try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
         try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
@@ -11404,7 +12281,9 @@ public class MainActivity extends Activity {
         toast(t("Update চেক করা হচ্ছে…", "Checking for updates…"));
         UpdateChecker.checkManual(this, (ok, newer, tag, url, err, message) ->
                 handler.post(() -> {
+                    if (isFinishing() || isDestroyed()) return;
                     render();
+                    if (!canShowDialog()) return; // stays pending
                     if (ok && newer && !UpdateChecker.stayOn(this)) {
                         toastLong(message);
                         showUpdateSheet(tag);
@@ -11426,7 +12305,7 @@ public class MainActivity extends Activity {
         showUpdateSheet(pending);
     }
     void showUpdateSheet(String version) {
-        if (updateSheetShowing) return;
+        if (updateSheetShowing || !canShowDialog() || !resumed) return;
         updateSheetShowing = true;
         Dialog dialog = new Dialog(this, dialogStyle());
         LinearLayout sheet = col();
@@ -11518,6 +12397,8 @@ public class MainActivity extends Activity {
                     new UpdateChecker.DownloadCallback() {
                         @Override public void onProgress(int pct, long done,
                                                          long total, String label) {
+                            if (isFinishing() || isDestroyed()
+                                    || !dialog.isShowing()) return;
                             if (pct >= 0) bar.setProgress(pct);
                             progressLabel.setText(label == null || label.isEmpty()
                                     ? t("Download হচ্ছে… ", "Downloading… ")
@@ -11525,6 +12406,7 @@ public class MainActivity extends Activity {
                                     : label);
                         }
                         @Override public void onDone(boolean ok, String message) {
+                            if (isFinishing() || isDestroyed()) return;
                             cancelDl.setVisibility(View.GONE);
                             dialog.setCancelable(true);
                             update.setEnabled(true); later.setEnabled(true);
@@ -11534,10 +12416,6 @@ public class MainActivity extends Activity {
                     });
         });
         dialog.setContentView(sheet);
-        dialog.setOnDismissListener(d -> {
-            updateSheetShowing = false;
-            updateDismissedVersion = version;
-        });
         android.view.Window win = dialog.getWindow();
         if (win != null) {
             win.setGravity(Gravity.BOTTOM);
@@ -11546,7 +12424,17 @@ public class MainActivity extends Activity {
             win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
                     Color.TRANSPARENT));
         }
-        dialog.show();
+        openDialogs.add(dialog);
+        dialog.setOnDismissListener(d -> {
+            updateSheetShowing = false;
+            updateDismissedVersion = version;
+            openDialogs.remove(dialog);
+        });
+        try { dialog.show(); }
+        catch (Exception e) {
+            updateSheetShowing = false;
+            openDialogs.remove(dialog);
+        }
     }
 
     // ---------- reminders / summaries on open ----------
@@ -11571,7 +12459,7 @@ public class MainActivity extends Activity {
         }
         String prevMonth = shiftMonth(thisMonth(), -1);
         if (!prevMonth.equals(sp().getString("summary_month_done", ""))
-                && dayOfMonth(today()) <= 7) {
+                && daysBetween(monthStart(thisMonth()), today()) <= 6) {
             double inc = db().sumBdt("income", monthStart(prevMonth), monthEnd(prevMonth));
             double exp = db().sumBdt("expense", monthStart(prevMonth), monthEnd(prevMonth));
             if (inc > 0 || exp > 0) {
@@ -11895,7 +12783,9 @@ public class MainActivity extends Activity {
     // ---------- activity results ----------
     @Override protected void onActivityResult(int req, int result, Intent data) {
         super.onActivityResult(req, result, data);
-        externalIntent = false;
+        // Do NOT clear externalIntent here: onResume (called right
+        // after) needs it for the picker/share/voice relock grace,
+        // and clears it itself after the decision.
         if (result != RESULT_OK || data == null) {
             if (req == REQ_VOICE)
                 toast(t("কিছু শোনা যায়নি — আবার চেষ্টা করুন।",
@@ -11928,27 +12818,42 @@ public class MainActivity extends Activity {
             }
             case REQ_RECEIPT: {
                 if (uri == null) return;
-                String path = copyReceiptToPrivate(uri);
-                if (path.isEmpty()) {
-                    toastLong(t("রসিদের ছবি সেভ করা যায়নি।", "Could not save receipt photo."));
-                    return;
-                }
-                fReceipt = path;
-                toast(t("🧾 রসিদ যোগ হয়েছে।", "🧾 Receipt added."));
-                render();
+                final Uri receiptUri = uri;
+                new Thread(() -> {
+                    String path = copyReceiptToPrivate(receiptUri);
+                    handler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (path.isEmpty()) {
+                            toastLong(t("রসিদের ছবি সেভ করা যায়নি।",
+                                    "Could not save receipt photo."));
+                            return;
+                        }
+                        fReceipt = path;
+                        toast(t("🧾 রসিদ যোগ হয়েছে।", "🧾 Receipt added."));
+                        if (unlocked) render();
+                    });
+                }).start();
                 break;
             }
             case REQ_PROFILE_PHOTO: {
                 if (uri == null) return;
-                String path = copyReceiptToPrivate(uri);
-                if (path.isEmpty()) {
-                    toastLong(t("ছবি সেভ করা যায়নি।", "Could not save photo."));
-                    return;
-                }
-                sp().edit().putString("user_photo_uri",
-                        Uri.fromFile(new File(path)).toString()).apply();
-                toast(t("✅ ছবি বসানো হয়েছে।", "✅ Photo set."));
-                render();
+                final Uri photoUri = uri;
+                new Thread(() -> {
+                    String path = copyReceiptToPrivate(photoUri);
+                    handler.post(() -> {
+                        if (isFinishing() || isDestroyed()) return;
+                        if (path.isEmpty()) {
+                            toastLong(t("ছবি সেভ করা যায়নি।",
+                                    "Could not save photo."));
+                            return;
+                        }
+                        avatarCacheBmp = null; avatarCacheUri = "";
+                        sp().edit().putString("user_photo_uri",
+                                Uri.fromFile(new File(path)).toString()).apply();
+                        toast(t("✅ ছবি বসানো হয়েছে।", "✅ Photo set."));
+                        if (unlocked) render();
+                    });
+                }).start();
                 break;
             }
             case REQ_EXPORT: {

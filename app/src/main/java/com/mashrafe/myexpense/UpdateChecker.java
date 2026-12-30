@@ -117,12 +117,16 @@ public class UpdateChecker {
     public static String decodeChangelogBody(String body){
         if(body==null||body.isEmpty()) return null;
         java.util.regex.Matcher m=java.util.regex.Pattern
-                .compile("MSC1:([A-Za-z0-9+/=\\s]+?)(?:-->|$)",
+                .compile("MSC1:([A-Za-z0-9+/=_\\-\\s]+?)(?:-->|$)",
                         java.util.regex.Pattern.MULTILINE)
                 .matcher(body);
         if(!m.find()) return null;
-        String b64=m.group(1).replaceAll("\\s+","");
+        // Accept URL-safe alphabet and missing padding too: a
+        // changelog encoded either way must not decode to empty.
+        String b64=m.group(1).replaceAll("\\s+","")
+                .replace('-','+').replace('_','/');
         if(b64.isEmpty()) return null;
+        while(b64.length()%4!=0) b64+="=";
         try{
             byte[] raw=java.util.Base64.getDecoder().decode(b64);
             String text=new String(raw,"UTF-8").trim();
@@ -219,15 +223,186 @@ public class UpdateChecker {
     private static long activeDownload=0;      // token, 0 = none
     private static HttpURLConnection activeDownloadCon=null;
     private static boolean installInProgress=false;
+    private static int installSessionId=-1;
+    private static String installVersion="";
+    private static long installStartedAt=0;
+
+    /** Guards pending_* prefs so a check writing a newer pending
+     *  version cannot interleave with a download snapshot reading
+     *  version+url+size+digest (the download/new-version race). */
+    private static final Object PENDING_LOCK=new Object();
+
+    /** Immutable snapshot of the pending update being downloaded. */
+    static final class PendingSnapshot{
+        String version="",changelog="",apkUrl="",digest="";
+        long size=0;
+    }
+    static PendingSnapshot snapshotPending(Context ctx){
+        synchronized(PENDING_LOCK){
+            SharedPreferences sp=Prefs.sp(ctx);
+            PendingSnapshot snap=new PendingSnapshot();
+            snap.version=nz(sp.getString("pending_version",""));
+            snap.changelog=nz(sp.getString("pending_changelog",""));
+            snap.apkUrl=nz(sp.getString("pending_apk_url",""));
+            snap.size=sp.getLong("pending_apk_size",0);
+            snap.digest=normalizeDigest(
+                    nz(sp.getString("pending_apk_digest","")));
+            return snap;
+        }
+    }
+    private static String nz(String v){ return v==null?"":v; }
+
+    /** "sha256:<hex>" / bare hex -> lowercase hex, "" if not a
+     *  plausible SHA-256 (empty/invalid digest must not be trusted
+     *  as a hash check, nor block an otherwise signature-verified
+     *  install). */
+    static String normalizeDigest(String digest){
+        if(digest==null) return "";
+        String d=digest.trim().toLowerCase(java.util.Locale.US);
+        if(d.startsWith("sha256:")) d=d.substring(7).trim();
+        if(d.length()!=64) return "";
+        for(int i=0;i<d.length();i++){
+            char ch=d.charAt(i);
+            if(!((ch>='0'&&ch<='9')||(ch>='a'&&ch<='f'))) return "";
+        }
+        return d;
+    }
+
+    /**
+     * Recover a stuck install state. If the process died while the
+     * confirmation screen / session was pending, the static flag is
+     * gone but the prefs flag remains — the old code could then
+     * either block Update forever or (after restart) happily start
+     * a second install over a still-live confirmation. Here: a
+     * recorded session that no longer exists, or any install older
+     * than two hours, is reset; a young live session is adopted
+     * (still blocking) so its result is honoured when it arrives.
+     * Caller must hold the class lock.
+     */
+    private static void recoverStuckInstallLocked(Context ctx){
+        SharedPreferences sp=Prefs.sp(ctx);
+        long now=System.currentTimeMillis();
+        if(installInProgress){
+            if(installStartedAt>0&&now-installStartedAt>2L*60*60*1000){
+                // Confirmation abandoned for hours: unstick Update.
+                abandonSessionQuietly(ctx,installSessionId);
+                clearInstallStateLocked(ctx);
+            }
+            return;
+        }
+        if(!sp.getBoolean("update_install_in_progress",false)) return;
+        int sid=sp.getInt("update_install_session",-1);
+        String ver=nz(sp.getString("update_install_version",""));
+        long started=sp.getLong("update_install_started_at",0);
+        boolean sessionAlive=false;
+        if(sid>=0){
+            try{
+                sessionAlive=ctx.getPackageManager().getPackageInstaller()
+                        .getSessionInfo(sid)!=null;
+            }catch(Exception ignored){}
+        }
+        boolean stale=started==0||now-started>2L*60*60*1000;
+        if(sessionAlive&&!stale){
+            // Adopt the still-live session from the dead process.
+            installInProgress=true;
+            installSessionId=sid; installVersion=ver;
+            installStartedAt=started;
+        }else if(sid>=0&&!sessionAlive&&started>0
+                &&now-started<2L*60*1000){
+            // Session just committed; its result broadcast may
+            // still be in flight. Adopt briefly rather than
+            // starting a competing download over it.
+            installInProgress=true;
+            installSessionId=sid; installVersion=ver;
+            installStartedAt=started;
+        }else{
+            if(sessionAlive) abandonSessionQuietly(ctx,sid);
+            clearInstallStateLocked(ctx);
+        }
+    }
+    private static void abandonSessionQuietly(Context ctx,int sid){
+        if(sid<0) return;
+        try{
+            ctx.getPackageManager().getPackageInstaller().abandonSession(sid);
+        }catch(Exception ignored){}
+    }
+    /** Caller must hold the class lock. */
+    private static void clearInstallStateLocked(Context ctx){
+        installInProgress=false;
+        installSessionId=-1; installVersion=""; installStartedAt=0;
+        Prefs.sp(ctx).edit()
+                .putBoolean("update_install_in_progress",false)
+                .remove("update_install_session")
+                .remove("update_install_version")
+                .remove("update_install_started_at").commit();
+    }
+
+    /**
+     * True if an install result belongs to the live session (or
+     * there is no live session/download it could disturb). A delayed
+     * result for a superseded session is rejected, so it cannot
+     * reset a newer download or clear a newer pending version.
+     */
+    public static synchronized boolean installSessionMatches(
+            Context ctx,int sessionId,String version){
+        return installSessionMatchesLocked(ctx,sessionId,version);
+    }
+    private static boolean installSessionMatchesLocked(
+            Context ctx,int sessionId,String version){
+        SharedPreferences sp=Prefs.sp(ctx);
+        int stored=installSessionId>=0?installSessionId
+                :sp.getInt("update_install_session",-1);
+        if(stored>=0){
+            if(sessionId>=0) return sessionId==stored;
+            String storedVer=!installVersion.isEmpty()?installVersion
+                    :nz(sp.getString("update_install_version",""));
+            return version==null||version.isEmpty()
+                    ||storedVer.isEmpty()||version.equals(storedVer);
+        }
+        // No session/version at all: our own internal reset (e.g.
+        // installApk failed before a session existed) — always
+        // honour it, or installInProgress would stick forever.
+        if(sessionId<0&&(version==null||version.isEmpty())) return true;
+        // No recorded session: accept only if nothing newer is
+        // running that this (stale) result would reset.
+        return activeDownload==0&&!installInProgress;
+    }
+
+    /**
+     * On install success, clear pending_* only if the pending
+     * version is the one just installed / no longer newer than the
+     * installed version. A newer release discovered while this one
+     * was downloading stays pending. Also clears size/digest.
+     */
+    public static void clearPendingIfInstalled(Context ctx,
+                                               String installedVersion){
+        synchronized(PENDING_LOCK){
+            String pending=pendingVersion(ctx);
+            if(pending.isEmpty()) return;
+            boolean sameVersion=installedVersion!=null
+                    &&!installedVersion.isEmpty()
+                    &&compareVersions(pending,installedVersion)==0;
+            if(sameVersion||!isNewer(ctx,pending)){
+                Prefs.sp(ctx).edit()
+                        .remove("pending_version")
+                        .remove("pending_changelog")
+                        .remove("pending_apk_url")
+                        .remove("pending_release_url")
+                        .remove("pending_apk_size")
+                        .remove("pending_apk_digest").commit();
+            }
+        }
+    }
 
     /** Start a download; returns its token, or 0 if one is running. */
     public static synchronized long beginDownload(Context ctx){
+        recoverStuckInstallLocked(ctx);
         if(activeDownload!=0||installInProgress) return 0;
         activeDownload=++downloadGen;
         Prefs.sp(ctx).edit()
                 .putBoolean("update_download_active",true)
                 .putBoolean("update_install_in_progress",false)
-                .putBoolean("update_download_cancelled",false).apply();
+                .putBoolean("update_download_cancelled",false).commit();
         return activeDownload;
     }
 
@@ -301,17 +476,33 @@ public class UpdateChecker {
         if(!isDownloadCurrent(token)) return false;
         activeDownload=0; activeDownloadCon=null;
         installInProgress=true;
+        if(installStartedAt==0) installStartedAt=System.currentTimeMillis();
         Prefs.sp(ctx).edit()
                 .putBoolean("update_download_active",false)
-                .putBoolean("update_install_in_progress",true).apply();
+                .putBoolean("update_install_in_progress",true)
+                .putLong("update_install_started_at",installStartedAt)
+                .commit();
         return true;
     }
 
     /** Install confirmation screen is up (InstallReceiver pending). */
     public static synchronized void markInstallPending(Context ctx){
+        markInstallPending(ctx,-1,null);
+    }
+    public static synchronized void markInstallPending(
+            Context ctx,int sessionId,String version){
         installInProgress=true;
-        Prefs.sp(ctx).edit()
-                .putBoolean("update_install_in_progress",true).apply();
+        if(sessionId>=0) installSessionId=sessionId;
+        if(version!=null&&!version.isEmpty()) installVersion=version;
+        if(installStartedAt==0) installStartedAt=System.currentTimeMillis();
+        SharedPreferences.Editor ed=Prefs.sp(ctx).edit()
+                .putBoolean("update_install_in_progress",true)
+                .putLong("update_install_started_at",installStartedAt);
+        if(installSessionId>=0)
+            ed.putInt("update_install_session",installSessionId);
+        if(!installVersion.isEmpty())
+            ed.putString("update_install_version",installVersion);
+        ed.commit();
     }
 
     /**
@@ -325,17 +516,31 @@ public class UpdateChecker {
      */
     public static synchronized void resetAfterInstallResult(Context ctx,
                                                              int status){
+        resetAfterInstallResult(ctx,status,-1,null);
+    }
+
+    /**
+     * Session-checked reset: returns false (and changes nothing) if
+     * this result belongs to a superseded session while a newer
+     * download/install is running — a stale result must never kill
+     * the newer run and leave its UI stuck.
+     */
+    public static synchronized boolean resetAfterInstallResult(
+            Context ctx,int status,int sessionId,String version){
+        if(!installSessionMatchesLocked(ctx,sessionId,version))
+            return false;
         activeDownload=0; activeDownloadCon=null;
-        installInProgress=false;
         downloadGen++; // invalidate any token still held by old threads
+        clearInstallStateLocked(ctx);
         Prefs.sp(ctx).edit()
                 .putBoolean("update_download_active",false)
-                .putBoolean("update_install_in_progress",false)
-                .putBoolean("update_download_cancelled",false).apply();
+                .putBoolean("update_download_cancelled",false).commit();
+        return true;
     }
 
     /** True when tapping Update can start a fresh download/install. */
     public static synchronized boolean canRetryUpdate(Context ctx){
+        recoverStuckInstallLocked(ctx);
         return activeDownload==0 && !installInProgress
                 && !pendingVersion(ctx).isEmpty()
                 && isNewer(ctx,pendingVersion(ctx));
@@ -362,7 +567,12 @@ public class UpdateChecker {
         // for hours than setInexactRepeating, and each receiver run
         // re-arms the next cycle. Still inexact (no exact-alarm
         // permission needed); Android may batch it a little.
-        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+        try{
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+        }catch(Exception e){
+            try{ am.set(AlarmManager.RTC_WAKEUP,when,pi); }
+            catch(Exception ignored){ return; }
+        }
         Prefs.sp(ctx).edit().putLong("update_next_background_check",when).commit();
     }
 
@@ -377,9 +587,24 @@ public class UpdateChecker {
         refreshVersion(ctx);
         if(!autoCheckOn(ctx)){ scheduleAt(ctx,0); return; }
         long now=System.currentTimeMillis();
-        long next=Prefs.sp(ctx).getLong("update_next_background_check",0);
-        if(next>now&&next<=now+20L*60_000L) scheduleAt(ctx,next);
-        else scheduleAt(ctx,now+AlarmManager.INTERVAL_FIFTEEN_MINUTES);
+        SharedPreferences sp=Prefs.sp(ctx);
+        long next=sp.getLong("update_next_background_check",0);
+        long lastCheck=sp.getLong("update_last_check",0);
+        if(next>now&&next<=now+20L*60_000L){
+            scheduleAt(ctx,next); // preserve the existing due time
+        }else if(next<=now){
+            // Missed check (phone off / alarm lost / never armed):
+            // catch up in about a minute. The old code pushed it a
+            // full 15 minutes further out on every such open, so a
+            // missed chain could stay missed indefinitely.
+            scheduleAt(ctx,now+60_000L);
+        }else if(lastCheck==0||now-lastCheck>20L*60_000L){
+            // Due time implausibly far out (clock change) and no
+            // recent successful check: catch up soon.
+            scheduleAt(ctx,now+60_000L);
+        }else{
+            scheduleAt(ctx,now+AlarmManager.INTERVAL_FIFTEEN_MINUTES);
+        }
     }
 
     /** Schedule the next background check after a short delay
@@ -513,10 +738,21 @@ public class UpdateChecker {
     }
 
     // Concurrent checks (app-open + background alarm + manual tap)
-    // are de-duplicated into one network fetch; every queued callback
-    // still fires exactly once.
+    // share one network fetch where that is safe, and every queued
+    // callback still fires exactly once. A manual tap is NOT simply
+    // merged into a background fetch that then fails: it gets its
+    // own manual fetch (with its extra retry) afterwards. A manual
+    // fetch is a superset, so background callbacks may merge into it;
+    // any callback arriving during a successful fetch receives that
+    // fresh result instead of refetching.
+    private static final class QueuedCheck{
+        final Callback cb; final boolean manual;
+        QueuedCheck(Callback cb,boolean manual){
+            this.cb=cb; this.manual=manual;
+        }
+    }
     private static boolean checkInFlight=false;
-    private static final java.util.List<Callback> queuedCallbacks=
+    private static final java.util.List<QueuedCheck> queuedChecks=
             new java.util.ArrayList<>();
 
     private static void checkInternal(Context ctx,final boolean manual,
@@ -524,72 +760,157 @@ public class UpdateChecker {
         final Context app=ctx.getApplicationContext();
         refreshVersion(app);
         synchronized(UpdateChecker.class){
-            if(checkInFlight){
-                if(cb!=null) queuedCallbacks.add(cb);
-                return;
-            }
+            queuedChecks.add(new QueuedCheck(cb,manual));
+            if(checkInFlight) return;
             checkInFlight=true;
-            if(cb!=null) queuedCallbacks.add(cb);
         }
-        new Thread(()->{
-            boolean ok=false; String tag=null,url=null,error=null;
-            try{
-                Prefs.sp(app).edit()
-                        .putLong("update_last_attempt",System.currentTimeMillis())
-                        .commit();
-                FetchResult r=fetchLatest(app,manual);
-                tag=r.tag; url=r.url;
-                boolean newer=isNewer(app,tag);
-                SharedPreferences.Editor ed=Prefs.sp(app).edit()
-                        .putLong("update_last_check",System.currentTimeMillis())
-                        .putString("update_latest",tag)
-                        .putString("update_url",url)
-                        .remove("update_last_error")
-                        .remove("update_last_error_time");
-                if(r.etag!=null) ed.putString("update_etag",r.etag);
-                if(newer){
-                    ed.putString("pending_version",tag)
-                      .putString("pending_changelog",r.body)
-                      .putString("pending_apk_url",r.apkUrl)
-                      .putLong("pending_apk_size",r.apkSize)
-                      .putString("pending_apk_digest",r.apkDigest)
-                      .putString("pending_release_url",url);
-                }else{
-                    ed.remove("pending_version").remove("pending_changelog")
-                      .remove("pending_apk_url").remove("pending_release_url")
-                      .remove("pending_apk_size").remove("pending_apk_digest");
+        new Thread(()->runCheckLoop(app)).start();
+    }
+
+    private static void runCheckLoop(Context app){
+        boolean haveResult=false,lastOk=false,lastFetchManual=false;
+        String lastTag=null,lastUrl=null,lastError=null;
+        try{
+            while(true){
+                java.util.List<QueuedCheck> batch;
+                synchronized(UpdateChecker.class){
+                    if(queuedChecks.isEmpty()){
+                        checkInFlight=false;
+                        return;
+                    }
+                    batch=new java.util.ArrayList<>(queuedChecks);
+                    queuedChecks.clear();
                 }
-                // commit(), not apply(): a background process may be
-                // killed right after the alarm; the pending version
-                // and notification markers must already be on disk.
-                ed.commit();
-                // One notification per version whenever auto-check is
-                // ON (manual taps included, so it survives Later);
-                // never with auto-check OFF / Stay ON. Also runs on
-                // an ETag-304 / fallback result, so granting the
-                // notification permission later still produces it.
-                if(newer&&autoCheckOn(app)) notifyOnce(app,tag);
-                ok=true;
-            }catch(Exception e){
-                error=describeError(e);
+                // Arrived during the previous fetch: reuse its result
+                // if it succeeded, or if it was already a manual
+                // fetch (full retries). Only a failed background
+                // fetch earns queued manual taps a fresh fetch.
+                boolean anyManual=false;
+                for(QueuedCheck q:batch) if(q.manual) anyManual=true;
+                if(haveResult&&(lastOk||lastFetchManual||!anyManual)){
+                    deliverChecks(batch,lastOk,lastTag,lastUrl,lastError);
+                    continue;
+                }
+                boolean fetchManual=anyManual;
+                boolean ok=false; String tag=null,url=null,error=null;
                 try{
                     Prefs.sp(app).edit()
-                            .putString("update_last_error",error)
-                            .putLong("update_last_error_time",
+                            .putLong("update_last_attempt",
                                     System.currentTimeMillis())
                             .commit();
-                }catch(Exception ignored){}
+                    // Overall deadline: a background fetch must fit
+                    // its job/broadcast budget even when the API
+                    // attempt and the redirect fallback both stall.
+                    long deadline=System.currentTimeMillis()
+                            +(fetchManual?35_000L:9_000L);
+                    FetchResult r=fetchLatest(app,fetchManual,deadline);
+                    tag=r.tag; url=r.url;
+                    boolean newer=isNewer(app,tag);
+                    synchronized(PENDING_LOCK){
+                        SharedPreferences sp=Prefs.sp(app);
+                        SharedPreferences.Editor ed=sp.edit()
+                                .putLong("update_last_check",
+                                        System.currentTimeMillis())
+                                .putString("update_latest",tag)
+                                .putString("update_url",url)
+                                .remove("update_last_error")
+                                .remove("update_last_error_time");
+                        if(r.etag!=null) ed.putString("update_etag",r.etag);
+                        if(newer){
+                            // Never overwrite a same-version changelog/
+                            // size/hash with empty values from a
+                            // fallback/304 response.
+                            boolean sameTag=tag.equals(
+                                    nz(sp.getString("pending_version","")));
+                            String body=!nz(r.body).isEmpty()?r.body
+                                    :sameTag?nz(sp.getString(
+                                            "pending_changelog","")):"";
+                            String apkUrl=!nz(r.apkUrl).isEmpty()?r.apkUrl
+                                    :sameTag?nz(sp.getString(
+                                            "pending_apk_url",""))
+                                    :constructedApkUrl(tag);
+                            long size=r.apkSize>0?r.apkSize
+                                    :sameTag?sp.getLong(
+                                            "pending_apk_size",0):0;
+                            String digest=!normalizeDigest(r.apkDigest)
+                                            .isEmpty()
+                                    ?normalizeDigest(r.apkDigest)
+                                    :sameTag?normalizeDigest(nz(
+                                            sp.getString(
+                                                    "pending_apk_digest","")))
+                                    :"";
+                            ed.putString("pending_version",tag)
+                              .putString("pending_changelog",body)
+                              .putString("pending_apk_url",apkUrl)
+                              .putLong("pending_apk_size",size)
+                              .putString("pending_apk_digest",digest)
+                              .putString("pending_release_url",url);
+                        }else{
+                            ed.remove("pending_version")
+                              .remove("pending_changelog")
+                              .remove("pending_apk_url")
+                              .remove("pending_release_url")
+                              .remove("pending_apk_size")
+                              .remove("pending_apk_digest");
+                        }
+                        // commit(): a background process may be
+                        // killed right after; pending + markers must
+                        // already be on disk.
+                        ed.commit();
+                    }
+                    // One notification per version whenever auto-check
+                    // is ON (manual taps included); never OFF/Stay.
+                    if(newer&&autoCheckOn(app)) notifyOnce(app,tag);
+                    ok=true;
+                }catch(Exception e){
+                    error=describeError(e);
+                    try{
+                        Prefs.sp(app).edit()
+                                .putString("update_last_error",error)
+                                .putLong("update_last_error_time",
+                                        System.currentTimeMillis())
+                                .commit();
+                    }catch(Exception ignored){}
+                }
+                haveResult=true; lastOk=ok; lastTag=tag;
+                lastUrl=url; lastError=error;
+                lastFetchManual=fetchManual;
+                if(!ok&&!fetchManual&&anyManual){
+                    // Manual taps merged into this failed background
+                    // fetch get their own manual fetch next loop;
+                    // background callbacks are answered now.
+                    java.util.List<QueuedCheck> bg=new java.util.ArrayList<>();
+                    java.util.List<QueuedCheck> man=new java.util.ArrayList<>();
+                    for(QueuedCheck q:batch)
+                        (q.manual?man:bg).add(q);
+                    synchronized(UpdateChecker.class){
+                        queuedChecks.addAll(0,man);
+                    }
+                    deliverChecks(bg,ok,tag,url,error);
+                }else{
+                    deliverChecks(batch,ok,tag,url,error);
+                }
             }
-            java.util.List<Callback> callbacks;
+        }finally{
+            // Never leave the gate stuck shut on an unexpected exit:
+            // answer anything still queued with a failure.
+            java.util.List<QueuedCheck> left;
             synchronized(UpdateChecker.class){
-                callbacks=new java.util.ArrayList<>(queuedCallbacks);
-                queuedCallbacks.clear();
                 checkInFlight=false;
+                left=new java.util.ArrayList<>(queuedChecks);
+                queuedChecks.clear();
             }
-            for(Callback c:callbacks){
-                try{ c.done(ok,tag,url,error); }catch(Exception ignored){}
-            }
-        }).start();
+            if(!left.isEmpty())
+                deliverChecks(left,false,null,null,"update check failed");
+        }
+    }
+
+    private static void deliverChecks(java.util.List<QueuedCheck> batch,
+            boolean ok,String tag,String url,String error){
+        for(QueuedCheck q:batch){
+            if(q.cb==null) continue;
+            try{ q.cb.done(ok,tag,url,error); }catch(Exception ignored){}
+        }
     }
 
     private static String describeError(Exception e){
@@ -616,23 +937,28 @@ public class UpdateChecker {
      *    rate-limited, and build the APK URL from the tag.
      * Manual checks get one extra full retry.
      */
-    private static FetchResult fetchLatest(Context app,boolean manual)
+    private static FetchResult fetchLatest(Context app,boolean manual,
+                                           long deadlineMs)
             throws Exception{
         Exception last=null;
         int attempts=manual?2:1;
         for(int attempt=1;attempt<=attempts;attempt++){
             try{
-                return fetchViaApi(app);
+                return fetchViaApi(app,deadlineMs);
             }catch(Exception apiError){
                 last=apiError;
+                // Only spend time on the fallback if the overall
+                // deadline still leaves room for it.
+                if(deadlineMs-System.currentTimeMillis()<1_500L) break;
                 try{
-                    return fetchViaRedirect(app);
+                    return fetchViaRedirect(app,deadlineMs);
                 }catch(Exception fallbackError){
                     last=new Exception(describeError(apiError)
                             +" | fallback: "+describeError(fallbackError));
                 }
             }
             if(attempt<attempts){
+                if(deadlineMs-System.currentTimeMillis()<2_500L) break;
                 try{ Thread.sleep(1200L); }
                 catch(InterruptedException ie){
                     Thread.currentThread().interrupt();
@@ -643,13 +969,23 @@ public class UpdateChecker {
         throw last==null?new Exception("update check failed"):last;
     }
 
-    private static FetchResult fetchViaApi(Context app) throws Exception{
+    /** Connect/read timeout fitting inside the overall deadline. */
+    private static int timeoutWithin(long deadlineMs,int capMs)
+            throws Exception{
+        long remaining=deadlineMs-System.currentTimeMillis();
+        if(remaining<500L) throw new Exception("update check timed out");
+        return (int)Math.max(500L,Math.min(capMs,remaining));
+    }
+
+    private static FetchResult fetchViaApi(Context app,long deadlineMs)
+            throws Exception{
         HttpURLConnection con=null;
         try{
             URL u=new URL("https://api.github.com/repos/"+GITHUB_OWNER
                     +"/"+GITHUB_REPO+"/releases/latest");
             con=(HttpURLConnection)u.openConnection();
-            con.setConnectTimeout(6000); con.setReadTimeout(6000);
+            int timeout=timeoutWithin(deadlineMs,6000);
+            con.setConnectTimeout(timeout); con.setReadTimeout(timeout);
             con.setUseCaches(false);
             con.setRequestProperty("Accept","application/vnd.github+json");
             con.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
@@ -681,7 +1017,14 @@ public class UpdateChecker {
             try(BufferedReader br=new BufferedReader(
                     new InputStreamReader(con.getInputStream(),"UTF-8"))){
                 String line;
-                while((line=br.readLine())!=null) sb.append(line);
+                while((line=br.readLine())!=null){
+                    sb.append(line);
+                    // Slow-drip bodies must not outlive the deadline.
+                    if(System.currentTimeMillis()>deadlineMs)
+                        throw new Exception("update check timed out");
+                    if(sb.length()>2_000_000)
+                        throw new Exception("release response too large");
+                }
             }
             JSONObject o=new JSONObject(sb.toString());
             FetchResult r=new FetchResult();
@@ -703,7 +1046,8 @@ public class UpdateChecker {
                     if(match){
                         r.apkUrl=a.optString("browser_download_url","");
                         r.apkSize=a.optLong("size",0);
-                        r.apkDigest=a.optString("digest","");
+                        r.apkDigest=normalizeDigest(
+                                a.optString("digest",""));
                         break;
                     }
                 }
@@ -717,7 +1061,8 @@ public class UpdateChecker {
 
     /** Non-API fallback: HEAD github.com/.../releases/latest and
      *  read the tag out of the redirect Location. */
-    private static FetchResult fetchViaRedirect(Context app) throws Exception{
+    private static FetchResult fetchViaRedirect(Context app,long deadlineMs)
+            throws Exception{
         HttpURLConnection con=null;
         try{
             URL u=new URL("https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
@@ -725,7 +1070,8 @@ public class UpdateChecker {
             con=(HttpURLConnection)u.openConnection();
             con.setRequestMethod("HEAD");
             con.setInstanceFollowRedirects(false);
-            con.setConnectTimeout(6000); con.setReadTimeout(6000);
+            int timeout=timeoutWithin(deadlineMs,6000);
+            con.setConnectTimeout(timeout); con.setReadTimeout(timeout);
             con.setUseCaches(false);
             con.setRequestProperty("User-Agent",
                     "MyExpense/"+currentVersion(app));
@@ -761,9 +1107,11 @@ public class UpdateChecker {
         if(r.body.isEmpty()) r.body=pendingChangelog(app);
         String storedUrl=pendingApkUrl(app);
         if(!storedUrl.isEmpty()) r.apkUrl=storedUrl;
-        r.apkSize=Prefs.sp(app).getLong("pending_apk_size",0);
-        String digest=Prefs.sp(app).getString("pending_apk_digest","");
-        r.apkDigest=digest==null?"":digest;
+        if(r.apkSize<=0)
+            r.apkSize=Prefs.sp(app).getLong("pending_apk_size",0);
+        if(normalizeDigest(r.apkDigest).isEmpty())
+            r.apkDigest=normalizeDigest(
+                    nz(Prefs.sp(app).getString("pending_apk_digest","")));
     }
 
     /**
@@ -773,7 +1121,11 @@ public class UpdateChecker {
      * unblocked — otherwise the next background cycle retries, so granting
      * the permission later still produces the notification.
      */
+    private static final Object NOTIFY_LOCK=new Object();
     private static void notifyOnce(Context ctx,String tag){
+        synchronized(NOTIFY_LOCK){ notifyOnceLocked(ctx,tag); }
+    }
+    private static void notifyOnceLocked(Context ctx,String tag){
         if(tag==null||tag.isEmpty()) return;
         if(!autoCheckOn(ctx)) return; // auto OFF / Stay ON: no alert, not marked
         SharedPreferences sp=Prefs.sp(ctx);
@@ -783,12 +1135,18 @@ public class UpdateChecker {
         // system notification is currently blocked (separate marker so a
         // later successful system notification does not duplicate it).
         if(!tag.equals(sp.getString("update_notif_logged_version",""))){
-            try{
-                Db.get(ctx).addNotif(
-                        bn?"🆕 নতুন Version এসেছে: "+tag:"🆕 New version available: "+tag,
-                        bn?"অ্যাপ খুললেই কী কী নতুন এসেছে দেখতে পাবেন।":"Open the app to see what's new.");
-                sp.edit().putString("update_notif_logged_version",tag).commit();
-            }catch(Exception ignored){}
+            // Claim first (durably): a concurrent notifyPending call
+            // must not add a second in-app entry for this version.
+            if(sp.edit().putString("update_notif_logged_version",tag)
+                    .commit()){
+                try{
+                    Db.get(ctx).addNotif(
+                            bn?"🆕 নতুন Version এসেছে: "+tag:"🆕 New version available: "+tag,
+                            bn?"অ্যাপ খুললেই কী কী নতুন এসেছে দেখতে পাবেন।":"Open the app to see what's new.");
+                }catch(Exception e){
+                    sp.edit().remove("update_notif_logged_version").commit();
+                }
+            }
         }
         if(!notificationsAllowed(ctx)) return; // not marked; retry next cycle
         try{
@@ -924,7 +1282,8 @@ public class UpdateChecker {
      * fallback, else one generic line. Never empty.
      */
     public static java.util.List<String> changelogItems(Context ctx){
-        String body=pendingChangelog(ctx);
+        String body;
+        synchronized(PENDING_LOCK){ body=pendingChangelog(ctx); }
         java.util.List<String> items=new java.util.ArrayList<>();
         String decoded=decodeChangelogBody(body);
         String[] lines=decoded!=null?decoded.split("\n")
@@ -959,11 +1318,20 @@ public class UpdateChecker {
     }
     private static volatile long activeToken=0;
 
-    /** Cancel the download started by downloadAndInstall (if any). */
+    /** Cancel the download started by downloadAndInstall (if any).
+     *  Claims the terminal callback: the download thread will not
+     *  fire onDone afterwards, so a cancel + immediate retry can
+     *  never have the old run reset the new run's UI. */
     public static void cancelActiveDownload(Context ctx){
-        long t=activeToken;
+        long t;
+        synchronized(UpdateChecker.class){
+            t=activeToken;
+            activeToken=0;
+        }
         if(t!=0) cancelDownload(ctx,t);
     }
+
+    private static final class DownloadCancelled extends Exception{}
 
     /**
      * Download the pending APK and install it, exactly like My Step
@@ -974,6 +1342,19 @@ public class UpdateChecker {
      * commit via InstallReceiver. Caller must first check
      * canRequestPackageInstalls(ctx) and pendingApkUrl non-empty.
      * A second call while busy reports onDone(false, ...) at once.
+     *
+     * Race fixes: version/url/size/digest are snapshotted atomically
+     * at tap time, so a background check finding a newer release
+     * mid-download cannot swap the expected size/hash under the
+     * running download (or lose that newer pending version when
+     * this install succeeds). Every terminal path fires onDone
+     * exactly once for the still-current run — including cancel
+     * during verify — and never for a superseded run. The APK copy
+     * into the installer session happens on the download thread,
+     * not the main thread. If changelog/size/hash were empty (the
+     * redirect-fallback path), one API lookup for the same version
+     * fills them in before downloading; an empty hash alone never
+     * blocks a signature-verified install.
      */
     public static void downloadAndInstall(final Context ctx,
                                           final DownloadCallback cb){
@@ -981,8 +1362,8 @@ public class UpdateChecker {
         final android.os.Handler main=new android.os.Handler(
                 android.os.Looper.getMainLooper());
         final boolean bn=Prefs.bn(app);
-        final String apkUrl=pendingApkUrl(app);
-        if(apkUrl.isEmpty()){
+        final PendingSnapshot snap=snapshotPending(app);
+        if(snap.apkUrl.isEmpty()){
             if(cb!=null) main.post(()->cb.onDone(false,bn
                     ?"এই Release-এ APK ফাইল পাওয়া যায়নি।"
                     :"No APK file in this release."));
@@ -990,179 +1371,268 @@ public class UpdateChecker {
         }
         final long token=beginDownload(app);
         if(token==0){
-            if(cb!=null) main.post(()->cb.onDone(false,bn
-                    ?"Download ইতিমধ্যে চলছে।":"A download is already running."));
+            if(cb!=null) main.post(()->cb.onDone(false,
+                    installInProgress()
+                    ?(bn?"Install ইতিমধ্যে চলছে।":"An install is already running.")
+                    :(bn?"Download ইতিমধ্যে চলছে।":"A download is already running.")));
             return;
         }
-        activeToken=token;
+        synchronized(UpdateChecker.class){ activeToken=token; }
+        Prefs.sp(app).edit()
+                .putString("update_download_version",snap.version).commit();
         new Thread(()->{
-            java.io.File out=new java.io.File(app.getCacheDir(),
-                    "update-"+token+".apk");
+            boolean installStarted=false;
+            String failureMessage=null;
             try{
-                java.io.File[] olds=app.getCacheDir().listFiles(
-                        (d,n)->n.startsWith("update-")&&n.endsWith(".apk"));
-                if(olds!=null) for(java.io.File f:olds)
-                    if(!f.getName().equals(out.getName())) f.delete();
-            }catch(Exception ignored){}
-            long expectedSize=Prefs.sp(app).getLong("pending_apk_size",0);
-            String expectedDigest=Prefs.sp(app).getString("pending_apk_digest","");
-            if(expectedDigest==null) expectedDigest="";
-            if(expectedDigest.startsWith("sha256:"))
-                expectedDigest=expectedDigest.substring(7);
-            String verifyError=null;
-            for(int pass=0;pass<2;pass++){
-                Exception failure=null;
-                for(int attempt=1;attempt<=6;attempt++){
-                    HttpURLConnection con=null;
-                    try{
-                        long have=out.exists()?out.length():0;
-                        if(expectedSize>0&&have>expectedSize){ out.delete(); have=0; }
-                        con=(HttpURLConnection)new URL(apkUrl).openConnection();
-                        if(!registerDownloadConnection(token,con)) return;
-                        con.setConnectTimeout(15000); con.setReadTimeout(15000);
-                        con.setUseCaches(false);
-                        con.setRequestProperty("User-Agent",
-                                "MyExpense/"+currentVersion(app));
-                        con.setRequestProperty("Accept-Encoding","identity");
-                        con.setInstanceFollowRedirects(true);
-                        if(have>0) con.setRequestProperty("Range","bytes="+have+"-");
-                        int code=con.getResponseCode();
-                        long total=-1; boolean append=false;
-                        if(code==206){
-                            String cr=con.getHeaderField("Content-Range");
-                            long start=-1;
-                            if(cr!=null){
-                                try{
-                                    String range=cr.trim();
-                                    int sp=range.indexOf(' ');
-                                    if(sp>=0) range=range.substring(sp+1);
-                                    int dash=range.indexOf('-');
-                                    int slash=range.lastIndexOf('/');
-                                    start=Long.parseLong(range.substring(0,dash).trim());
-                                    String tot=range.substring(slash+1).trim();
-                                    if(!tot.equals("*")) total=Long.parseLong(tot);
-                                }catch(Exception ignored){ start=-1; }
-                            }
-                            if(start!=have){
-                                out.delete();
-                                throw new Exception("range mismatch");
-                            }
-                            append=true;
-                            if(total<0&&con.getContentLengthLong()>0)
-                                total=have+con.getContentLengthLong();
-                        }else if(code==200){
-                            have=0; total=con.getContentLengthLong();
-                        }else if(code==416){
-                            total=have;
-                        }else throw new Exception("HTTP "+code);
-                        if(code!=416){
-                            long done=have; int lastPct=-2;
-                            try(java.io.InputStream in=con.getInputStream();
-                                java.io.FileOutputStream fos=
-                                        new java.io.FileOutputStream(out,append)){
-                                byte[] buf=new byte[16384]; int n;
-                                while((n=in.read(buf))!=-1){
-                                    if(n==0) continue;
-                                    if(!isDownloadCurrent(token))
-                                        throw new Exception("cancelled");
-                                    fos.write(buf,0,n); done+=n;
-                                    int pct=total>0?(int)Math.min(100,done*100/total):-1;
-                                    if(pct!=lastPct){
-                                        lastPct=pct;
-                                        final long d=done,tot=total; final int pc=pct;
-                                        final int att=attempt;
-                                        main.post(()->{
-                                            if(cb!=null&&isDownloadCurrent(token))
-                                                cb.onProgress(pc,d,tot,bn
-                                                    ?"Download হচ্ছে… "+(pc>=0?pc+"%":(d/1024)+" KB")
-                                                            +(att>1?" (আবার চেষ্টা "+att+")":"")
-                                                    :"Downloading… "+(pc>=0?pc+"%":(d/1024)+" KB")
-                                                            +(att>1?" (retry "+att+")":""));
-                                        });
-                                    }
-                                }
-                                fos.flush();
-                                try{ fos.getFD().sync(); }catch(Exception ignored){}
-                            }
-                        }
-                        if(!isDownloadCurrent(token)) return;
-                        if(total>0&&out.length()!=total)
-                            throw new Exception("incomplete");
-                        if(out.length()==0) throw new Exception("empty file");
-                        failure=null;
-                        break;
-                    }catch(Exception e){
-                        failure=e;
-                        if(!isDownloadCurrent(token)) return;
-                        if(attempt<6){
-                            final int att=attempt+1;
-                            main.post(()->{
-                                if(cb!=null&&isDownloadCurrent(token))
-                                    cb.onProgress(-1,0,-1,bn
-                                        ?"Connection বিচ্ছিন্ন — আবার চেষ্টা হচ্ছে ("+att+")…"
-                                        :"Connection lost — retrying ("+att+")…");
-                            });
-                            try{ Thread.sleep(2000L*attempt); }
-                            catch(InterruptedException ie){ return; }
-                            if(!isDownloadCurrent(token)) return;
-                        }
-                    }finally{
-                        if(con!=null) con.disconnect();
-                    }
-                }
-                if(failure!=null){
-                    main.post(()->{
-                        if(!isDownloadCurrent(token)) return;
-                        finishDownload(app,token);
-                        if(activeToken==token) activeToken=0;
-                        if(cb!=null) cb.onDone(false,bn
-                            ?"❌ Download হয়নি। Internet দেখে আবার Update চাপুন।"
-                            :"❌ Download failed. Check internet and tap Update again.");
-                    });
-                    return;
-                }
-                main.post(()->{
-                    if(cb!=null&&isDownloadCurrent(token))
-                        cb.onProgress(100,out.length(),out.length(),
-                                bn?"যাচাই করা হচ্ছে…":"Verifying…");
-                });
-                verifyError=verifyDownloadedApk(app,out,expectedSize,expectedDigest);
-                if(verifyError==null) break;
-                if(!verifyError.startsWith("CORRUPT:")||pass==1) break;
-                out.delete();
-                main.post(()->{
-                    if(cb!=null&&isDownloadCurrent(token))
-                        cb.onProgress(0,0,-1,bn
+                enrichSnapshot(app,snap,token,cb,main,bn);
+                java.io.File out=new java.io.File(app.getCacheDir(),
+                        "update-"+token+".apk");
+                try{
+                    java.io.File[] olds=app.getCacheDir().listFiles(
+                            (d,n)->n.startsWith("update-")&&n.endsWith(".apk"));
+                    if(olds!=null) for(java.io.File f:olds)
+                        if(!f.getName().equals(out.getName())) f.delete();
+                }catch(Exception ignored){}
+                String verifyError=null;
+                for(int pass=0;pass<2;pass++){
+                    downloadWithResume(app,snap,out,token,cb,main,bn);
+                    postProgress(main,cb,token,100,out.length(),
+                            out.length(),bn?"যাচাই করা হচ্ছে…":"Verifying…");
+                    verifyError=verifyDownloadedApk(app,out,snap.size,
+                            snap.digest,snap.version);
+                    if(verifyError==null) break;
+                    if(!verifyError.startsWith("CORRUPT:")||pass==1) break;
+                    // Corrupt arrival: one fresh re-download. (A
+                    // non-corrupt error — wrong app/version/signature
+                    // — would only repeat, so it is reported at once
+                    // with its real reason instead of a generic
+                    // "corrupt/internet" message.)
+                    out.delete();
+                    postProgress(main,cb,token,0,0,-1,bn
                             ?"ফাইলটি নষ্ট এসেছে — নতুন করে download হচ্ছে…"
                             :"The file arrived corrupt — downloading fresh…");
-                });
-                if(!isDownloadCurrent(token)) return;
-            }
-            final String error=verifyError;
-            main.post(()->{
-                if(!isDownloadCurrent(token)) return;
-                if(error!=null){
-                    finishDownload(app,token);
-                    if(activeToken==token) activeToken=0;
-                    out.delete();
-                    String msg=error.substring(error.indexOf(':')+1);
-                    if(cb!=null) cb.onDone(false,"❌ "+msg);
-                    return;
+                    if(!isDownloadCurrent(token))
+                        throw new DownloadCancelled();
                 }
-                if(!beginInstall(app,token)) return;
-                if(activeToken==token) activeToken=0;
-                if(installApk(app,out)){
-                    if(cb!=null) cb.onDone(true,bn
-                        ?"✅ যাচাই ঠিক আছে। Install হচ্ছে…"
-                        :"✅ Verified. Installing…");
+                if(verifyError!=null){
+                    out.delete();
+                    String msg=verifyError.substring(
+                            verifyError.indexOf(':')+1);
+                    throw new Exception("❌ "+msg);
+                }
+                if(!beginInstall(app,token))
+                    throw new DownloadCancelled();
+                // Session copy + commit on this background thread.
+                if(installApk(app,out,snap.version)){
+                    installStarted=true;
                 }else{
                     resetAfterInstallResult(app,0);
-                    if(cb!=null) cb.onDone(false,bn
-                        ?"Install শুরু করা যায়নি — আবার Update চাপুন।"
-                        :"Install could not start — tap Update to retry.");
+                    throw new Exception(bn
+                            ?"Install শুরু করা যায়নি — আবার Update চাপুন।"
+                            :"Install could not start — tap Update to retry.");
                 }
+            }catch(DownloadCancelled cancelled){
+                failureMessage=bn?"Download বাতিল করা হয়েছে।"
+                        :"Download cancelled.";
+            }catch(Exception e){
+                String m=e.getMessage();
+                failureMessage=(m==null||m.isEmpty())
+                        ?(bn?"❌ Download হয়নি। Internet দেখে আবার Update চাপুন।"
+                            :"❌ Download failed. Check internet and tap Update again.")
+                        :m;
+            }
+            final boolean started=installStarted;
+            final String message=failureMessage;
+            main.post(()->{
+                // Claim the terminal callback exactly once, and only
+                // if this run is still the current one. A cancelled
+                // run claimed by cancelActiveDownload, or a run
+                // superseded by a retry, stays silent.
+                synchronized(UpdateChecker.class){
+                    if(activeToken!=token) return;
+                    activeToken=0;
+                }
+                if(!started) finishDownload(app,token);
+                if(cb!=null) cb.onDone(started,started
+                        ?(bn?"✅ যাচাই ঠিক আছে। Install হচ্ছে…"
+                            :"✅ Verified. Installing…")
+                        :message);
             });
         }).start();
+    }
+
+    private static void postProgress(android.os.Handler main,
+            DownloadCallback cb,long token,int pct,long done,long total,
+            String label){
+        if(cb==null) return;
+        main.post(()->{
+            if(isDownloadCurrent(token)) cb.onProgress(pct,done,total,label);
+        });
+    }
+
+    /**
+     * Fill empty changelog/size/hash for the snapshotted version via
+     * one API lookup (the redirect fallback cannot provide them).
+     * A different (newer) tag from the API is deliberately NOT
+     * adopted mid-tap; it stays pending for after this install.
+     * Failure is non-fatal: signature+version verification remains.
+     */
+    private static void enrichSnapshot(Context app,PendingSnapshot snap,
+            long token,DownloadCallback cb,android.os.Handler main,
+            boolean bn){
+        if(!snap.digest.isEmpty()&&snap.size>0
+                &&!snap.changelog.isEmpty()) return;
+        if(!isDownloadCurrent(token)) return;
+        try{
+            FetchResult r=fetchViaApi(app,
+                    System.currentTimeMillis()+15_000L);
+            if(!snap.version.equals(r.tag)) return;
+            if(snap.size<=0&&r.apkSize>0) snap.size=r.apkSize;
+            if(snap.digest.isEmpty())
+                snap.digest=normalizeDigest(r.apkDigest);
+            if(snap.changelog.isEmpty()&&!nz(r.body).isEmpty())
+                snap.changelog=r.body;
+            // Persist the filled-in values for the sheet/retry, but
+            // only if this version is still the pending one.
+            synchronized(PENDING_LOCK){
+                if(snap.version.equals(pendingVersion(app))){
+                    SharedPreferences.Editor ed=Prefs.sp(app).edit();
+                    if(snap.size>0) ed.putLong("pending_apk_size",snap.size);
+                    if(!snap.digest.isEmpty())
+                        ed.putString("pending_apk_digest",snap.digest);
+                    if(!snap.changelog.isEmpty())
+                        ed.putString("pending_changelog",snap.changelog);
+                    ed.commit();
+                }
+            }
+        }catch(Exception ignored){
+            // Offline/rate-limited: proceed with what we have.
+        }
+    }
+
+    /** Download snap.apkUrl to out with Range-resume retries. */
+    private static void downloadWithResume(Context app,PendingSnapshot snap,
+            java.io.File out,long token,DownloadCallback cb,
+            android.os.Handler main,boolean bn) throws Exception{
+        Exception failure=null;
+        for(int attempt=1;attempt<=6;attempt++){
+            HttpURLConnection con=null;
+            try{
+                long have=out.exists()?out.length():0;
+                if(snap.size>0&&have>snap.size){ out.delete(); have=0; }
+                if(snap.size>0&&have==snap.size) return; // already whole
+                con=(HttpURLConnection)new URL(snap.apkUrl).openConnection();
+                if(!registerDownloadConnection(token,con))
+                    throw new DownloadCancelled();
+                con.setConnectTimeout(15000); con.setReadTimeout(15000);
+                con.setUseCaches(false);
+                con.setRequestProperty("User-Agent",
+                        "MyExpense/"+currentVersion(app));
+                con.setRequestProperty("Accept-Encoding","identity");
+                con.setInstanceFollowRedirects(true);
+                if(have>0) con.setRequestProperty("Range","bytes="+have+"-");
+                int code=con.getResponseCode();
+                long total=-1; boolean append=false;
+                if(code==206){
+                    String cr=con.getHeaderField("Content-Range");
+                    long start=-1;
+                    if(cr!=null){
+                        try{
+                            String range=cr.trim();
+                            int sp=range.indexOf(' ');
+                            if(sp>=0) range=range.substring(sp+1);
+                            int dash=range.indexOf('-');
+                            int slash=range.lastIndexOf('/');
+                            start=Long.parseLong(
+                                    range.substring(0,dash).trim());
+                            String tot=range.substring(slash+1).trim();
+                            if(!tot.equals("*")) total=Long.parseLong(tot);
+                        }catch(Exception ignored){ start=-1; }
+                    }
+                    if(start!=have){
+                        out.delete();
+                        throw new Exception("range mismatch");
+                    }
+                    append=true;
+                    if(total<0&&con.getContentLengthLong()>0)
+                        total=have+con.getContentLengthLong();
+                }else if(code==200){
+                    have=0; total=con.getContentLengthLong();
+                }else if(code==416){
+                    total=have;
+                }else{
+                    throw new Exception("HTTP "+code);
+                }
+                if(code!=416){
+                    long done=have; int lastPct=-2;
+                    try(java.io.InputStream in=con.getInputStream();
+                        java.io.FileOutputStream fos=
+                                new java.io.FileOutputStream(out,append)){
+                        byte[] buf=new byte[16384]; int n;
+                        while((n=in.read(buf))!=-1){
+                            if(n==0) continue;
+                            if(!isDownloadCurrent(token))
+                                throw new DownloadCancelled();
+                            fos.write(buf,0,n); done+=n;
+                            int pct=total>0
+                                    ?(int)Math.min(100,done*100/total):-1;
+                            if(pct!=lastPct){
+                                lastPct=pct;
+                                final int att=attempt;
+                                postProgress(main,cb,token,pct,done,total,bn
+                                    ?"Download হচ্ছে… "
+                                        +(pct>=0?pct+"%":(done/1024)+" KB")
+                                        +(att>1?" (আবার চেষ্টা "+att+")":"")
+                                    :"Downloading… "
+                                        +(pct>=0?pct+"%":(done/1024)+" KB")
+                                        +(att>1?" (retry "+att+")":""));
+                            }
+                        }
+                        fos.flush();
+                        try{ fos.getFD().sync(); }catch(Exception ignored){}
+                    }
+                }
+                if(!isDownloadCurrent(token))
+                    throw new DownloadCancelled();
+                if(total>0&&out.length()!=total)
+                    throw new Exception("incomplete");
+                if(out.length()==0) throw new Exception("empty file");
+                return;
+            }catch(DownloadCancelled cancelled){
+                throw cancelled;
+            }catch(Exception e){
+                failure=e;
+                if(!isDownloadCurrent(token))
+                    throw new DownloadCancelled();
+                if(attempt<6){
+                    final int att=attempt+1;
+                    postProgress(main,cb,token,-1,0,-1,bn
+                            ?"Connection বিচ্ছিন্ন — আবার চেষ্টা হচ্ছে ("+att+")…"
+                            :"Connection lost — retrying ("+att+")…");
+                    try{ Thread.sleep(2000L*attempt); }
+                    catch(InterruptedException ie){
+                        Thread.currentThread().interrupt();
+                        throw new DownloadCancelled();
+                    }
+                    if(!isDownloadCurrent(token))
+                        throw new DownloadCancelled();
+                }
+            }finally{
+                if(con!=null) con.disconnect();
+            }
+        }
+        // Report the real reason where it is known (e.g. the asset
+        // is missing) instead of always blaming the internet.
+        String detail=failure==null?"":nz(failure.getMessage());
+        if(detail.equals("HTTP 404"))
+            throw new Exception(bn
+                    ?"❌ এই Release-এ APK ফাইলটি পাওয়া যায়নি (404)। পরে আবার চেষ্টা করুন।"
+                    :"❌ The APK file was not found in this release (404). Try again later.");
+        throw new Exception(bn
+                ?"❌ Download হয়নি। Internet দেখে আবার Update চাপুন।"
+                        +(detail.isEmpty()?"":" ("+detail+")")
+                :"❌ Download failed. Check internet and tap Update again."
+                        +(detail.isEmpty()?"":" ("+detail+")"));
     }
 
     /** Full check: size, SHA-256 (when GitHub gave one), ZIP magic,
@@ -1171,9 +1641,16 @@ public class UpdateChecker {
      *  help, "OTHER:..." = it will not), or null if safe to install. */
     public static String verifyDownloadedApk(Context ctx,java.io.File file,
                                             long expectedSize,String expectedDigest){
+        return verifyDownloadedApk(ctx,file,expectedSize,expectedDigest,null);
+    }
+
+    /** As above, plus the APK's versionName must be the expected
+     *  pending version (guards the download/new-version race). */
+    public static String verifyDownloadedApk(Context ctx,java.io.File file,
+            long expectedSize,String expectedDigest,String expectedVersion){
         boolean bn=Prefs.bn(ctx);
         try{
-            if(!file.exists()||file.length()==0)
+            if(file==null||!file.exists()||file.length()==0)
                 return "CORRUPT:"+(bn?"ফাইলটি খালি এসেছে। Install করা হবে না।"
                         :"The downloaded file is empty. Not installing.");
             if(expectedSize>0&&file.length()!=expectedSize)
@@ -1183,12 +1660,23 @@ public class UpdateChecker {
                         +expectedSize+" bytes). Not installing.");
             try(java.io.FileInputStream in=new java.io.FileInputStream(file)){
                 byte[] magic=new byte[4];
-                if(in.read(magic)!=4||magic[0]!='P'||magic[1]!='K'
+                int read=0;
+                while(read<4){
+                    int n=in.read(magic,read,4-read);
+                    if(n<0) break;
+                    read+=n;
+                }
+                if(read!=4||magic[0]!='P'||magic[1]!='K'
                         ||magic[2]!=3||magic[3]!=4)
                     return "CORRUPT:"+(bn?"Download করা ফাইলটি অ্যাপের ফাইল নয় (নষ্ট এসেছে)। Install করা হবে না।"
                             :"The downloaded file is not an app file (corrupt). Not installing.");
             }
-            if(expectedDigest!=null&&!expectedDigest.isEmpty()){
+            // Empty/invalid digest (fallback path) is treated as "no
+            // hash available", never as a passed hash check; the
+            // package/version/signature verification below still
+            // gates the install.
+            String digest=normalizeDigest(expectedDigest);
+            if(!digest.isEmpty()){
                 java.security.MessageDigest md=
                         java.security.MessageDigest.getInstance("SHA-256");
                 try(java.io.FileInputStream in=new java.io.FileInputStream(file)){
@@ -1197,20 +1685,30 @@ public class UpdateChecker {
                 }
                 StringBuilder hex=new StringBuilder();
                 for(byte b:md.digest()) hex.append(String.format("%02x",b));
-                if(!hex.toString().equalsIgnoreCase(expectedDigest))
+                if(!hex.toString().equals(digest))
                     return "CORRUPT:"+(bn?"ফাইলটি নষ্ট এসেছে (hash মেলেনি)। Install করা হবে না।"
                             :"The file is corrupt (hash mismatch). Not installing.");
             }
             try{ file.setReadable(true,false); }catch(Exception ignored){}
-            return verifyApk(ctx,file);
+            return verifyApk(ctx,file,expectedVersion);
+        }catch(java.io.IOException e){
+            return "CORRUPT:"+(bn?"ফাইলটি পড়া যায়নি (নষ্ট হতে পারে)। Install করা হবে না।"
+                    :"The file could not be read (it may be corrupt). Not installing.");
         }catch(Exception e){
-            return "CORRUPT:"+(bn?"ফাইল যাচাই করা যায়নি। Install করা হবে না।"
+            // Not a file problem: re-downloading would not help, so
+            // do not label it CORRUPT and waste a fresh download.
+            return "OTHER:"+(bn?"ফাইল যাচাই করা যায়নি। Install করা হবে না।"
                     :"Could not verify the file. Not installing.");
         }
     }
 
     /** Package/version/signature check. Kind-prefixed error or null. */
     public static String verifyApk(Context ctx,java.io.File file){
+        return verifyApk(ctx,file,null);
+    }
+
+    public static String verifyApk(Context ctx,java.io.File file,
+                                   String expectedVersion){
         boolean bn=Prefs.bn(ctx);
         try{
             int sigFlag=Build.VERSION.SDK_INT>=28
@@ -1244,8 +1742,23 @@ public class UpdateChecker {
             if(!ctx.getPackageName().equals(archive.packageName))
                 return "OTHER:"+(bn?"এটি অন্য অ্যাপের ফাইল। Install করা হবে না।"
                         :"This file is for a different app. Not installing.");
-            PackageInfo installed=ctx.getPackageManager()
-                    .getPackageInfo(ctx.getPackageName(),sigFlag);
+            if(expectedVersion!=null&&!expectedVersion.isEmpty()
+                    &&archive.versionName!=null
+                    &&compareVersions(archive.versionName,expectedVersion)!=0)
+                return "OTHER:"+(bn?"Download করা version ("+archive.versionName
+                        +") প্রত্যাশিত version ("+expectedVersion
+                        +") নয়। Install করা হবে না।"
+                        :"The downloaded version ("+archive.versionName
+                        +") is not the expected version ("
+                        +expectedVersion+"). Not installing.");
+            PackageInfo installed;
+            try{
+                installed=ctx.getPackageManager()
+                        .getPackageInfo(ctx.getPackageName(),sigFlag);
+            }catch(Exception e){
+                return "OTHER:"+(bn?"বর্তমান অ্যাপের তথ্য পড়া যায়নি, তাই যাচাই হয়নি। Install করা হবে না।"
+                        :"Could not read the installed app, so verification failed. Not installing.");
+            }
             long newCode=Build.VERSION.SDK_INT>=28?archive.getLongVersionCode():archive.versionCode;
             long curCode=Build.VERSION.SDK_INT>=28?installed.getLongVersionCode():installed.versionCode;
             if(newCode<=curCode)
@@ -1276,12 +1789,15 @@ public class UpdateChecker {
                         curSigs.add(android.util.Base64.encodeToString(
                                 md.digest(sig.toByteArray()),android.util.Base64.NO_WRAP));
             }
-            if(newSigs.isEmpty()||!newSigs.equals(curSigs))
+            if(newSigs.isEmpty())
+                return "CORRUPT:"+(bn?"ফাইলটির Signature নেই/পড়া যায়নি। Install করা হবে না।"
+                        :"The file has no readable signature. Not installing.");
+            if(curSigs.isEmpty()||!newSigs.equals(curSigs))
                 return "OTHER:"+(bn?"ফাইলটির Signature মিলছে না — নিরাপদ নয়। Install করা হবে না।"
                         :"Signature does not match — not safe. Not installing.");
             return null;
         }catch(Exception e){
-            return "CORRUPT:"+(bn?"ফাইল যাচাই করা যায়নি। Install করা হবে না।"
+            return "OTHER:"+(bn?"ফাইল যাচাই করা যায়নি। Install করা হবে না।"
                     :"Could not verify the file. Not installing.");
         }
     }
@@ -1289,6 +1805,20 @@ public class UpdateChecker {
     /** Commit a verified APK to PackageInstaller (result via
      *  InstallReceiver). Returns false if the session could not start. */
     public static boolean installApk(Context ctx,java.io.File file){
+        return installApk(ctx,file,pendingVersion(ctx));
+    }
+
+    /**
+     * As above, for a specific version. The session id + version are
+     * recorded durably BEFORE commit, and echoed in the result
+     * PendingIntent, so InstallReceiver can tell this session's
+     * result from a stale one and a process death mid-install can
+     * be recovered instead of sticking Update forever.
+     */
+    public static boolean installApk(Context ctx,java.io.File file,
+                                     String version){
+        int sessionId=-1;
+        boolean committed=false;
         try{
             android.content.pm.PackageInstaller installer=
                     ctx.getPackageManager().getPackageInstaller();
@@ -1296,10 +1826,24 @@ public class UpdateChecker {
                     new android.content.pm.PackageInstaller.SessionParams(
                             android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName(ctx.getPackageName());
-            int sessionId=installer.createSession(params);
+            try{ params.setSize(file.length()); }catch(Exception ignored){}
+            sessionId=installer.createSession(params);
+            // Record before commit: if the process dies after
+            // commit, the next start knows which session is live.
+            synchronized(UpdateChecker.class){
+                installSessionId=sessionId;
+                installVersion=version==null?"":version;
+                if(installStartedAt==0)
+                    installStartedAt=System.currentTimeMillis();
+                Prefs.sp(ctx).edit()
+                        .putInt("update_install_session",sessionId)
+                        .putString("update_install_version",installVersion)
+                        .putLong("update_install_started_at",installStartedAt)
+                        .putBoolean("update_install_in_progress",true)
+                        .commit();
+            }
             android.content.pm.PackageInstaller.Session session=
                     installer.openSession(sessionId);
-            boolean committed=false;
             try{
                 try(java.io.InputStream in=new java.io.FileInputStream(file);
                     java.io.OutputStream out=session.openWrite("update.apk",0,file.length())){
@@ -1308,19 +1852,29 @@ public class UpdateChecker {
                     session.fsync(out);
                 }
                 Intent intent=new Intent(ctx,InstallReceiver.class);
+                intent.putExtra(InstallReceiver.EXTRA_SESSION,sessionId);
+                intent.putExtra(InstallReceiver.EXTRA_VERSION,
+                        version==null?"":version);
                 PendingIntent pi=PendingIntent.getBroadcast(
                         ctx,sessionId,intent,
                         PendingIntent.FLAG_UPDATE_CURRENT
                                 |PendingIntent.FLAG_MUTABLE);
                 session.commit(pi.getIntentSender());
                 committed=true;
-                markInstallPending(ctx);
+                markInstallPending(ctx,sessionId,version);
                 return true;
             }finally{
                 try{ if(!committed) session.abandon(); }catch(Exception ignored){}
                 try{ session.close(); }catch(Exception ignored){}
             }
         }catch(Exception e){
+            if(!committed&&sessionId>=0){
+                abandonSessionQuietly(ctx,sessionId);
+                synchronized(UpdateChecker.class){
+                    if(installSessionId==sessionId)
+                        clearInstallStateLocked(ctx);
+                }
+            }
             return false;
         }
     }
