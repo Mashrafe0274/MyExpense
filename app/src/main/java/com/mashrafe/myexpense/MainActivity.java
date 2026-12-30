@@ -25,7 +25,7 @@ package com.mashrafe.myexpense;
  *     uriFor/shareFileIntent. ReminderReceiver.scheduleAll(ctx),
  *     RecurringEngine.processDue(ctx), ExpenseWidget.updateAll(ctx).
  *   CurrencyRates (same package): user currencies + live BDT prices.
- *   Logo: R.drawable.ic_logo_png (approved golden M shield), app-icon /
+ *   Logo: R.drawable.ic_logo_bright (approved golden M shield), app-icon /
  *     monogram fallback. Nothing personal is pre-filled anywhere.
  */
 
@@ -132,6 +132,7 @@ public class MainActivity extends Activity {
     long editTxnId = 0;
     String fType = "expense", fExpr = "", fDate = "", fNote = "", fMember = "";
     String fCurrency = "BDT", fRate = "", fReceipt = "", fCustomCategory = "";
+    String fToExpr = ""; boolean fToEdited = false; // transfer destination amount
     long fCategoryId = 0, fAccountId = 0, fToAccountId = 0;
     boolean fLoaded = false;
 
@@ -456,13 +457,46 @@ public class MainActivity extends Activity {
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
     }
     interface InputCb { void done(String v); }
+    /** Return an error message to keep the dialog open (typed text
+     *  preserved), or null when the value was accepted. */
+    interface ValidInputCb { String done(String v); }
     void inputDialog(String title, String initial, boolean numeric, InputCb cb) {
+        inputDialogChecked(title, initial, numeric, v -> { cb.done(v); return null; });
+    }
+    void inputDialogChecked(String title, String initial, boolean numeric,
+                            ValidInputCb cb) {
         LinearLayout box = col(); pad(box, 20, 8, 20, 0);
         EditText et = input(title, initial, numeric);
         box.addView(et, lpW());
-        new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setView(box)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> cb.done(et.getText().toString().trim()))
+        TextView err = tv("", 12.5f, true, RED);
+        err.setVisibility(View.GONE);
+        gap(box, 8);
+        box.addView(err, lpW());
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(title).setView(box)
+                .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String error = cb.done(et.getText().toString().trim());
+            if (error != null) {
+                err.setText("⚠️ " + error);
+                err.setVisibility(View.VISIBLE);
+                et.setError(error);
+                et.requestFocus();
+                return; // dialog stays open, typed value kept
+            }
+            dlg.dismiss();
+        });
+    }
+    /** Form dialog: Save runs {@code save}; a non-null return is an
+     *  error shown while the dialog (and all typed values) stays. */
+    void wireSaveButton(AlertDialog dlg,
+                java.util.function.Supplier<String> save) {
+        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            String error = save.get();
+            if (error != null) { toastLong(error); return; }
+            dlg.dismiss();
+        });
     }
     interface PickCb { void picked(int idx); }
     void showPicker(String title, String[] items, int selected, PickCb cb) {
@@ -575,12 +609,26 @@ public class MainActivity extends Activity {
         else s = String.format(Locale.US, "%,.2f", v);
         return bnNum(s);
     }
+    /** Privacy mode is Gold: a stored ON from a Gold period must not
+     *  keep working after deactivation. */
+    boolean privacyOn() { return isGold() && sp().getBoolean("privacy_mode", false); }
     String money(double v) {
-        if (sp().getBoolean("privacy_mode", false) && !balanceRevealed) return "৳••••";
+        if (privacyOn() && !balanceRevealed) return "৳••••";
         return Prefs.fmtBdt(this, v);
     }
+    /** v1.9 Main Currency: a BDT total shown in the chosen main
+     *  currency (converted at the live/cached rate). BDT main = money().
+     *  Falls back to BDT when that currency has no rate yet. */
+    String moneyMain(double bdt) {
+        String main = Prefs.currency(this);
+        if ("BDT".equals(main)) return money(bdt);
+        if (privacyOn() && !balanceRevealed) return "•••• " + main;
+        double r = rateFor(main);
+        if (r <= 0) return money(bdt);
+        return moneyCur(bdt / r, main);
+    }
     String moneySigned(double v, String type) {
-        if (sp().getBoolean("privacy_mode", false) && !balanceRevealed)
+        if (privacyOn() && !balanceRevealed)
             return ("income".equals(type) ? "+" : "expense".equals(type) ? "-" : "") + "৳••••";
         if ("income".equals(type)) return "+৳" + num(Math.abs(v));
         if ("expense".equals(type)) return "-৳" + num(Math.abs(v));
@@ -595,7 +643,7 @@ public class MainActivity extends Activity {
      *  must not collapse to 0.00). Privacy mode masks it too. */
     String moneyCur(double v, String cur) {
         if (cur == null || "BDT".equals(cur)) return money(v);
-        if (sp().getBoolean("privacy_mode", false) && !balanceRevealed)
+        if (privacyOn() && !balanceRevealed)
             return "•••• " + cur;
         java.text.DecimalFormat df = new java.text.DecimalFormat("#,##0.########",
                 new java.text.DecimalFormatSymbols(Locale.US));
@@ -746,7 +794,7 @@ public class MainActivity extends Activity {
                                 Color.parseColor("#F7E7B0"),
                                 Color.parseColor("#E9CF7E")});
                 plaqueBg.setCornerRadius(dp(sizeDp * 0.28f));
-                plaqueBg.setStroke(Math.max(dp(2f), dp(sizeDp * 0.045f)),
+                plaqueBg.setStroke(Math.max(dp(2.5f), dp(sizeDp * 0.06f)),
                         Color.parseColor("#B8912A"));
                 plaque.setBackground(plaqueBg);
                 plaque.setElevation(dp(3f));
@@ -762,7 +810,7 @@ public class MainActivity extends Activity {
                     }
                 });
                 iv.setClipToOutline(true);
-                int m = Math.max(dp(3f), dp(sizeDp * 0.09f));
+                int m = Math.max(dp(2f), dp(sizeDp * 0.055f));
                 FrameLayout.LayoutParams ip = new FrameLayout.LayoutParams(-1, -1);
                 ip.setMargins(m, m, m, m);
                 plaque.addView(iv, ip);
@@ -915,6 +963,27 @@ public class MainActivity extends Activity {
         String stored = sp().getString("pin_hash", "");
         return !stored.isEmpty() && stored.equals(hashPin(pin, salt));
     }
+    // v1.9 brute-force guard: persisted fail count + lockout deadline.
+    // 5 wrong tries -> 30s wait, then doubling (60s, 120s, ... 15 min cap).
+    long lockoutRemainingMs() {
+        return Math.max(0, sp().getLong("lock_locked_until", 0)
+                - System.currentTimeMillis());
+    }
+    void recordLockFailure() {
+        int fails = sp().getInt("lock_fail_count", 0) + 1;
+        long wait = 0;
+        if (fails >= 5) {
+            int shift = Math.min(fails - 5, 5);
+            wait = Math.min(30_000L << shift, 15L * 60 * 1000);
+        }
+        sp().edit().putInt("lock_fail_count", fails)
+                .putLong("lock_locked_until",
+                        wait > 0 ? System.currentTimeMillis() + wait : 0)
+                .apply();
+    }
+    void clearLockFailures() {
+        sp().edit().remove("lock_fail_count").remove("lock_locked_until").apply();
+    }
     String lockStage = "unlock", lockFirstPin = "";
     CancellationSignal bioCancel = null;
     /** stage: set1 | set2 | unlock | change_old | change_new1 | change_new2 */
@@ -998,6 +1067,14 @@ public class MainActivity extends Activity {
                 : t("➡️ পরের ধাপ", "➡️ Continue"), true);
         root.addView(go, lpW());
         Runnable submit = () -> {
+            if ((lockStage.equals("unlock") || lockStage.equals("change_old"))
+                    && lockoutRemainingMs() > 0) {
+                long sec = (lockoutRemainingMs() + 999) / 1000;
+                lockError(pin, err, t("⏳ অনেকবার ভুল হয়েছে। " + bnNum(String.valueOf(sec))
+                                + " সেকেন্ড পর আবার চেষ্টা করুন।",
+                        "⏳ Too many wrong tries. Try again in " + sec + " seconds."));
+                return;
+            }
             String v = pin.getText().toString();
             switch (lockStage) {
                 case "set1":
@@ -1027,19 +1104,36 @@ public class MainActivity extends Activity {
                     break;
                 case "change_old":
                     if (!pinMatches(v)) {
+                        recordLockFailure();
                         lockError(pin, err, t("পুরোনো Password ভুল হয়েছে।",
                                 "Current password is wrong."));
+                        pin.setText("");
                         return;
                     }
+                    clearLockFailures();
                     showLock("change_new1");
                     break;
                 default: // unlock
                     if (!pinMatches(v)) {
-                        lockError(pin, err, t("Password ভুল হয়েছে। আবার চেষ্টা করুন।",
-                                "Wrong password. Try again."));
+                        recordLockFailure();
+                        int fails = sp().getInt("lock_fail_count", 0);
+                        long waitSec = (lockoutRemainingMs() + 999) / 1000;
+                        lockError(pin, err, waitSec > 0
+                                ? t("⏳ অনেকবার ভুল হয়েছে। " + bnNum(String.valueOf(waitSec))
+                                        + " সেকেন্ড অপেক্ষা করুন।",
+                                    "⏳ Too many wrong tries. Wait " + waitSec + " seconds.")
+                                : t("Password ভুল হয়েছে। আবার চেষ্টা করুন।",
+                                    "Wrong password. Try again.")
+                                        + (fails >= 3
+                                            ? t(" (" + bnNum(String.valueOf(5 - fails))
+                                                    + " বার ভুল হলে অপেক্ষা করতে হবে)",
+                                                " (" + (5 - fails)
+                                                    + " more wrong tries will lock entry)")
+                                            : ""));
                         pin.setText("");
                         return;
                     }
+                    clearLockFailures();
                     enterApp();
             }
         };
@@ -1048,7 +1142,7 @@ public class MainActivity extends Activity {
             if (actionId == EditorInfo.IME_ACTION_DONE) { submit.run(); return true; }
             return false;
         });
-        if (stage.equals("unlock") && sp().getBoolean("fingerprint_on", false)) {
+        if (stage.equals("unlock") && isGold() && sp().getBoolean("fingerprint_on", false)) {
             gap(root, 12);
             Button fp = btn(t("👆 Fingerprint দিয়ে খুলুন", "👆 Unlock with fingerprint"), false);
             fp.setOnClickListener(v -> tryFingerprint(err));
@@ -1069,6 +1163,13 @@ public class MainActivity extends Activity {
         root.addView(dev);
         setScreenView(root);
         pin.requestFocus();
+        if ((stage.equals("unlock") || stage.equals("change_old"))
+                && lockoutRemainingMs() > 0) {
+            long sec = (lockoutRemainingMs() + 999) / 1000;
+            err.setText(t("⏳ অনেকবার ভুল হয়েছে। " + bnNum(String.valueOf(sec))
+                            + " সেকেন্ড পর আবার চেষ্টা করুন।",
+                    "⏳ Too many wrong tries. Try again in " + sec + " seconds."));
+        }
     }
     void lockError(View field, TextView err, String msg) {
         err.setText(msg);
@@ -1104,6 +1205,7 @@ public class MainActivity extends Activity {
                     new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
                         @Override public void onAuthenticationSucceeded(
                                 android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                            clearLockFailures();
                             enterApp();
                         }
                         @Override public void onAuthenticationError(int code, CharSequence msg) {
@@ -1339,7 +1441,7 @@ public class MainActivity extends Activity {
         bar.addView(iconBtn("☰", 0, this::showDrawer));
         gapH(bar, 6);
         if (screen.equals("home")) {
-            View logo = logoView(40);
+            View logo = logoView(46);
             logo.setOnClickListener(v -> go("about"));
             bar.addView(logo);
             LinearLayout names = col();
@@ -1483,7 +1585,7 @@ public class MainActivity extends Activity {
                 + money(db().sumBdt("expense", monthStart(month), monthEnd(month))),
                 11, true, ACCENT2));
         head.addView(titles, lpWeight());
-        View logo = logoView(42);
+        View logo = logoView(48);
         logo.setOnClickListener(v -> { drawerOpen = false; go("about"); });
         head.addView(logo);
         header.addView(head);
@@ -1662,6 +1764,9 @@ public class MainActivity extends Activity {
         if (n.isEmpty()) return 0;
         for (Db.Category c : db().listCategories(type))
             if (c.name != null && c.name.trim().equalsIgnoreCase(n)) return c.id;
+        // v1.9: "Other — write your own" must not bypass the free
+        // 10-custom-category limit (caller keeps the Other category).
+        if (!isGold() && sp().getInt("custom_cat_count", 0) >= 10) return 0;
         Db.Category cat = new Db.Category();
         cat.name = n;
         cat.icon = "income".equals(type) ? "💰" : "📦";
@@ -1959,12 +2064,13 @@ public class MainActivity extends Activity {
                     "✏️ Other (Custom) — write your own name"), false);
             other.setOnClickListener(v -> {
                 dlg.dismiss();
-                inputDialog(t("✏️ অন্যান্য — নাম লিখুন", "✏️ Other — write the name"),
+                inputDialogChecked(t("✏️ অন্যান্য — নাম লিখুন", "✏️ Other — write the name"),
                         "", false, val -> {
                             String n = val.trim();
-                            if (n.isEmpty()) { toastLong(t("নাম লিখুন।", "Enter a name.")); return; }
+                            if (n.isEmpty()) return t("নাম লিখুন।", "Enter a name.");
                             cb.picked(new String[]{n, n, "", "🧾", "#78716C",
                                     "অন্যান্য", "Other"});
+                            return null;
                         });
             });
             list.addView(other, lpW());
@@ -2063,6 +2169,11 @@ public class MainActivity extends Activity {
         box.addView(tv(t("খাতা: ", "Account: ") + accountName(tx.accountId)
                 + ("transfer".equals(tx.type) ? " → " + accountName(tx.toAccountId) : ""),
                 13, false, TEXT));
+        if ("transfer".equals(tx.type) && tx.toAmount > 0
+                && tx.toCurrency != null && !tx.toCurrency.isEmpty()
+                && !tx.toCurrency.equals(tx.currency))
+            box.addView(tv(t("ওই খাতায় গেছে: ", "Received there: ")
+                    + moneyCur(tx.toAmount, tx.toCurrency), 13, true, ACCENT2));
         if (!"transfer".equals(tx.type))
             box.addView(tv(t("খাত: ", "Category: ") + categoryIcon(tx.categoryId)
                     + " " + categoryName(tx.categoryId), 13, false, TEXT));
@@ -2197,7 +2308,7 @@ public class MainActivity extends Activity {
         balTop.addView(monthPill);
         bal.addView(balTop);
         gap(bal, 4);
-        bal.addView(tv(money(totalBalanceBdt()), 34, true, heroDark));
+        bal.addView(tv(moneyMain(totalBalanceBdt()), 34, true, heroDark));
         double savDiff = savings - (prevIncomeH - prevExpenseH);
         TextView diffChip = tv((savDiff >= 0 ? "▲ " : "▼ ")
                 + money(Math.abs(savDiff))
@@ -2214,7 +2325,7 @@ public class MainActivity extends Activity {
                     11.5f, false, Color.parseColor("#7C2D12")));
         }
         bal.setOnClickListener(v -> {
-            if (sp().getBoolean("privacy_mode", false)) {
+            if (privacyOn()) {
                 balanceRevealed = !balanceRevealed; render();
             } else goRoot("accounts");
         });
@@ -2230,11 +2341,11 @@ public class MainActivity extends Activity {
         trio.setGravity(Gravity.TOP);
         LinearLayout.LayoutParams trp = lpW(); trp.bottomMargin = dp(11);
         trio.setLayoutParams(trp);
-        trio.addView(savingsMiniCard("⬇️", t("আয় (Income)", "Income"), money(income),
+        trio.addView(savingsMiniCard("⬇️", t("আয় (Income)", "Income"), moneyMain(income),
                 pctChip(income, prevIncomeH), INCOME, () -> goRoot("history")));
-        trio.addView(savingsMiniCard("⬆️", t("খরচ (Expense)", "Expense"), money(expense),
+        trio.addView(savingsMiniCard("⬆️", t("খরচ (Expense)", "Expense"), moneyMain(expense),
                 pctChip(expense, prevExpenseH), RED, () -> goRoot("history")));
-        trio.addView(savingsMiniCard("🐷", t("সঞ্চয় (Savings)", "Savings"), money(savings),
+        trio.addView(savingsMiniCard("🐷", t("সঞ্চয় (Savings)", "Savings"), moneyMain(savings),
                 pctChip(savings, prevIncomeH - prevExpenseH),
                 savings >= 0 ? INCOME : RED, () -> go("savings")));
         root.addView(trio);
@@ -2500,10 +2611,11 @@ public class MainActivity extends Activity {
         tx.note = r.note == null ? "" : r.note;
         tx.member = "";
         tx.receipt = "";
-        db().addTxn(tx);
-        r.nextDate = Db.parseDay(addDays(r.nextDate <= 0 ? today() : iso(r.nextDate),
-                Math.max(1, r.periodDays)));
-        db().updateRecurring(r);
+        if (r.anchorDay <= 0 && r.nextDate > 0)
+            r.anchorDay = dayOfMonth(iso(r.nextDate));
+        long base = r.nextDate <= 0 ? Db.parseDay(today()) : r.nextDate;
+        r.nextDate = RecurringEngine.advance(base, r.periodDays, r.anchorDay);
+        db().inTransaction(() -> { db().addTxn(tx); db().updateRecurring(r); });
         try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
         toast(t("✅ হিসাব যোগ হয়েছে। পরের তারিখ: ", "✅ Entry added. Next date: ")
                 + dateShort(iso(r.nextDate)));
@@ -2528,6 +2640,8 @@ public class MainActivity extends Activity {
                 fCurrency = found.currency == null ? "BDT" : found.currency;
                 fRate = found.rate > 0 && !"BDT".equals(fCurrency) ? trimNum(found.rate) : "";
                 fReceipt = found.receipt == null ? "" : found.receipt;
+                fToExpr = found.toAmount > 0 ? trimNum(found.toAmount) : "";
+                fToEdited = found.toAmount > 0;
                 fCustomCategory = "";
                 fLoaded = true;
             }
@@ -2537,6 +2651,7 @@ public class MainActivity extends Activity {
             fExpr = ""; fCategoryId = 0; fToAccountId = 0;
             fDate = today(); fNote = ""; fMember = "";
             fCurrency = "BDT"; fRate = ""; fReceipt = ""; fCustomCategory = "";
+            fToExpr = ""; fToEdited = false;
             List<Db.Account> accs = db().listAccounts();
             fAccountId = accs.isEmpty() ? 0 : accs.get(0).id;
             fLoaded = true;
@@ -2635,6 +2750,17 @@ public class MainActivity extends Activity {
             final String ty = td[0];
             b.setOnClickListener(v -> {
                 fType = ty;
+                if (ty.equals("transfer")) {
+                    Db.Account src = accountById(fAccountId);
+                    if (src != null && src.currency != null
+                            && !src.currency.equals(fCurrency)) {
+                        fCurrency = src.currency;
+                        double live = CurrencyRates.rateBdt(this, fCurrency);
+                        fRate = live > 0 && !"BDT".equals(fCurrency)
+                                ? trimNum(live) : "";
+                        fToEdited = false; fToExpr = "";
+                    }
+                }
                 if (!ty.equals("transfer")) {
                     // category must belong to the chosen type
                     Db.Category c = categoryById(fCategoryId);
@@ -2729,7 +2855,13 @@ public class MainActivity extends Activity {
             Button cb = btn(cc, cc.equals(fCurrency));
             cb.setTextSize(ts(13));
             cb.setOnClickListener(v -> {
+                if (!cc.equals(fCurrency) && !isGold() && !Gold.freeCurrency(cc)) {
+                    requireGold("সব currency/crypto (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)",
+                            "All currencies/crypto (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)");
+                    return;
+                }
                 fCurrency = cc;
+                fToEdited = false; fToExpr = "";
                 double live = CurrencyRates.rateBdt(this, cc);
                 fRate = live > 0 && !"BDT".equals(cc) ? trimNum(live) : "";
                 render();
@@ -2853,7 +2985,20 @@ public class MainActivity extends Activity {
         Button accBtn = btn(accountTypeIcon(accountById(fAccountId) == null ? ""
                 : accountById(fAccountId).type) + "  " + accountName(fAccountId) + "  ▾", false);
         accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
-                id -> { fAccountId = id; render(); }));
+                id -> {
+                    fAccountId = id;
+                    if (fType.equals("transfer")) {
+                        Db.Account src = accountById(id);
+                        if (src != null && src.currency != null) {
+                            fCurrency = src.currency;
+                            double live = CurrencyRates.rateBdt(this, fCurrency);
+                            fRate = live > 0 && !"BDT".equals(fCurrency)
+                                    ? trimNum(live) : "";
+                            fToEdited = false; fToExpr = "";
+                        }
+                    }
+                    render();
+                }));
         fc.addView(accBtn, lpW());
         if (fType.equals("transfer")) {
             gap(fc, 12);
@@ -2862,8 +3007,42 @@ public class MainActivity extends Activity {
                     ? t("খাতা বেছে নিন ▾", "Choose account ▾")
                     : accountName(fToAccountId) + "  ▾", false);
             toBtn.setOnClickListener(v -> pickAccount(t("কোন খাতায় যাবে", "To account"),
-                    id -> { fToAccountId = id; render(); }));
+                    id -> { fToAccountId = id; fToEdited = false; fToExpr = ""; render(); }));
             fc.addView(toBtn, lpW());
+            // v1.9 cross-currency transfer: destination amount is
+            // converted at the live rates and stays editable (fees /
+            // actual received amount may differ).
+            Db.Account destAcc = accountById(fToAccountId);
+            String destCur = destAcc == null || destAcc.currency == null
+                    ? "BDT" : destAcc.currency;
+            if (destAcc != null && !destCur.equals(fCurrency)) {
+                double amtNow = evalExpr(fExpr);
+                double srcRate = "BDT".equals(fCurrency) ? 1 : parseD(fRate);
+                if (srcRate <= 0) srcRate = rateFor(fCurrency);
+                double dstRate = rateFor(destCur);
+                double auto = (!Double.isNaN(amtNow) && amtNow > 0
+                        && srcRate > 0 && dstRate > 0)
+                        ? amtNow * srcRate / dstRate : 0;
+                if (!fToEdited)
+                    fToExpr = auto > 0 ? trimNum(Math.round(auto * 100000000.0)
+                            / 100000000.0) : "";
+                gap(fc, 12);
+                fieldLabel(fc, t("ওই খাতায় কত যাবে (" + destCur + ") — নিজে বদলাতে পারবেন",
+                        "Amount received (" + destCur + ") — editable"));
+                EditText toEt = input(auto > 0 ? trimNum(auto)
+                        : t("Rate নেই — পরিমাণ হাতে বসান", "No rate — type the amount"),
+                        fToExpr, true);
+                toEt.addTextChangedListener(simpleWatcher(v2 -> {
+                    fToExpr = v2; fToEdited = true;
+                }));
+                fc.addView(toEt, lpW());
+                fc.addView(tv(auto > 0
+                        ? t("লাইভ Rate-এ হিসাব করা হয়েছে। কম/বেশি পেলে ঠিক করে লিখুন।",
+                            "Converted at live rates. Edit if you received a different amount.")
+                        : t("⚠️ এই মুদ্রার Rate এখনো আসেনি — ওই খাতায় কত যাবে হাতে বসান।",
+                            "⚠️ No rate yet for this currency — type the received amount."),
+                        11.5f, false, auto > 0 ? MUTED : AMBER));
+            }
         }
         gap(fc, 12);
         fieldLabel(fc, t("তারিখ (Date)", "Date"));
@@ -3051,10 +3230,33 @@ public class MainActivity extends Activity {
         tx.currency = fCurrency;
         tx.accountId = fAccountId;
         tx.toAccountId = fType.equals("transfer") ? fToAccountId : 0;
+        if (fType.equals("transfer")) {
+            Db.Account destAcc = accountById(fToAccountId);
+            String destCur = destAcc == null || destAcc.currency == null
+                    ? "BDT" : destAcc.currency;
+            tx.toCurrency = destCur;
+            if (destCur.equals(fCurrency)) {
+                tx.toAmount = tx.amount;
+            } else {
+                double toAmt = parseD(fToExpr);
+                if (toAmt <= 0) {
+                    double dstRate = rateFor(destCur);
+                    if (dstRate > 0 && rate > 0) toAmt = amount * rate / dstRate;
+                }
+                if (toAmt <= 0 || !Double.isFinite(toAmt)) {
+                    toastLong(t("ওই খাতায় কত যাবে (" + destCur + ") তা বসান — Rate এখনো আসেনি।",
+                            "Enter the amount received (" + destCur + ") — no rate yet."));
+                    return;
+                }
+                double tScale = "BDT".equals(destCur) ? 100.0 : 100000000.0;
+                tx.toAmount = Math.round(toAmt * tScale) / tScale;
+            }
+        }
         tx.categoryId = fType.equals("transfer") ? 0 : fCategoryId;
         tx.date = Db.parseDay(fDate == null || fDate.isEmpty() ? today() : fDate);
         tx.note = fNote == null ? "" : fNote.trim();
-        tx.member = fMember == null ? "" : fMember.trim();
+        tx.member = (isGold() || editTxnId > 0) && fMember != null
+                ? fMember.trim() : "";
         tx.receipt = fReceipt == null ? "" : fReceipt;
         if (editTxnId > 0) db().updateTxn(tx); else db().addTxn(tx);
         try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
@@ -3246,9 +3448,9 @@ public class MainActivity extends Activity {
         }
         LinearLayout sum = card(root);
         LinearLayout sumRow = row();
-        sumRow.addView(statBox(t("💚 মোট আয়", "💚 Income"), money(sumIn), ACCENT2), lpWeight());
+        sumRow.addView(statBox(t("💚 মোট আয়", "💚 Income"), moneyMain(sumIn), ACCENT2), lpWeight());
         gapH(sumRow, 8);
-        sumRow.addView(statBox(t("🔴 মোট খরচ", "🔴 Expense"), money(sumOut), RED), lpWeight());
+        sumRow.addView(statBox(t("🔴 মোট খরচ", "🔴 Expense"), moneyMain(sumOut), RED), lpWeight());
         gapH(sumRow, 8);
         sumRow.addView(statBox(t("🧾 হিসাব সংখ্যা", "🧾 Entries"),
                 bnNum(String.valueOf(filtered.size())), TEXT), lpWeight());
@@ -3311,9 +3513,9 @@ public class MainActivity extends Activity {
         sum.addView(tv(dateLabel(date), 16, true, TEXT));
         gap(sum, 8);
         LinearLayout sumRow = row();
-        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(sumIn), ACCENT2), lpWeight());
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), moneyMain(sumIn), ACCENT2), lpWeight());
         gapH(sumRow, 8);
-        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(sumOut), RED), lpWeight());
+        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), moneyMain(sumOut), RED), lpWeight());
         sum.addView(sumRow, lpW());
         if (txns.isEmpty()) {
             emptyState(root, "🧾", t("এই দিনে কোনো হিসাব নেই", "No entries this day"),
@@ -3401,7 +3603,7 @@ public class MainActivity extends Activity {
         head.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
                 13, true, Color.parseColor("#5C4A12")));
         gap(head, 3);
-        head.addView(tv(money(totalBalanceBdt()), 32, true, Color.parseColor("#123524")));
+        head.addView(tv(moneyMain(totalBalanceBdt()), 32, true, Color.parseColor("#123524")));
         gap(head, 4);
         head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
                 "Balances update automatically from your entries. Tap an account to edit or delete it."),
@@ -3617,23 +3819,32 @@ public class MainActivity extends Activity {
             items[curList.size()] = t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)");
             showPicker(t("মুদ্রা বেছে নিন", "Choose currency"), items, curSel[0], idx -> {
                 if (idx < curList.size()) {
+                    String picked = curList.get(idx);
+                    boolean unchanged = existing != null
+                            && picked.equals(existing.currency);
+                    if (!unchanged && !isGold() && !Gold.freeCurrency(picked)) {
+                        requireGold("সব currency/crypto (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)",
+                                "All currencies/crypto (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)");
+                        return;
+                    }
                     curSel[0] = idx;
                     curBtn.setText(curList.get(idx) + "  ▾");
                 } else {
-                    inputDialog(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
+                    if (!requireGold("নিজের বানানো currency/crypto",
+                            "Custom currencies/crypto")) return;
+                    inputDialogChecked(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
                                     "✏️ Other — write the currency symbol"),
                             "", false, val -> {
                                 String sym = val.trim().toUpperCase(Locale.US);
-                                if (sym.isEmpty()) {
-                                    toastLong(t("Symbol লিখুন।", "Enter a symbol."));
-                                    return;
-                                }
+                                if (sym.isEmpty())
+                                    return t("Symbol লিখুন।", "Enter a symbol.");
                                 if (!curList.contains(sym)) {
                                     CurrencyRates.add(this, sym, sym, "fiat", "");
                                     curList.add(sym);
                                 }
                                 curSel[0] = curList.indexOf(sym);
                                 curBtn.setText(sym + "  ▾");
+                                return null;
                             });
                 }
             });
@@ -3700,15 +3911,10 @@ public class MainActivity extends Activity {
         box.addView(tv(t("লুকানো খাতা তালিকায় থাকবে, কিন্তু মোট Balance-এ যোগ হবে না।",
                 "A hidden account stays in the list but is not added to the total balance."),
                 11, false, MUTED));
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("➕ নতুন খাতা", "➕ New Account")
-                        : t("✏️ খাতা বদলান", "✏️ Edit Account"))
-                .setView(acctSv)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+        java.util.function.Supplier<String> saveAction = () -> {
                     String name = nameEt.getText().toString().trim();
                     if (name.isEmpty()) {
-                        toastLong(t("খাতার নাম লিখুন।", "Enter an account name."));
-                        return;
+                        return t("খাতার নাম লিখুন।", "Enter an account name.");
                     }
                     Db.Account a = existing == null ? new Db.Account() : existing;
                     a.name = name;
@@ -3730,9 +3936,8 @@ public class MainActivity extends Activity {
                     if (!hex.isEmpty()) {
                         try { chosenColor = Color.parseColor(hex.startsWith("#") ? hex : "#" + hex); }
                         catch (Exception e) {
-                            toastLong(t("রঙের Hex code ঠিক নয়। যেমন: #22C55E",
-                                    "Invalid colour hex. Example: #22C55E"));
-                            return;
+                            return t("রঙের Hex code ঠিক নয়। যেমন: #22C55E",
+                                    "Invalid colour hex. Example: #22C55E");
                         }
                     }
                     a.color = chosenColor;
@@ -3741,9 +3946,16 @@ public class MainActivity extends Activity {
                     if (existing == null) db().addAccount(a); else db().updateAccount(a);
                     toast(t("✅ খাতা Save হয়েছে।", "✅ Account saved."));
                     render();
-                })
+                    return null;
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("➕ নতুন খাতা", "➕ New Account")
+                        : t("✏️ খাতা বদলান", "✏️ Edit Account"))
+                .setView(acctSv)
+                .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
         AlertDialog dlg = b.show();
+        wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
             Button del = btn(t("🗑️ এই খাতা মুছে ফেলুন", "🗑️ Delete this account"), false);
@@ -3935,15 +4147,10 @@ public class MainActivity extends Activity {
                 "✏️ Other colour — write a hex code (optional)"));
         EditText customCatColorEt = input("#RRGGBB", "", false);
         box.addView(customCatColorEt, lpW());
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("➕ নতুন খাত", "➕ New Category")
-                        : t("✏️ খাত বদলান", "✏️ Edit Category"))
-                .setView(sv)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+        java.util.function.Supplier<String> saveAction = () -> {
                     String name = nameEt.getText().toString().trim();
                     if (name.isEmpty()) {
-                        toastLong(t("খাতের নাম লিখুন।", "Enter a category name."));
-                        return;
+                        return t("খাতের নাম লিখুন।", "Enter a category name.");
                     }
                     Db.Category cat = existing == null ? new Db.Category() : existing;
                     cat.name = name;
@@ -3955,9 +4162,8 @@ public class MainActivity extends Activity {
                     if (!ch.isEmpty()) {
                         try { cat.color = Color.parseColor(ch.startsWith("#") ? ch : "#" + ch); }
                         catch (Exception e) {
-                            toastLong(t("রঙের Hex code ঠিক নয়। যেমন: #22C55E",
-                                    "Invalid colour hex. Example: #22C55E"));
-                            return;
+                            return t("রঙের Hex code ঠিক নয়। যেমন: #22C55E",
+                                    "Invalid colour hex. Example: #22C55E");
                         }
                     }
                     if (existing == null) { db().addCategory(cat);
@@ -3967,9 +4173,16 @@ public class MainActivity extends Activity {
                     catTab = typeSel[0];
                     toast(t("✅ খাত Save হয়েছে।", "✅ Category saved."));
                     render();
-                })
+                    return null;
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("➕ নতুন খাত", "➕ New Category")
+                        : t("✏️ খাত বদলান", "✏️ Edit Category"))
+                .setView(sv)
+                .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
         AlertDialog dlg = b.show();
+        wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
             Button del = btn(t("🗑️ এই খাত মুছে ফেলুন", "🗑️ Delete this category"), false);
@@ -4121,15 +4334,14 @@ public class MainActivity extends Activity {
                 ? t("💰 মোট Budget — ", "💰 Total Budget — ") + monthLabel(month)
                 : categoryIcon(categoryId) + " " + categoryName(categoryId)
                         + t(" Budget — ", " Budget — ") + monthLabel(month);
-        inputDialog(title, current > 0 ? trimNum(current) : "", true, v -> {
+        inputDialogChecked(title, current > 0 ? trimNum(current) : "", true, v -> {
             double amount = parseD(v);
-            if (amount <= 0) {
-                toastLong(t("Budget-এর পরিমাণ ঠিকমতো বসান।", "Enter a valid budget amount."));
-                return;
-            }
+            if (amount <= 0)
+                return t("Budget-এর পরিমাণ ঠিকমতো বসান।", "Enter a valid budget amount.");
             db().setBudget(categoryId, month, amount);
             toast(t("✅ Budget বসানো হয়েছে।", "✅ Budget set."));
             render();
+            return null;
         });
     }
 
@@ -4347,19 +4559,13 @@ public class MainActivity extends Activity {
                                 : t("বন্ধ হবে (Save চাপুন)", "Will pause (tap Save)"));
                     });
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("➕ নিয়মিত বিল/আয়", "➕ Add Recurring")
-                        : t("✏️ নিয়মিত হিসাব বদলান", "✏️ Edit Recurring"))
-                .setView(sv)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+        java.util.function.Supplier<String> saveAction = () -> {
                     double amount = parseD(amtEt.getText().toString());
                     if (amount <= 0) {
-                        toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
-                        return;
+                        return t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount.");
                     }
                     if (catSel[0] == 0) {
-                        toastLong(t("খাত (Category) বেছে নিন।", "Choose a category."));
-                        return;
+                        return t("খাত (Category) বেছে নিন।", "Choose a category.");
                     }
                     Db.Recurring r = existing == null ? new Db.Recurring() : existing;
                     r.type = typeSel[0];
@@ -4370,9 +4576,8 @@ public class MainActivity extends Activity {
                     if (periodSel[0] == periodDays.length) {
                         int pdays = parseIntSafe(customPeriodEt.getText().toString().trim(), 0);
                         if (pdays <= 0) {
-                            toastLong(t("কতদিন পর পর — ঠিক সংখ্যা লিখুন।",
-                                    "Enter a valid number of days."));
-                            return;
+                            return t("কতদিন পর পর — ঠিক সংখ্যা লিখুন।",
+                                    "Enter a valid number of days.");
                         }
                         r.periodDays = pdays;
                     } else r.periodDays = periodDays[periodSel[0]];
@@ -4386,13 +4591,21 @@ public class MainActivity extends Activity {
                     }
                     r.categoryId = catSel[0];
                     r.nextDate = Db.parseDay(dateSel[0]);
+                    r.anchorDay = dayOfMonth(dateSel[0]);
                     r.active = activeSel[0] ? 1 : 0;
                     if (existing == null) db().addRecurring(r); else db().updateRecurring(r);
                     toast(t("✅ Save হয়েছে।", "✅ Saved."));
                     render();
-                })
+                    return null;
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("➕ নিয়মিত বিল/আয়", "➕ Add Recurring")
+                        : t("✏️ নিয়মিত হিসাব বদলান", "✏️ Edit Recurring"))
+                .setView(sv)
+                .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
         AlertDialog dlg = b.show();
+        wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
             Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
@@ -4523,19 +4736,18 @@ public class MainActivity extends Activity {
                 gap(c, 10);
                 LinearLayout br = row();
                 Button addMoney = btn(t("➕ টাকা জমান", "➕ Add Money"), true);
-                addMoney.setOnClickListener(v -> inputDialog(
+                addMoney.setOnClickListener(v -> inputDialogChecked(
                         t("কত টাকা জমাবেন? — ", "How much to add? — ") + g.name,
                         "", true, val -> {
                             double amt = parseD(val);
-                            if (amt <= 0) {
-                                toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
-                                return;
-                            }
+                            if (amt <= 0)
+                                return t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount.");
                             g.saved += amt;
                             db().updateGoal(g);
                             toast(t("✅ জমানো হয়েছে। মোট: ", "✅ Added. Total: ")
                                     + money(g.saved));
                             render();
+                            return null;
                         }));
                 br.addView(addMoney, lpWeight());
                 gapH(br, 8);
@@ -4584,20 +4796,14 @@ public class MainActivity extends Activity {
             });
             box.addView(clear);
         }
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("🐷 নতুন লক্ষ্য", "🐷 New Goal")
-                        : t("✏️ লক্ষ্য বদলান", "✏️ Edit Goal"))
-                .setView(box)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+        java.util.function.Supplier<String> saveAction = () -> {
                     String name = nameEt.getText().toString().trim();
                     double target = parseD(targetEt.getText().toString());
                     if (name.isEmpty()) {
-                        toastLong(t("লক্ষ্যের নাম লিখুন।", "Enter a goal name."));
-                        return;
+                        return t("লক্ষ্যের নাম লিখুন।", "Enter a goal name.");
                     }
                     if (target <= 0) {
-                        toastLong(t("কত টাকা জমাতে চান, তা বসান।", "Enter the target amount."));
-                        return;
+                        return t("কত টাকা জমাতে চান, তা বসান।", "Enter the target amount.");
                     }
                     Db.Goal g = existing == null ? new Db.Goal() : existing;
                     g.name = name;
@@ -4608,9 +4814,16 @@ public class MainActivity extends Activity {
                     if (existing == null) db().addGoal(g); else db().updateGoal(g);
                     toast(t("✅ লক্ষ্য Save হয়েছে।", "✅ Goal saved."));
                     render();
-                })
+                    return null;
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("🐷 নতুন লক্ষ্য", "🐷 New Goal")
+                        : t("✏️ লক্ষ্য বদলান", "✏️ Edit Goal"))
+                .setView(box)
+                .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
         AlertDialog dlg = b.show();
+        wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
             Button del = btn(t("🗑️ লক্ষ্য মুছে ফেলুন", "🗑️ Delete goal"), false);
@@ -4703,17 +4916,15 @@ public class MainActivity extends Activity {
                 Button repay = btn("lent".equals(d.kind)
                         ? t("💚 ফেরত পেলাম", "💚 Got Repaid")
                         : t("💸 শোধ দিলাম", "💸 Repay"), true);
-                repay.setOnClickListener(v -> inputDialog(
+                repay.setOnClickListener(v -> inputDialogChecked(
                         ("lent".equals(d.kind)
                                 ? t("কত ফেরত পেলেন? — ", "How much repaid? — ")
                                 : t("কত শোধ দিলেন? — ", "How much are you repaying? — "))
                                 + d.name + t(" (বাকি ", " (left ") + money(remaining) + ")",
                         d.emi > 0 ? trimNum(Math.min(d.emi, remaining)) : "", true, val -> {
                             double amt = parseD(val);
-                            if (amt <= 0) {
-                                toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
-                                return;
-                            }
+                            if (amt <= 0)
+                                return t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount.");
                             d.paid = Math.min(d.total, d.paid + amt);
                             db().updateDebt(d);
                             toast(d.paid >= d.total
@@ -4721,6 +4932,7 @@ public class MainActivity extends Activity {
                                     : t("✅ হিসাব মেলানো হয়েছে। বাকি: ", "✅ Updated. Left: ")
                                             + money(d.total - d.paid));
                             render();
+                            return null;
                         }));
                 br.addView(repay, lpWeight());
                 gapH(br, 8);
@@ -4859,20 +5071,14 @@ public class MainActivity extends Activity {
         EditText noteEt = input(t("যেমন: ঈদের আগে শোধ দেবো", "e.g. Repay before Eid"),
                 existing == null ? "" : existing.note, false);
         box.addView(noteEt, lpW());
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(isNew ? t("➕ পাওনা/দেনা যোগ করুন", "➕ Add Debt/Loan")
-                        : t("✏️ পাওনা/দেনা বদলান", "✏️ Edit Debt/Loan"))
-                .setView(sv)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+        java.util.function.Supplier<String> saveAction = () -> {
                     String name = nameEt.getText().toString().trim();
                     double total = parseD(totalEt.getText().toString());
                     if (name.isEmpty()) {
-                        toastLong(t("নাম লিখুন।", "Enter a name."));
-                        return;
+                        return t("নাম লিখুন।", "Enter a name.");
                     }
                     if (total <= 0) {
-                        toastLong(t("মোট পরিমাণ বসান।", "Enter the total amount."));
-                        return;
+                        return t("মোট পরিমাণ বসান।", "Enter the total amount.");
                     }
                     Db.Debt debt = existing == null ? new Db.Debt() : existing;
                     debt.name = name;
@@ -4891,9 +5097,16 @@ public class MainActivity extends Activity {
                     debtTab = kindSel[0];
                     toast(t("✅ Save হয়েছে।", "✅ Saved."));
                     render();
-                })
+                    return null;
+        };
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(isNew ? t("➕ পাওনা/দেনা যোগ করুন", "➕ Add Debt/Loan")
+                        : t("✏️ পাওনা/দেনা বদলান", "✏️ Edit Debt/Loan"))
+                .setView(sv)
+                .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
         AlertDialog dlg = b.show();
+        wireSaveButton(dlg, saveAction);
         if (!isNew) {
             gap(box, 14);
             Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
@@ -5316,9 +5529,9 @@ public class MainActivity extends Activity {
         double monthInc = db().sumBdt("income", monthStart(calMonth), monthEnd(calMonth));
         LinearLayout sum = card(root);
         LinearLayout sumRow = row();
-        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(monthInc), ACCENT2), lpWeight());
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), moneyMain(monthInc), ACCENT2), lpWeight());
         gapH(sumRow, 8);
-        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(monthExp), RED), lpWeight());
+        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), moneyMain(monthExp), RED), lpWeight());
         gapH(sumRow, 8);
         sumRow.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(monthInc - monthExp),
                 monthInc - monthExp >= 0 ? ACCENT2 : RED), lpWeight());
@@ -5934,18 +6147,17 @@ public class MainActivity extends Activity {
                         + (rate > 0 ? "\n1 " + cur.symbol + " = " + money(rate) : ""))
                 .setItems(items, (d, w) -> {
                     if (w == 0) {
-                        inputDialog(t("1 " + cur.symbol + " = কত টাকা? (Manual)",
+                        inputDialogChecked(t("1 " + cur.symbol + " = কত টাকা? (Manual)",
                                         "1 " + cur.symbol + " = BDT? (Manual)"),
                                 rate > 0 ? trimNum(rate) : "", true, v -> {
                                     double r = parseD(v);
-                                    if (r <= 0) {
-                                        toastLong(t("দাম ঠিকমতো বসান।", "Enter a valid price."));
-                                        return;
-                                    }
+                                    if (r <= 0)
+                                        return t("দাম ঠিকমতো বসান।", "Enter a valid price.");
                                     CurrencyRates.setManualRate(this, cur.symbol, r);
                                     toast(t("✅ হাতে বসানো দাম Save হয়েছে।",
                                             "✅ Manual price saved."));
                                     render();
+                                    return null;
                                 });
                     } else if (w == 1) {
                         CurrencyRates.clearManualRate(this, cur.symbol);
@@ -6082,26 +6294,27 @@ public class MainActivity extends Activity {
         box.addView(tv(t("পরিচিত Crypto (BTC, ETH, SOL…) হলে ID নিজে থেকেই বসবে। অজানা হলে CoinGecko-র ID দিন, নাহলে দাম হাতে বসাতে হবে।",
                 "Known cryptos (BTC, ETH, SOL…) get their ID automatically. For unknown ones, give the CoinGecko ID or set the price manually."),
                 11, false, MUTED));
-        new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("✏️ নিজের মুদ্রা বানান", "✏️ Custom Currency"))
-                .setView(box)
-                .setPositiveButton(t("যোগ করুন", "Add"), (d, w) -> {
+        java.util.function.Supplier<String> saveAction = () -> {
                     String sym = symEt.getText().toString().trim();
                     if (sym.isEmpty()) {
-                        toastLong(t("Symbol লিখুন।", "Enter a symbol."));
-                        return;
+                        return t("Symbol লিখুন।", "Enter a symbol.");
                     }
                     if (!CurrencyRates.add(this, sym, nameEt.getText().toString(),
                             typeSel[0], cgEt.getText().toString())) {
-                        toastLong(t("এই মুদ্রা আগেই যোগ আছে।", "This currency is already added."));
-                        return;
+                        return t("এই মুদ্রা আগেই যোগ আছে।", "This currency is already added.");
                     }
                     toast(t("✅ মুদ্রা যোগ হয়েছে — লাইভ দাম আনা হচ্ছে।",
                             "✅ Currency added — fetching live price."));
                     refreshRates(true);
                     render();
-                })
+                    return null;
+        };
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("✏️ নিজের মুদ্রা বানান", "✏️ Custom Currency"))
+                .setView(box)
+                .setPositiveButton(t("যোগ করুন", "Add"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        wireSaveButton(dlg, saveAction);
     }
 
     // ---------- PROFILE ----------
@@ -6399,7 +6612,7 @@ public class MainActivity extends Activity {
                                 totalSav * 100.0 / (goal * 12))))) + "%"
                 : t("লক্ষ্য বসান ›", "Set a goal ›");
         Runnable privacyTap = () -> {
-            if (sp().getBoolean("privacy_mode", false)) {
+            if (privacyOn()) {
                 balanceRevealed = !balanceRevealed;
                 render();
             } else go("savings");
@@ -6459,7 +6672,7 @@ public class MainActivity extends Activity {
         LinearLayout menu = card(root);
         profileMenuRow(menu, "👛", "My Wallet",
                 t("Balance ও সব খাতা", "Balance & accounts"),
-                money(totalBalanceBdt()), () -> goRoot("accounts"));
+                moneyMain(totalBalanceBdt()), () -> goRoot("accounts"));
         divider(menu);
         profileMenuRow(menu, "🧾", "Transaction History",
                 t("সব আয়-খরচের তালিকা", "All income & expenses"),
@@ -6578,13 +6791,9 @@ public class MainActivity extends Activity {
                         return;
                     }
                     String version = appVersion();
-                    Intent i = new Intent(Intent.ACTION_SENDTO,
-                            Uri.parse("mailto:whyitworks.science@gmail.com"));
-                    i.putExtra(Intent.EXTRA_EMAIL,
-                            new String[]{"whyitworks.science@gmail.com"});
-                    i.putExtra(Intent.EXTRA_SUBJECT,
-                            "My Expense — Verified Gold Member Activation Code Request");
-                    i.putExtra(Intent.EXTRA_TEXT,
+                    String mailSubject =
+                            "My Expense — Verified Gold Member Activation Code Request";
+                    String mailBody =
                             "আসসালামু আলাইকুম,\n\n"
                             + "আমি My Expense অ্যাপের Verified Gold Member হতে চাই। অনুগ্রহ করে আমার নিচের Email-এর জন্য Gold Member activation code পাঠাবেন।\n\n"
                             + "নাম: " + nm + "\n"
@@ -6597,10 +6806,10 @@ public class MainActivity extends Activity {
                             + "Name: " + nm + "\n"
                             + "Email: " + em + "\n"
                             + "App Version: My Expense v" + version + "\n\n"
-                            + "Thank you. I look forward to your approval.");
-                    externalIntent = true;
+                            + "Thank you. I look forward to your approval.";
                     try {
-                        startActivity(i);
+                        sendEmailTemplate("whyitworks.science@gmail.com",
+                                mailSubject, mailBody);
                         sp().edit()
                                 .putString("profile_email", em)
                                 .putBoolean("gold_request_sent", true)
@@ -6732,18 +6941,17 @@ public class MainActivity extends Activity {
                 () -> showPicker(t("Lock-এর সময় বেছে নিন", "Choose auto-lock time"),
                         lockLabels, lockSelF, idx -> {
                             if (idx == lockSecs.length) {
-                                inputDialog(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
+                                inputDialogChecked(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
                                                 "✏️ Other — seconds before lock"),
                                         String.valueOf(sp().getInt("lock_after_sec", 60)),
                                         true, val -> {
                                             int secVal = parseIntSafe(val.trim(), -1);
-                                            if (secVal < 0) {
-                                                toastLong(t("ঠিক সংখ্যা লিখুন (০ বা বেশি)।",
-                                                        "Enter a valid number (0 or more)."));
-                                                return;
-                                            }
+                                            if (secVal < 0)
+                                                return t("ঠিক সংখ্যা লিখুন (০ বা বেশি)।",
+                                                        "Enter a valid number (0 or more).");
                                             sp().edit().putInt("lock_after_sec", secVal).apply();
                                             render();
+                                            return null;
                                         });
                             } else {
                                 sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
@@ -7273,18 +7481,17 @@ public class MainActivity extends Activity {
                 () -> showPicker(t("Lock-এর সময় বেছে নিন", "Choose auto-lock time"),
                         lockLabels, lockSelF, idx -> {
                             if (idx == lockSecs.length) {
-                                inputDialog(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
+                                inputDialogChecked(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
                                                 "✏️ Other — seconds before lock"),
                                         String.valueOf(sp().getInt("lock_after_sec", 60)),
                                         true, val -> {
                                             int secVal = parseIntSafe(val.trim(), -1);
-                                            if (secVal < 0) {
-                                                toastLong(t("ঠিক সংখ্যা লিখুন (০ বা বেশি)।",
-                                                        "Enter a valid number (0 or more)."));
-                                                return;
-                                            }
+                                            if (secVal < 0)
+                                                return t("ঠিক সংখ্যা লিখুন (০ বা বেশি)।",
+                                                        "Enter a valid number (0 or more).");
                                             sp().edit().putInt("lock_after_sec", secVal).apply();
                                             render();
+                                            return null;
                                         });
                             } else {
                                 sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
@@ -7345,7 +7552,7 @@ public class MainActivity extends Activity {
                 () -> showPicker(t("Accent Color বেছে নিন", "Choose accent colour"),
                         accentLabels, accSelF, idx -> {
                             if (accentKeys[idx].equals("custom")) {
-                                inputDialog(t("✏️ অন্যান্য — রঙের Hex code লিখুন",
+                                inputDialogChecked(t("✏️ অন্যান্য — রঙের Hex code লিখুন",
                                                 "✏️ Other — write a colour hex code"),
                                         Prefs.accent(this).startsWith("custom:")
                                                 ? Prefs.accent(this).substring(7) : "#22C55E",
@@ -7354,13 +7561,13 @@ public class MainActivity extends Activity {
                                             if (!hex.startsWith("#")) hex = "#" + hex;
                                             try { Color.parseColor(hex); }
                                             catch (Exception e) {
-                                                toastLong(t("Hex code ঠিক নয়। যেমন: #22C55E",
-                                                        "Invalid hex. Example: #22C55E"));
-                                                return;
+                                                return t("Hex code ঠিক নয়। যেমন: #22C55E",
+                                                        "Invalid hex. Example: #22C55E");
                                             }
                                             Prefs.setAccent(this, "custom:" + hex);
                                             uiCacheKey = "";
                                             render();
+                                            return null;
                                         });
                                 return;
                             }
@@ -7376,15 +7583,14 @@ public class MainActivity extends Activity {
         settingRow(more, "📅", t("মাস শুরুর তারিখ", "Month start date"),
                 t("বেতনের দিন থেকে মাস গুনতে চাইলে", "Count months from payday"),
                 bnNum(String.valueOf(monthStartDay())),
-                () -> inputDialog(t("মাস শুরুর তারিখ (১–২৮)", "Month start day (1-28)"),
+                () -> inputDialogChecked(t("মাস শুরুর তারিখ (১–২৮)", "Month start day (1-28)"),
                         String.valueOf(monthStartDay()), true, v -> {
-                            int d = parseIntSafe(v, 1);
-                            if (d < 1 || d > 28) {
-                                toast(t("১ থেকে ২৮-এর মধ্যে দিন।", "Enter 1 to 28."));
-                                return;
-                            }
+                            int d = parseIntSafe(v, 0);
+                            if (d < 1 || d > 28)
+                                return t("১ থেকে ২৮-এর মধ্যে দিন।", "Enter 1 to 28.");
                             sp().edit().putInt("month_start_day", d).apply();
                             render();
+                            return null;
                         }));
         settingRow(more, "💱", t("প্রধান মুদ্রা (Main Currency)", "Main Currency"),
                 t("হিসাবের মূল মুদ্রা", "Base currency for totals"),
@@ -7399,21 +7605,32 @@ public class MainActivity extends Activity {
                             items,
                             Math.max(0, codes.indexOf(Prefs.currency(this))), idx -> {
                                 if (idx == codes.size()) {
-                                    inputDialog(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
+                                    if (!requireGold("নিজের বানানো currency/crypto",
+                                            "Custom currencies/crypto")) return;
+                                    inputDialogChecked(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
                                                     "✏️ Other — write the currency symbol"),
                                             "", false, val -> {
                                                 String sym = val.trim().toUpperCase(Locale.US);
-                                                if (sym.isEmpty()) {
-                                                    toastLong(t("Symbol লিখুন।", "Enter a symbol."));
-                                                    return;
-                                                }
+                                                if (sym.isEmpty())
+                                                    return t("Symbol লিখুন।", "Enter a symbol.");
                                                 if (!codes.contains(sym))
                                                     CurrencyRates.add(this, sym, sym, "fiat", "");
                                                 sp().edit().putString("currency", sym).apply();
+                                                refreshRates(false);
                                                 render();
+                                                return null;
                                             });
                                 } else {
-                                    sp().edit().putString("currency", codes.get(idx)).apply();
+                                    String picked = codes.get(idx);
+                                    if (!picked.equals(Prefs.currency(this))
+                                            && !isGold() && !Gold.freeCurrency(picked)) {
+                                        requireGold("সব currency/crypto (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)",
+                                                "All currencies/crypto (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)");
+                                        return;
+                                    }
+                                    sp().edit().putString("currency", picked).apply();
+                                    if (!"BDT".equals(picked) && rateFor(picked) <= 0)
+                                        refreshRates(false);
                                     render();
                                 }
                             });
@@ -7474,23 +7691,16 @@ public class MainActivity extends Activity {
         settingRow(more, "🗑️", t("সব তথ্য মুছে ফেলুন", "Delete all data"),
                 t("Password লাগবে — ফিরিয়ে আনা যাবে না",
                         "Password required — cannot be undone"),
-                "", () -> inputDialog(t("নিশ্চিত করতে Password দিন", "Enter password to confirm"),
+                "", () -> inputDialogChecked(t("নিশ্চিত করতে Password দিন", "Enter password to confirm"),
                         "", false, v -> {
-                            if (!pinMatches(v)) {
-                                toastLong(t("❌ Password মেলেনি। কিছুই মোছা হয়নি।",
-                                        "❌ Wrong password. Nothing was deleted."));
-                                return;
-                            }
+                            if (!pinMatches(v))
+                                return t("❌ Password মেলেনি। কিছুই মোছা হয়নি।",
+                                        "❌ Wrong password. Nothing was deleted.");
                             confirmDialog(t("সব তথ্য মুছবেন?", "Delete all data?"),
-                                    t("সব হিসাব, খাতা, লক্ষ্য মুছে যাবে। Backup না থাকলে ফিরিয়ে আনা যাবে না।",
-                                            "All entries, accounts and goals will be deleted."),
-                                    () -> {
-                                        try { deleteDatabase("myexpense.db"); }
-                                        catch (Exception ignored) {}
-                                        toastLong(t("✅ সব তথ্য মোছা হয়েছে। অ্যাপ আবার খুলুন।",
-                                                "✅ All data deleted. Please reopen the app."));
-                                        render();
-                                    });
+                                    t("সব হিসাব, খাতা, খাত, Budget, লক্ষ্য, দেনা, রসিদের ছবি, নাম-ছবি, নিজের মুদ্রা — সব মুছে যাবে। শুধু Password আর Gold Member activation থাকবে। Backup না থাকলে ফিরিয়ে আনা যাবে না।",
+                                            "Everything goes: entries, accounts, categories, budgets, goals, debts, receipt photos, name/photo, custom currencies. Only your password and Gold activation stay. No backup = no way back."),
+                                    this::wipeAllData);
+                            return null;
                         }));
 
         // backup
@@ -7520,6 +7730,8 @@ public class MainActivity extends Activity {
                     t("বেছে দেওয়া Folder-এ নিজে থেকে Backup হবে",
                             "Backs up to the chosen folder automatically"),
                     BackupUtil.autoBackupOn(this), () -> {
+                        if (!BackupUtil.autoBackupOn(this)
+                                && !requireGold("Auto Backup", "Auto Backup")) return;
                         BackupUtil.setAutoBackupOn(this, !BackupUtil.autoBackupOn(this));
                         render();
                     });
@@ -7540,18 +7752,17 @@ public class MainActivity extends Activity {
                                     : BackupUtil.autoBackupIntervalDays(this) == 7 ? 1 : 2,
                             idx -> {
                                 if (idx == 2) {
-                                    inputDialog(t("✏️ অন্যান্য — কতদিন পর পর Backup হবে",
+                                    inputDialogChecked(t("✏️ অন্যান্য — কতদিন পর পর Backup হবে",
                                                     "✏️ Other — backup every how many days"),
                                             String.valueOf(BackupUtil.autoBackupIntervalDays(this)),
                                             true, val -> {
                                                 int d = parseIntSafe(val.trim(), 0);
-                                                if (d <= 0) {
-                                                    toastLong(t("ঠিক সংখ্যা লিখুন।",
-                                                            "Enter a valid number."));
-                                                    return;
-                                                }
+                                                if (d <= 0)
+                                                    return t("ঠিক সংখ্যা লিখুন।",
+                                                            "Enter a valid number.");
                                                 BackupUtil.setAutoBackupIntervalDays(this, d);
                                                 render();
+                                                return null;
                                             });
                                 } else {
                                     BackupUtil.setAutoBackupIntervalDays(this, idx == 0 ? 1 : 7);
@@ -7689,6 +7900,44 @@ public class MainActivity extends Activity {
         }
     }
 
+    /** v1.9 truly delete all user data: every table, receipt/report/
+     *  cache files, and prefs (name, photo, currencies, rates, auto-
+     *  backup folder...). Kept only: password, Gold activation, and
+     *  language/theme/text-size preferences. */
+    void wipeAllData() {
+        try { BackupUtil.clearAutoBackupFolder(this); } catch (Exception ignored) {}
+        db().resetAll();
+        for (String dirName : new String[]{"receipts", "reports"}) {
+            File dir = new File(getFilesDir(), dirName);
+            File[] files = dir.listFiles();
+            if (files != null) for (File f : files) {
+                try { f.delete(); } catch (Exception ignored) {}
+            }
+            try { dir.delete(); } catch (Exception ignored) {}
+        }
+        File[] cache = getCacheDir().listFiles();
+        if (cache != null) for (File f : cache) {
+            try { f.delete(); } catch (Exception ignored) {}
+        }
+        java.util.Map<String, ?> all = sp().getAll();
+        SharedPreferences.Editor ed = sp().edit().clear();
+        for (String k : new String[]{"pin_hash", "pin_salt", "lock_enabled",
+                "gold_email", "gold_code", "lang", "appearance", "textsize",
+                "intro_seen"}) {
+            Object v = all.get(k);
+            if (v instanceof String) ed.putString(k, (String) v);
+            else if (v instanceof Boolean) ed.putBoolean(k, (Boolean) v);
+        }
+        ed.apply();
+        balanceRevealed = false;
+        stack.clear(); screen = "home"; param = "";
+        try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
+        try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+        toastLong(t("✅ সব তথ্য মোছা হয়েছে।",
+                "✅ All data deleted."));
+        render();
+    }
+
     // ---------- backup flows ----------
     void exportBackup() {
         Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
@@ -7753,6 +8002,7 @@ public class MainActivity extends Activity {
         parent.addView(line, lpW());
     }
     void reloadAutoBackup() {
+        if (!requireGold("Auto Backup", "Auto Backup")) return;
         if (BackupUtil.autoBackupFolder(this).isEmpty()) {
             new AlertDialog.Builder(this, dialogStyle())
                     .setTitle(t("Auto Backup Folder", "Auto Backup Folder"))
@@ -8239,6 +8489,21 @@ public class MainActivity extends Activity {
         dev.setOnClickListener(v -> go("developer"));
         c.addView(dev, lpW());
     }
+    /** Open mail compose with recipient+subject+body pre-filled.
+     *  v1.9: subject/body go BOTH in the mailto URI (percent-encoded,
+     *  Bangla included) and as extras — bare mailto + extras alone
+     *  left Gmail's compose empty on some phones. */
+    void sendEmailTemplate(String to, String subject, String body) {
+        Uri uri = Uri.parse("mailto:" + to
+                + "?subject=" + Uri.encode(subject)
+                + "&body=" + Uri.encode(body));
+        Intent i = new Intent(Intent.ACTION_SENDTO, uri);
+        i.putExtra(Intent.EXTRA_EMAIL, new String[]{to});
+        i.putExtra(Intent.EXTRA_SUBJECT, subject);
+        i.putExtra(Intent.EXTRA_TEXT, body);
+        externalIntent = true;
+        startActivity(i);
+    }
     void contactBugReport() {
         String subject = "My Expense Bug Report / Feedback (v" + appVersion() + ")";
         String body = t("আসসালামু আলাইকুম,\n\nসমস্যাটা এখানে লিখুন:\n\n\nকোন পেজে সমস্যা হয়েছে:\n\n\nApp Version: ",
@@ -8246,12 +8511,7 @@ public class MainActivity extends Activity {
                 + appVersion() + "\nAndroid: " + Build.VERSION.RELEASE
                 + " (API " + Build.VERSION.SDK_INT + ")"
                 + "\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL + "\n";
-        Intent i = new Intent(Intent.ACTION_SENDTO,
-                Uri.parse("mailto:whyitworks.science@gmail.com"));
-        i.putExtra(Intent.EXTRA_SUBJECT, subject);
-        i.putExtra(Intent.EXTRA_TEXT, body);
-        externalIntent = true;
-        try { startActivity(i); }
+        try { sendEmailTemplate("whyitworks.science@gmail.com", subject, body); }
         catch (Exception e) {
             externalIntent = false;
             toastLong(t("Email অ্যাপ পাওয়া যায়নি। ঠিকানা: whyitworks.science@gmail.com",

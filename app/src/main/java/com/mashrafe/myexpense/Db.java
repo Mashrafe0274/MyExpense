@@ -27,9 +27,9 @@ import java.util.Map;
  *   currency (BDT itself: rate=1). BDT value = amount * rate.
  *   Normally currency = the account's currency.
  * - Transfer: amount leaves accountId (in currency); toAccountId is
- *   credited the same amount when its currency matches, otherwise the
- *   BDT value amount*rate (i.e. destination assumed BDT). For a
- *   foreign->different-foreign transfer, record two txns instead.
+ *   credited toAmount in toCurrency (v1.9, converted/editable at entry
+ *   time). Legacy rows (toAmount<=0): same amount when currencies
+ *   match, otherwise the BDT value amount*rate.
  * - accountBalance(id) is in the account's own currency:
  *   opening + income - expense - transfers-out + transfers-in.
  *   Income/expense in a different currency than the account counts at
@@ -58,6 +58,7 @@ public class Db {
         public long id; public String type=TYPE_EXPENSE;
         public double amount,rate=1; public String currency="BDT";
         public long accountId,toAccountId,categoryId,date;
+        public double toAmount; public String toCurrency="";
         public String note="",member="",receipt="";
     }
     public static class Budget{
@@ -67,6 +68,9 @@ public class Db {
         public long id; public String type=TYPE_EXPENSE; public double amount;
         public long accountId,categoryId; public String note="";
         public int periodDays=30; public long nextDate; public int active=1;
+        /** Day-of-month anchor for monthly/quarterly/yearly (31 -> Feb 28
+         *  -> Mar 31, no drift). 0 = derive from nextDate. */
+        public int anchorDay;
     }
     public static class Goal{
         public long id; public String name=""; public double target,saved;
@@ -91,7 +95,7 @@ public class Db {
     private SQLiteDatabase db(){ return helper.getWritableDatabase(); }
 
     private static class Helper extends SQLiteOpenHelper{
-        Helper(Context c){ super(c,"myexpense.db",null,2); }
+        Helper(Context c){ super(c,"myexpense.db",null,3); }
         @Override public void onCreate(SQLiteDatabase d){
             d.execSQL("CREATE TABLE accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"name TEXT,type TEXT,currency TEXT,opening REAL,"
@@ -101,14 +105,16 @@ public class Db {
             d.execSQL("CREATE TABLE txns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"type TEXT,amount REAL,rate REAL,currency TEXT,"
                     +"account_id INTEGER,to_account_id INTEGER,category_id INTEGER,"
-                    +"date INTEGER,note TEXT,member TEXT,receipt TEXT)");
+                    +"date INTEGER,note TEXT,member TEXT,receipt TEXT,"
+                    +"to_amount REAL DEFAULT 0,to_currency TEXT)");
             d.execSQL("CREATE INDEX idx_txns_date ON txns(date)");
             d.execSQL("CREATE INDEX idx_txns_cat ON txns(category_id)");
             d.execSQL("CREATE TABLE budgets(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"category_id INTEGER,amount REAL,month TEXT)");
             d.execSQL("CREATE TABLE recurring(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"type TEXT,amount REAL,account_id INTEGER,category_id INTEGER,"
-                    +"note TEXT,period_days INTEGER,next_date INTEGER,active INTEGER)");
+                    +"note TEXT,period_days INTEGER,next_date INTEGER,active INTEGER,"
+                    +"anchor_day INTEGER DEFAULT 0)");
             d.execSQL("CREATE TABLE goals(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"name TEXT,target REAL,saved REAL,deadline INTEGER)");
             d.execSQL("CREATE TABLE debts(id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -119,6 +125,13 @@ public class Db {
             seedCategories(d);
         }
         @Override public void onUpgrade(SQLiteDatabase d,int oldV,int newV){
+            if(oldV<3){
+                for(String sql:new String[]{
+                        "ALTER TABLE txns ADD COLUMN to_amount REAL DEFAULT 0",
+                        "ALTER TABLE txns ADD COLUMN to_currency TEXT",
+                        "ALTER TABLE recurring ADD COLUMN anchor_day INTEGER DEFAULT 0"})
+                    try{ d.execSQL(sql); }catch(Exception ignored){}
+            }
             if(oldV<2){
                 String[] cols={"card_type TEXT","branch TEXT","color INTEGER DEFAULT 0",
                         "pinned INTEGER DEFAULT 0","hidden INTEGER DEFAULT 0"};
@@ -287,6 +300,8 @@ public class Db {
         v.put("category_id",t.categoryId); v.put("date",t.date);
         v.put("note",nz(t.note)); v.put("member",nz(t.member));
         v.put("receipt",nz(t.receipt));
+        v.put("to_amount",t.toAmount);
+        v.put("to_currency",nz(t.toCurrency).toUpperCase(java.util.Locale.US));
         return v;
     }
     private static Txn readTxn(Cursor c){
@@ -297,10 +312,12 @@ public class Db {
         t.toAccountId=c.getLong(6); t.categoryId=c.getLong(7);
         t.date=c.getLong(8); t.note=nz(c.getString(9));
         t.member=nz(c.getString(10)); t.receipt=nz(c.getString(11));
+        if(c.getColumnCount()>13){ t.toAmount=c.getDouble(12);
+            t.toCurrency=nz(c.getString(13)); }
         return t;
     }
     private static final String TXN_COLS="id,type,amount,rate,currency,account_id,"
-            +"to_account_id,category_id,date,note,member,receipt";
+            +"to_account_id,category_id,date,note,member,receipt,to_amount,to_currency";
     public synchronized long addTxn(Txn t){
         if(t.date<=0) t.date=System.currentTimeMillis();
         t.id=db().insert("txns",null,values(t)); return t.id;
@@ -359,7 +376,8 @@ public class Db {
         List<Txn> out=new ArrayList<>();
         String like="%"+(q==null?"":q.trim())+"%";
         String cols="t.id,t.type,t.amount,t.rate,t.currency,t.account_id,"
-                +"t.to_account_id,t.category_id,t.date,t.note,t.member,t.receipt";
+                +"t.to_account_id,t.category_id,t.date,t.note,t.member,t.receipt,"
+                +"t.to_amount,t.to_currency";
         try(Cursor c=db().rawQuery("SELECT "+cols+" FROM txns t"
                 +" LEFT JOIN categories cat ON cat.id=t.category_id"
                 +" LEFT JOIN accounts acc ON acc.id=t.account_id"
@@ -390,7 +408,8 @@ public class Db {
                 Txn t=readTxn(c);
                 if(TYPE_TRANSFER.equals(t.type)){
                     if(t.accountId==accountId) bal-=inAccountCurrency(t,a.currency);
-                    if(t.toAccountId==accountId) bal+=inAccountCurrency(t,a.currency);
+                    if(t.toAccountId==accountId)
+                        bal+=t.toAmount>0?t.toAmount:inAccountCurrency(t,a.currency);
                 }else if(t.accountId==accountId){
                     if(TYPE_INCOME.equals(t.type)) bal+=inAccountCurrency(t,a.currency);
                     else bal-=inAccountCurrency(t,a.currency);
@@ -508,6 +527,7 @@ public class Db {
         v.put("account_id",r.accountId); v.put("category_id",r.categoryId);
         v.put("note",nz(r.note)); v.put("period_days",Math.max(1,r.periodDays));
         v.put("next_date",r.nextDate); v.put("active",r.active!=0?1:0);
+        v.put("anchor_day",r.anchorDay);
         return v;
     }
     private static Recurring readRecurring(Cursor c){
@@ -516,10 +536,11 @@ public class Db {
         r.amount=c.getDouble(2); r.accountId=c.getLong(3); r.categoryId=c.getLong(4);
         r.note=nz(c.getString(5)); r.periodDays=Math.max(1,c.getInt(6));
         r.nextDate=c.getLong(7); r.active=c.getInt(8);
+        if(c.getColumnCount()>9) r.anchorDay=c.getInt(9);
         return r;
     }
     private static final String REC_COLS="id,type,amount,account_id,category_id,"
-            +"note,period_days,next_date,active";
+            +"note,period_days,next_date,active,anchor_day";
     public synchronized long addRecurring(Recurring r){
         r.id=db().insert("recurring",null,values(r)); return r.id;
     }
@@ -694,9 +715,19 @@ public class Db {
             for(String t:new String[]{"txns","budgets","recurring","goals",
                     "debts","notifs","accounts","categories"})
                 d.delete(t,null,null);
+            try{ d.execSQL("DELETE FROM sqlite_sequence"); }
+            catch(Exception ignored){}
             seedCategories(d);
             d.setTransactionSuccessful();
         }finally{ d.endTransaction(); }
+    }
+
+    /** Run r inside one SQLite transaction (all-or-nothing). */
+    public synchronized void inTransaction(Runnable r){
+        SQLiteDatabase d=db();
+        d.beginTransaction();
+        try{ r.run(); d.setTransactionSuccessful(); }
+        finally{ d.endTransaction(); }
     }
 
     // ---------------- JSON backup ----------------
@@ -737,6 +768,7 @@ public class Db {
                 o.put("categoryId",t.categoryId); o.put("date",t.date);
                 o.put("note",t.note); o.put("member",t.member);
                 o.put("receipt",t.receipt);
+                o.put("toAmount",t.toAmount); o.put("toCurrency",t.toCurrency);
                 arr.put(o);
             }
             root.put("txns",arr);
@@ -755,6 +787,7 @@ public class Db {
                 o.put("accountId",r.accountId); o.put("categoryId",r.categoryId);
                 o.put("note",r.note); o.put("periodDays",r.periodDays);
                 o.put("nextDate",r.nextDate); o.put("active",r.active);
+                o.put("anchorDay",r.anchorDay);
                 arr.put(o);
             }
             root.put("recurring",arr);
@@ -846,6 +879,8 @@ public class Db {
                 t.categoryId=o.optLong("categoryId",0);
                 t.date=o.optLong("date",0); t.note=o.optString("note","");
                 t.member=o.optString("member",""); t.receipt=o.optString("receipt","");
+                t.toAmount=o.optDouble("toAmount",0);
+                t.toCurrency=o.optString("toCurrency","");
                 ContentValues v=values(t);
                 if(o.optLong("id",0)>0) v.put("id",o.optLong("id"));
                 d.insertOrThrow("txns",null,v);
@@ -869,6 +904,7 @@ public class Db {
                 r.note=o.optString("note","");
                 r.periodDays=o.optInt("periodDays",30);
                 r.nextDate=o.optLong("nextDate",0); r.active=o.optInt("active",1);
+                r.anchorDay=o.optInt("anchorDay",0);
                 ContentValues v=values(r);
                 if(o.optLong("id",0)>0) v.put("id",o.optLong("id"));
                 d.insertOrThrow("recurring",null,v);

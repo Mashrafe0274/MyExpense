@@ -3,6 +3,7 @@ package com.mashrafe.myexpense;
 import android.content.Context;
 
 import java.util.ArrayList;
+import java.util.Calendar;
 import java.util.List;
 
 /**
@@ -25,13 +26,38 @@ public class RecurringEngine {
      * are advanced without creating a txn (never stuck in a loop).
      * @return number of transactions created.
      */
+    /** Next due date after {@code due}. Monthly (30), quarterly (90)
+     *  and yearly (365) advance by calendar months keeping the anchor
+     *  day: Jan 31 -> Feb 28 -> Mar 31 (no drift). Other periods are
+     *  plain day counts. */
+    public static long advance(long due,int periodDays,int anchorDay){
+        int months=periodDays==30?1:periodDays==90?3:periodDays==365?12:0;
+        if(months==0) return due+Math.max(1,periodDays)*DAY_MS;
+        Calendar c=Calendar.getInstance(); c.setTimeInMillis(due);
+        int anchor=anchorDay>=1&&anchorDay<=31?anchorDay
+                :c.get(Calendar.DAY_OF_MONTH);
+        c.set(Calendar.DAY_OF_MONTH,1);
+        c.add(Calendar.MONTH,months);
+        c.set(Calendar.DAY_OF_MONTH,
+                Math.min(anchor,c.getActualMaximum(Calendar.DAY_OF_MONTH)));
+        return c.getTimeInMillis();
+    }
+
     public static synchronized int processDue(Context ctx){
         Db db=Db.get(ctx);
         long now=System.currentTimeMillis();
-        int created=0;
+        int[] created={0};
+        // v1.9 atomic: all catch-up txns + nextDate advances + notif
+        // commit together or not at all (no duplicates after a crash).
+        db.inTransaction(()->{
         for(Db.Recurring r:db.listRecurring()){
             if(r.active==0||r.nextDate<=0||r.nextDate>now) continue;
             Db.Account acc=db.getAccount(r.accountId);
+            if(r.anchorDay<=0){
+                Calendar c=Calendar.getInstance();
+                c.setTimeInMillis(r.nextDate);
+                r.anchorDay=c.get(Calendar.DAY_OF_MONTH);
+            }
             long due=r.nextDate;
             int guard=0;
             while(due<=now&&guard<MAX_PER_ITEM){
@@ -43,23 +69,26 @@ public class RecurringEngine {
                     t.accountId=r.accountId; t.categoryId=r.categoryId;
                     t.date=due; t.note=r.note;
                     db.addTxn(t);
-                    created++;
+                    created[0]++;
                 }
-                due+=Math.max(1,r.periodDays)*DAY_MS;
+                due=advance(due,r.periodDays,r.anchorDay);
                 guard++;
             }
             r.nextDate=due;
             db.updateRecurring(r);
         }
-        if(created>0){
+        if(created[0]>0){
             boolean bn=Prefs.bn(ctx);
             db.addNotif(bn?"🔁 নিয়মিত হিসাব যোগ হয়েছে":"🔁 Recurring entries added",
-                    bn?Prefs.num(ctx,created)+"টি নিয়মিত আয়/খরচ নিজে থেকে যোগ হয়েছে।"
-                      :created+" recurring entr"+(created==1?"y was":"ies were")
+                    bn?Prefs.num(ctx,created[0])+"টি নিয়মিত আয়/খরচ নিজে থেকে যোগ হয়েছে।"
+                      :created[0]+" recurring entr"+(created[0]==1?"y was":"ies were")
                             +" added automatically.");
+        }
+        });
+        if(created[0]>0){
             try{ ExpenseWidget.updateAll(ctx); }catch(Exception ignored){}
         }
-        return created;
+        return created[0];
     }
 
     /** Active recurring items due within the next {@code days} days

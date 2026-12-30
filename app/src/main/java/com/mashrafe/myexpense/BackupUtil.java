@@ -8,6 +8,7 @@ import android.database.Cursor;
 import android.net.Uri;
 import android.provider.DocumentsContract;
 
+import org.json.JSONArray;
 import org.json.JSONObject;
 
 import java.io.BufferedReader;
@@ -60,7 +61,9 @@ public class BackupUtil {
 
     private static final String[] SETTING_KEYS={
             "lang","appearance","accent","textsize","font","bgdesign",
-            "currency","name","summary_hour","bill_remind_days"};
+            "currency","name","summary_hour","bill_remind_days",
+            // v1.9: custom currency list must survive restore
+            "user_currencies","custom_cat_count"};
     private static final String[] SETTING_BOOL_KEYS={
             "notif_bills","notif_summary"};
 
@@ -82,6 +85,27 @@ public class BackupUtil {
             for(String k:sp.getAll().keySet())
                 if(k.startsWith("rate_")) settings.put(k,sp.getAll().get(k));
             root.put("settings",settings);
+            // v1.9: embed receipt/profile photos (base64) so restore
+            // on another phone brings the images, not dead paths.
+            JSONObject receipts=new JSONObject();
+            java.util.Set<String> wanted=new java.util.HashSet<>();
+            for(Db.Txn t:Db.get(ctx).listTxns())
+                if(t.receipt!=null&&!t.receipt.isEmpty()) wanted.add(t.receipt);
+            String photo=sp.getString("user_photo_uri","");
+            if(photo!=null&&photo.startsWith("file://"))
+                wanted.add(Uri.parse(photo).getPath());
+            for(String path:wanted){
+                try{
+                    File f=new File(path);
+                    if(!f.isFile()||f.length()>8L*1024*1024) continue;
+                    byte[] bytes=java.nio.file.Files.readAllBytes(f.toPath());
+                    receipts.put(f.getName(),android.util.Base64.encodeToString(
+                            bytes,android.util.Base64.NO_WRAP));
+                }catch(Exception ignored){}
+            }
+            root.put("receipts",receipts);
+            if(photo!=null&&photo.startsWith("file://"))
+                root.put("profilePhoto",new File(Uri.parse(photo).getPath()).getName());
             return root.toString();
         }catch(Exception e){
             return null;
@@ -132,6 +156,7 @@ public class BackupUtil {
     /** Replace all data (+ whitelisted settings) from backup text. */
     public static boolean importJson(Context ctx,String text){
         if(validateBackupJson(text)!=null) return false;
+        text=restoreReceiptFiles(ctx,text);
         if(!Db.get(ctx).importJson(text)) return false;
         try{
             JSONObject root=new JSONObject(text);
@@ -142,7 +167,8 @@ public class BackupUtil {
                     if(!settings.has(k)) continue;
                     Object v=settings.get(k);
                     if(v instanceof Number&&("summary_hour".equals(k)
-                            ||"bill_remind_days".equals(k)))
+                            ||"bill_remind_days".equals(k)
+                            ||"custom_cat_count".equals(k)))
                         ed.putInt(k,((Number)v).intValue());
                     else ed.putString(k,String.valueOf(v));
                 }
@@ -166,6 +192,54 @@ public class BackupUtil {
         try{ ExpenseWidget.updateAll(ctx); }catch(Exception ignored){}
         try{ ReminderReceiver.scheduleAll(ctx); }catch(Exception ignored){}
         return true;
+    }
+
+    /** Write embedded receipt images into private storage and rewrite
+     *  txn receipt paths (and profile photo) to the new locations.
+     *  Old backups without images pass through unchanged. */
+    private static String restoreReceiptFiles(Context ctx,String text){
+        try{
+            JSONObject root=new JSONObject(text);
+            JSONObject receipts=root.optJSONObject("receipts");
+            if(receipts==null||receipts.length()==0) return text;
+            File dir=new File(ctx.getFilesDir(),"receipts");
+            if(!dir.exists()) dir.mkdirs();
+            java.util.Map<String,String> byName=new java.util.HashMap<>();
+            java.util.Iterator<String> it=receipts.keys();
+            while(it.hasNext()){
+                String name=it.next();
+                String safe=new File(name).getName(); // no path traversal
+                if(safe.isEmpty()) continue;
+                try{
+                    byte[] bytes=android.util.Base64.decode(
+                            receipts.optString(name,""),android.util.Base64.DEFAULT);
+                    File out=new File(dir,safe);
+                    try(FileOutputStream fos=new FileOutputStream(out)){
+                        fos.write(bytes);
+                    }
+                    byName.put(safe,out.getAbsolutePath());
+                }catch(Exception ignored){}
+            }
+            JSONObject data=root.optJSONObject("data");
+            JSONObject body=data!=null?data:root;
+            JSONArray txns=body.optJSONArray("txns");
+            if(txns!=null) for(int i=0;i<txns.length();i++){
+                JSONObject t=txns.optJSONObject(i);
+                if(t==null) continue;
+                String r=t.optString("receipt","");
+                String base=r.isEmpty()?"":new File(r).getName();
+                if(byName.containsKey(base)) t.put("receipt",byName.get(base));
+                else if(!r.isEmpty()&&!new File(r).exists())
+                    t.put("receipt",""); // dead path from another phone
+            }
+            String pp=root.optString("profilePhoto","");
+            if(byName.containsKey(pp))
+                Prefs.sp(ctx).edit().putString("user_photo_uri",
+                        Uri.fromFile(new File(byName.get(pp))).toString()).apply();
+            return root.toString();
+        }catch(Exception e){
+            return text;
+        }
     }
 
     // ---------------- file export/import (SAF uris) ----------------
@@ -273,6 +347,7 @@ public class BackupUtil {
         return Prefs.sp(ctx).getLong(K_LAST,0);
     }
     public static boolean isAutoBackupDue(Context ctx){
+        if(!Gold.isGold(ctx)) return false; // premium, even if set up earlier
         if(!autoBackupOn(ctx)) return false;
         long last=lastAutoBackup(ctx);
         if(last<=0) return true;
@@ -296,6 +371,7 @@ public class BackupUtil {
 
     /** Write one auto-backup now (blocking). Keeps newest 10. */
     public static boolean writeAutoBackup(Context ctx){
+        if(!Gold.isGold(ctx)) return false;
         synchronized(AUTO_LOCK){
             String uriStr=autoBackupFolder(ctx);
             if(uriStr.isEmpty()){
