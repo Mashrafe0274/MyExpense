@@ -21,7 +21,13 @@ public class BootReceiver extends BroadcastReceiver {
                 ||Intent.ACTION_DATE_CHANGED.equals(action);
         if(!boot&&!replaced&&!clock) return;
         final Context app=ctx.getApplicationContext();
-        try{ UpdateChecker.scheduleBackground(app); }catch(Exception ignored){}
+        try{
+            // Alarms do not survive boot / package replacement, and a
+            // stored future due-time would be stale: check soon
+            // (1 minute), then the receiver chains every ~15 minutes.
+            if(boot||replaced) UpdateChecker.scheduleBackgroundSoon(app,60_000L);
+            else UpdateChecker.scheduleBackground(app);
+        }catch(Exception ignored){}
         try{ ReminderReceiver.scheduleAll(app); }catch(Exception ignored){}
         try{ BackupUtil.rescheduleAfterBoot(app); }catch(Exception ignored){}
         try{ ExpenseWidget.updateAllNow(app); }catch(Exception ignored){}

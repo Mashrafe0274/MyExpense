@@ -118,6 +118,8 @@ public class MainActivity extends Activity {
     final Handler handler = new Handler(Looper.getMainLooper());
     boolean resumed = false, splashDone = false, unlocked = false;
     long stoppedAt = 0;
+    boolean wentBackground = false;
+    String updateDismissedVersion = ""; // Later: show again next open
     boolean externalIntent = false;
     boolean profileEditing = false, balanceRevealed = false;
     String pendingBackupPassword = ""; // memory only, never saved
@@ -275,6 +277,8 @@ public class MainActivity extends Activity {
     }
     @Override protected void onResume() {
         super.onResume(); resumed = true;
+        boolean returning = wentBackground && !externalIntent;
+        wentBackground = false;
         // Re-lock after >1 minute in background (not for picker/share/voice).
         // Auto-lock only when lock is ON and a time is set; exactly the
         // seconds chosen (0 = as soon as you return). No time set = never.
@@ -291,10 +295,21 @@ public class MainActivity extends Activity {
         }
         stoppedAt = 0;
         externalIntent = false;
+        // Returning from the background counts as opening the app
+        // again: a Later-dismissed popup may show again, and a
+        // release published while the app sat in the background is
+        // checked for now (the old code only checked once per
+        // process, so it was missed until the app was killed).
+        if (returning && splashDone && unlocked && !introShowing) {
+            updateDismissedVersion = "";
+            handler.postDelayed(() -> maybeShowUpdateSheet(false), 350);
+            maybeAutoUpdateCheck();
+        }
     }
     @Override protected void onPause() { super.onPause(); resumed = false; }
     @Override protected void onStop() {
         super.onStop();
+        wentBackground = true;
         if (unlocked) stoppedAt = System.currentTimeMillis();
     }
     @Override protected void onDestroy() {
@@ -320,7 +335,10 @@ public class MainActivity extends Activity {
         }
         if (qa) openAdd("expense", 0);
         if (on) go("notifs");
-        if (ou) handler.postDelayed(() -> maybeShowUpdateSheet(true), 300);
+        if (ou) {
+            updateDismissedVersion = "";
+            handler.postDelayed(() -> maybeShowUpdateSheet(true), 300);
+        }
     }
     @Override public void onBackPressed() {
         if (drawerOpen) { hideDrawer(); return; }
@@ -1532,14 +1550,18 @@ public class MainActivity extends Activity {
             if (!appEnteredOnce) {
                 appEnteredOnce = true;
                 try { BackupUtil.schedule(this); } catch (Exception ignored) {}
+                try { UpdateChecker.scheduleBackground(this); }
+                catch (Exception ignored) {}
             }
             return;
         }
         render();
+        // Update check on EVERY entry (unlock / return), not only
+        // the first one in this process.
+        maybeAutoUpdateCheck();
         if (!appEnteredOnce) {
             appEnteredOnce = true;
             try { BackupUtil.schedule(this); } catch (Exception ignored) {}
-            maybeAutoUpdateCheck();
             checkDueReminders();
             checkAutoBackup();
             if (CurrencyRates.autoRefreshOn(this) && CurrencyRates.isStale(this))
@@ -1555,10 +1577,12 @@ public class MainActivity extends Activity {
         }
         if (pendingOpenUpdate) {
             pendingOpenUpdate = false;
+            updateDismissedVersion = "";
             handler.postDelayed(() -> maybeShowUpdateSheet(true), 450);
         } else {
             handler.postDelayed(() -> maybeShowUpdateSheet(false), 600);
         }
+        handler.postDelayed(this::maybeAskUpdateNotifPermissionOnce, 1600);
     }
     boolean introShowing = false;
     void finishIntro() {
@@ -1566,7 +1590,9 @@ public class MainActivity extends Activity {
         sp().edit().putBoolean("intro_seen", true).apply();
         screen = "home"; param = "";
         render();
+        maybeAutoUpdateCheck();
         handler.postDelayed(() -> maybeShowUpdateSheet(false), 600);
+        handler.postDelayed(this::maybeAskUpdateNotifPermissionOnce, 1600);
     }
     void showIntro(int page) {
         introShowing = true;
@@ -3702,16 +3728,28 @@ public class MainActivity extends Activity {
     }
     interface IdCb { void picked(long id); }
     void pickAccount(String title, IdCb cb) {
+        // ALL accounts are listed — zero/negative balance and hidden
+        // accounts included; there is deliberately no balance filter.
         List<Db.Account> accs = db().listAccounts();
         if (accs.isEmpty()) {
             toast(t("আগে একটি খাতা বানান।", "Create an account first."));
             return;
         }
         LinearLayout box = col(); pad(box, 18, 8, 18, 0);
+        box.addView(tv(t("সব খাতা (" + bnNum(String.valueOf(accs.size()))
+                        + "টি) — ০ ব্যালেন্সের খাতাও আছে",
+                        "All accounts (" + accs.size()
+                        + ") — zero-balance accounts included"),
+                12, true, MUTED));
+        gap(box, 6);
         ScrollView sv = new ScrollView(this);
+        sv.setFillViewport(true);
+        sv.setScrollbarFadingEnabled(false);
         LinearLayout list = col();
         sv.addView(list);
-        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(430)));
+        int listH = Math.min(dp(520),
+                Math.max(dp(150), accs.size() * dp(78)));
+        box.addView(sv, new LinearLayout.LayoutParams(-1, listH));
         AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
                 .setTitle(title).setView(box)
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
@@ -4197,13 +4235,19 @@ public class MainActivity extends Activity {
             amtCol.addView(bvBdt);
         }
         line.addView(amtCol);
-        if (manage) {
-            gapH(line, 6);
-            line.addView(tv("›", 20, true, GOLD2));
-            line.setOnClickListener(v -> accountDialog(a));
-        } else {
-            line.setOnClickListener(v -> go("accounts"));
-        }
+        gapH(line, 6);
+        line.addView(tv("✏️", 15, false, GOLD2));
+        line.addView(tv("›", 20, true, GOLD2));
+        // Tap any account (Home or Wallet) to edit it / its opening
+        // balance; long-press for the Edit/Delete menu.
+        line.setClickable(true);
+        line.setLongClickable(true);
+        line.setContentDescription(a.name);
+        line.setOnClickListener(v -> accountDialog(a));
+        line.setOnLongClickListener(v -> {
+            accountActionsDialog(a);
+            return true;
+        });
         parent.addView(line, lpW());
     }
     void screenAccounts(LinearLayout root) {
@@ -4211,8 +4255,8 @@ public class MainActivity extends Activity {
         LinearLayout head = card(root);
         addTotalValueCard(head);
         gap(head, 10);
-        head.addView(tv(t("শুধু চোখের আইকনে চাপ দিলে Balance লুকাবে/দেখাবে। প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
-                "Only the eye icon hides/shows balances. Balances update automatically from your entries. Tap an account to edit or delete it."),
+        head.addView(tv(t("শুধু চোখের আইকনে চাপ দিলে Balance লুকাবে/দেখাবে। খাতায় চাপ দিলে Edit খুলবে (ভেতরে Delete button-ও আছে); খাতায় লম্বা চাপ দিলে Edit/Delete menu আসবে।",
+                "Only the eye icon hides/shows balances. Tap an account to edit it (Delete button inside); long-press an account for the Edit/Delete menu."),
                 12, false, Color.parseColor("#AEB6C2")));
         boolean hasForeign = false;
         for (Db.Account a : accounts) {
@@ -4256,6 +4300,34 @@ public class MainActivity extends Activity {
             LinearLayout ac2 = card(root);
             accountRow(ac2, a, true);
         }
+    }
+    void confirmDeleteAccount(Db.Account a) {
+        if (a == null) return;
+        confirmDialog(t("খাতা মুছে ফেলবেন?", "Delete this account?"),
+                t("খাতাটা মুছে যাবে। এই খাতার হিসাবগুলো History-তে থেকে যাবে, কিন্তু ব্যালেন্সে আর যোগ হবে না।",
+                        "The account will be deleted. Its entries stay in History but no longer count in balances."),
+                () -> {
+                    Db.Account snapshot = db().getAccount(a.id);
+                    db().deleteAccount(a.id);
+                    render();
+                    if (snapshot != null)
+                        showUndo(t("খাতা মুছে ফেলা হয়েছে।", "Account deleted."),
+                                () -> db().restoreAccount(snapshot));
+                });
+    }
+    void accountActionsDialog(Db.Account a) {
+        if (a == null) return;
+        String[] items = {
+                t("✏️ খাতা ও ব্যালেন্স বদলান", "✏️ Edit account & balance"),
+                t("🗑️ খাতা মুছে ফেলুন", "🗑️ Delete account")};
+        new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(a.name)
+                .setItems(items, (d, which) -> {
+                    if (which == 0) accountDialog(a);
+                    else confirmDeleteAccount(a);
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null)
+                .show();
     }
     void accountDialog(Db.Account existing) {
         if (existing == null && !isGold() && db().listAccounts().size() >= 5) {
@@ -4568,30 +4640,25 @@ public class MainActivity extends Activity {
         };
         AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
                 .setTitle(existing == null ? t("➕ নতুন খাতা", "➕ New Account")
-                        : t("✏️ খাতা বদলান", "✏️ Edit Account"))
+                        : t("✏️ খাতা ও ব্যালেন্স বদলান", "✏️ Edit Account & Balance"))
                 .setView(acctSv)
                 .setPositiveButton(t("Save করুন", "Save"), null)
                 .setNegativeButton(t("বাতিল", "Cancel"), null);
+        if (existing != null)
+            b.setNeutralButton(t("🗑️ মুছুন", "🗑️ Delete"), null);
         AlertDialog dlg = b.show();
         wireSaveButton(dlg, saveAction);
         if (existing != null) {
-            gap(box, 14);
-            Button del = btn(t("🗑️ এই খাতা মুছে ফেলুন", "🗑️ Delete this account"), false);
-            del.setTextColor(RED);
-            del.setOnClickListener(v -> {
-                dlg.dismiss();
-                confirmDialog(t("খাতা মুছে ফেলবেন?", "Delete this account?"),
-                        t("খাতাটা মুছে যাবে। এই খাতার হিসাবগুলো History-তে থেকে যাবে, কিন্তু ব্যালেন্সে আর যোগ হবে না।",
-                                "The account will be deleted. Its entries stay in History but no longer count in balances."),
-                        () -> {
-                            Db.Account snapshot = db().getAccount(existing.id);
-                            db().deleteAccount(existing.id);
-                            render();
-                            showUndo(t("খাতা মুছে ফেলা হয়েছে।", "Account deleted."),
-                                    () -> db().restoreAccount(snapshot));
-                        });
-            });
-            box.addView(del, lpW());
+            // Fixed Delete button in the dialog bar — always visible,
+            // no scrolling to the bottom of the form to find it.
+            Button del = dlg.getButton(AlertDialog.BUTTON_NEUTRAL);
+            if (del != null) {
+                del.setTextColor(RED);
+                del.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    confirmDeleteAccount(existing);
+                });
+            }
         }
     }
 
@@ -9267,17 +9334,47 @@ public class MainActivity extends Activity {
                 12.5f, true, TEXT));
         gap(u, 3);
         u.addView(tv(status, 12, false, MUTED));
+        long lastErrAt = sp().getLong("update_last_error_time", 0);
+        String lastErr = sp().getString("update_last_error", "");
+        if (lastErrAt > lastCheck && lastErr != null && !lastErr.isEmpty()) {
+            gap(u, 3);
+            u.addView(tv(t("শেষ চেষ্টায় সমস্যা: ", "Last attempt problem: ")
+                    + (lastErr.length() > 110
+                            ? lastErr.substring(0, 110) + "…" : lastErr),
+                    11.5f, false, AMBER));
+        }
+        if (!UpdateChecker.notificationsAllowed(this)) {
+            gap(u, 8);
+            LinearLayout warn = row();
+            warn.setBackground(roundBg(
+                    Color.parseColor(themeDark ? "#3B2F0B" : "#FEF3C7"),
+                    AMBER, 14));
+            pad(warn, 12, 10, 12, 10);
+            warn.addView(tv(t("🔔 Notification বন্ধ আছে — নতুন version এলে খবর পাবেন না।",
+                    "🔔 Notifications are off — you will not be told about new versions."),
+                    12.5f, true, TEXT), lpWeight());
+            Button fix = btn(t("চালু করুন", "Turn on"), true);
+            fix.setOnClickListener(v -> maybeAskNotifPermission());
+            warn.addView(fix);
+            u.addView(warn, lpW());
+        }
         gap(u, 10);
         Button check = btn(t("🔄 নতুন Version আছে কিনা দেখুন", "🔄 Check for a new version"), true);
         check.setOnClickListener(v -> doUpdateCheck());
         u.addView(check, lpW());
         gap(u, 6);
-        toggleRow(u, "⏰", t("খুললেই নিজে থেকে খুঁজবে", "Look automatically on open"),
-                t("চালু থাকলে অ্যাপ খোলার সময় নিজে থেকে নতুন version খুঁজবে",
-                        "When on, the app looks for a new version when opened"),
+        toggleRow(u, "⏰", t("নিজে থেকে Update খুঁজবে", "Look for updates automatically"),
+                t("চালু থাকলে অ্যাপ খুললেই আর প্রায় প্রতি ১৫ মিনিটে background-এ নতুন version খুঁজে notification ও popup-এ জানাবে",
+                        "When on, checks on open and about every 15 minutes in the background, then tells you by notification and popup"),
                 UpdateChecker.autoUpdateOn(this), () -> {
-                    UpdateChecker.setAutoUpdate(this, !UpdateChecker.autoUpdateOn(this));
+                    boolean turnOn = !UpdateChecker.autoUpdateOn(this);
+                    UpdateChecker.setAutoUpdate(this, turnOn);
                     render();
+                    if (turnOn) {
+                        maybeAutoUpdateCheck(true);
+                        handler.postDelayed(
+                                this::maybeAskUpdateNotifPermissionOnce, 900);
+                    }
                 });
         settingRow(u, "✋", t("এই Version-এই থাকুন", "Stay on this version"),
                 UpdateChecker.stayOn(this)
@@ -9332,23 +9429,78 @@ public class MainActivity extends Activity {
                 .setPositiveButton(stay
                         ? t("Update-এর খবর চালু করুন", "Turn update alerts on")
                         : t("বর্তমান version-এই থাকুন", "Stay on current version"),
-                        (d, w) -> { UpdateChecker.setStay(this, !stay); render(); })
+                        (d, w) -> {
+                            UpdateChecker.setStay(this, !stay);
+                            render();
+                            if (stay) maybeAutoUpdateCheck(true);
+                        })
                 .setNegativeButton(t("বাতিল", "Cancel"), null).show();
     }
-    void maybeAskNotifPermission() {
-        if (Build.VERSION.SDK_INT >= 33
+    boolean notifPermissionMissing() {
+        return Build.VERSION.SDK_INT >= 33
                 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                        != PackageManager.PERMISSION_GRANTED) {
-            new AlertDialog.Builder(this, dialogStyle())
-                    .setTitle(t("🔔 Notification চালু করুন", "🔔 Enable notifications"))
-                    .setMessage(t("বিল, Budget আর সারাংশের খবর জানাতে Notification permission লাগবে। পরের ধাপে ফোন জিজ্ঞেস করলে Allow চাপুন।",
-                            "Bill, budget and summary alerts need the Notification permission. Tap Allow on the next screen."))
-                    .setPositiveButton(t("ঠিক আছে, চালু করুন", "OK, enable"),
-                            (d, w) -> requestPermissions(
-                                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 8))
-                    .setNegativeButton(t("এখন না", "Not now"), null)
-                    .show();
+                        != PackageManager.PERMISSION_GRANTED;
+    }
+    void openNotificationSettings() {
+        try {
+            Intent i = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+            i.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            externalIntent = true;
+            startActivity(i);
+        } catch (Exception e) {
+            try {
+                externalIntent = true;
+                startActivity(new Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:" + getPackageName())));
+            } catch (Exception ignored) {}
         }
+    }
+    /** Ask for the notification permission, or open system settings
+     *  when it can no longer be asked for / the channel is blocked.
+     *  (The old flow only asked from reminder toggles, so update
+     *  notifications silently never arrived on Android 13+.) */
+    void requestNotifPermissionOrSettings() {
+        if (notifPermissionMissing()) {
+            boolean askedBefore =
+                    sp().getBoolean("notif_permission_requested", false);
+            if (askedBefore && Build.VERSION.SDK_INT >= 33
+                    && !shouldShowRequestPermissionRationale(
+                            Manifest.permission.POST_NOTIFICATIONS)) {
+                openNotificationSettings(); // permanently denied
+                return;
+            }
+            sp().edit().putBoolean("notif_permission_requested", true).apply();
+            requestPermissions(
+                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 8);
+        } else if (!UpdateChecker.notificationsAllowed(this)) {
+            openNotificationSettings(); // channel/app notifications off
+        }
+    }
+    void maybeAskNotifPermission() {
+        if (UpdateChecker.notificationsAllowed(this)) return;
+        new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("🔔 Notification চালু করুন", "🔔 Enable notifications"))
+                .setMessage(t("নতুন version, বিল, Budget আর সারাংশের খবর জানাতে Notification permission লাগবে। পরের ধাপে ফোন জিজ্ঞেস করলে Allow চাপুন।",
+                        "New-version, bill, budget and summary alerts need the Notification permission. Tap Allow on the next screen."))
+                .setPositiveButton(t("ঠিক আছে, চালু করুন", "OK, enable"),
+                        (d, w) -> requestNotifPermissionOrSettings())
+                .setNegativeButton(t("এখন না", "Not now"), null)
+                .show();
+    }
+    /** One contextual ask after entering the app (v2.7), only while
+     *  auto-check is ON and notifications cannot be shown. The
+     *  Settings App Update card keeps a permanent Turn-on button. */
+    void maybeAskUpdateNotifPermissionOnce() {
+        if (!resumed || !splashDone || !unlocked || introShowing
+                || updateSheetShowing) return;
+        if (!UpdateChecker.autoCheckOn(this)) return;
+        if (UpdateChecker.notificationsAllowed(this)) return;
+        if (sp().getBoolean("update_notif_prompt_v27", false)) return;
+        // A pending popup takes priority; ask on a later open.
+        if (UpdateChecker.shouldShowPendingPopup(this)) return;
+        sp().edit().putBoolean("update_notif_prompt_v27", true).apply();
+        maybeAskNotifPermission();
     }
 
     /** v1.9 truly delete all user data: every table, receipt/report/
@@ -9542,10 +9694,18 @@ public class MainActivity extends Activity {
     }
 
     // ---------- update ----------
-    void maybeAutoUpdateCheck() {
+    void maybeAutoUpdateCheck() { maybeAutoUpdateCheck(false); }
+    void maybeAutoUpdateCheck(boolean force) {
         try {
             UpdateChecker.scheduleBackground(this);
             if (!UpdateChecker.autoCheckOn(this)) return;
+            // Throttle only rapid re-opens; ETag + redirect fallback
+            // keep each check cheap. Manual check always runs.
+            long lastAttempt = sp().getLong("update_last_attempt", 0);
+            if (!force && System.currentTimeMillis() - lastAttempt < 20_000L) {
+                handler.postDelayed(() -> maybeShowUpdateSheet(false), 350);
+                return;
+            }
             UpdateChecker.check(this, (ok, tag, url, err) -> {
                 if (ok && UpdateChecker.isNewer(this, tag))
                     handler.post(() -> maybeShowUpdateSheet(false));
@@ -9553,6 +9713,7 @@ public class MainActivity extends Activity {
         } catch (Exception ignored) {}
     }
     void doUpdateCheck() {
+        updateDismissedVersion = "";
         toast(t("Update চেক করা হচ্ছে…", "Checking for updates…"));
         UpdateChecker.checkManual(this, (ok, newer, tag, url, err, message) ->
                 handler.post(() -> {
@@ -9567,10 +9728,14 @@ public class MainActivity extends Activity {
     }
     boolean updateSheetShowing = false;
     void maybeShowUpdateSheet(boolean explicitTap) {
-        if (updateSheetShowing || !splashDone || !unlocked) return;
+        if (updateSheetShowing || !splashDone || !unlocked || introShowing)
+            return;
         String pending = UpdateChecker.pendingVersion(this);
         if (pending.isEmpty() || !UpdateChecker.isNewer(this, pending)) return;
         if (!explicitTap && !UpdateChecker.shouldShowPendingPopup(this)) return;
+        // Later = not again in this foreground session; it returns
+        // on the next open / background return / notification tap.
+        if (!explicitTap && pending.equals(updateDismissedVersion)) return;
         showUpdateSheet(pending);
     }
     void showUpdateSheet(String version) {
@@ -9683,7 +9848,10 @@ public class MainActivity extends Activity {
                     });
         });
         dialog.setContentView(sheet);
-        dialog.setOnDismissListener(d -> updateSheetShowing = false);
+        dialog.setOnDismissListener(d -> {
+            updateSheetShowing = false;
+            updateDismissedVersion = version;
+        });
         android.view.Window win = dialog.getWindow();
         if (win != null) {
             win.setGravity(Gravity.BOTTOM);
@@ -9848,8 +10016,8 @@ public class MainActivity extends Activity {
                 t("Dark/Mid/Light/System, Accent Color (👑 সোনালি), Text Size, বাংলা/English, সংখ্যা ও তারিখের ধরন",
                         "Dark/Mid/Light/System, accent colour (👑 gold), text size, Bangla/English, number & date formats"), "settings");
         featureRow(c, "🔄", "App Update",
-                t("নতুন version নিজে থেকে notification ও popup-এ জানাবে, অ্যাপের ভেতরেই download",
-                        "New versions announced by notification & popup, in-app download"), "settings");
+                t("অ্যাপ খুললেই ও প্রায় প্রতি ১৫ মিনিটে নিজে থেকে খুঁজে notification ও popup-এ জানাবে, অ্যাপের ভেতরেই download",
+                        "Checks on open and about every 15 minutes; announced by notification & popup, in-app download"), "settings");
         featureRow(c, "❓", t("Help & Support", "Help & Support"),
                 t("প্রশ্নের উত্তর, Privacy Policy, Developer Info, Bug Report",
                         "FAQs, Privacy Policy, Developer Info, Bug Report"), "help");
@@ -10208,6 +10376,12 @@ public class MainActivity extends Activity {
                 if (r == PackageManager.PERMISSION_GRANTED) {
                     toast(t("✅ Notification চালু হয়েছে।", "✅ Notifications enabled."));
                     try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+                    try {
+                        UpdateChecker.scheduleBackground(this);
+                        UpdateChecker.notifyPendingIfNeeded(this);
+                    } catch (Exception ignored) {}
+                    maybeAutoUpdateCheck(true);
+                    render();
                 }
         }
     }

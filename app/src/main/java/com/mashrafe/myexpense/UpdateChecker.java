@@ -25,8 +25,9 @@ import java.net.URL;
 
 /**
  * Update system via GitHub Releases (Mashrafe0274/MyExpense).
- * - Background check about every 15 minutes (RTC_WAKEUP inexact alarm,
- *   battery-friendly), only while auto-check is ON.
+ * - Background check about every 15 minutes (one-shot RTC_WAKEUP alarm
+ *   re-armed by each receiver run; opening the app preserves the due
+ *   time instead of postponing it), only while auto-check is ON.
  *   No internet = silent, retry next cycle.
  * - New version: exactly one notification per version. The version is only
  *   marked as notified after the notification is actually posted; if the
@@ -133,9 +134,21 @@ public class UpdateChecker {
 
     public interface Callback{ void done(boolean ok,String latestTag,String url,String error); }
 
-    /** Raw "look automatically" toggle, ignoring Stay. */
+    /**
+     * Raw "look automatically" toggle, ignoring Stay. Default ON.
+     * v2.7 one-time migration: installs that somehow had auto-check
+     * OFF (the reported v2.4 state: no popup, no notification) are
+     * switched back ON once; the user can turn it OFF again in
+     * Settings and that later choice is respected.
+     */
     public static boolean autoUpdateOn(Context ctx){
-        return Prefs.sp(ctx).getBoolean("auto_update",true);
+        SharedPreferences sp=Prefs.sp(ctx);
+        if(!sp.getBoolean("update_auto_default_v27",false)){
+            sp.edit().putBoolean("auto_update",true)
+                    .putBoolean("update_auto_default_v27",true).commit();
+            return true;
+        }
+        return sp.getBoolean("auto_update",true);
     }
 
     /** Raw "Stay on this version" toggle. */
@@ -156,14 +169,17 @@ public class UpdateChecker {
      * it. Prefer this over writing "auto_update" directly.
      */
     public static void setAutoUpdate(Context ctx,boolean on){
-        Prefs.sp(ctx).edit().putBoolean("auto_update",on).apply();
-        scheduleBackground(ctx);
+        Prefs.sp(ctx).edit().putBoolean("auto_update",on)
+                .putBoolean("update_auto_default_v27",true).commit();
+        if(on&&!stayOn(ctx)) scheduleBackgroundSoon(ctx,60_000L);
+        else scheduleBackground(ctx); // cancels when OFF / Stay ON
     }
 
     /** Set the Stay toggle; reschedules/cancels the background check. */
     public static void setStay(Context ctx,boolean on){
-        Prefs.sp(ctx).edit().putBoolean("stay_current",on).apply();
-        scheduleBackground(ctx);
+        Prefs.sp(ctx).edit().putBoolean("stay_current",on).commit();
+        if(!on&&autoUpdateOn(ctx)) scheduleBackgroundSoon(ctx,60_000L);
+        else scheduleBackground(ctx); // cancels while Stay is ON
     }
 
     /** Stored pending (newer) version tag, or "" if none. */
@@ -325,20 +341,60 @@ public class UpdateChecker {
                 && isNewer(ctx,pendingVersion(ctx));
     }
 
-    /** Schedule/cancel the ~15-minute background check.
-     *  RTC_WAKEUP so the check still runs while the phone is asleep;
-     *  inexact so Android can batch it with other wakeups. */
-    public static void scheduleBackground(Context ctx){
-        refreshVersion(ctx);
+    private static PendingIntent backgroundPendingIntent(Context ctx){
+        Intent i=new Intent(ctx,UpdateAlarmReceiver.class);
+        return PendingIntent.getBroadcast(ctx,201,i,
+                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
+    }
+
+    private static void scheduleAt(Context ctx,long when){
         AlarmManager am=(AlarmManager)ctx.getSystemService(Context.ALARM_SERVICE);
         if(am==null) return;
-        Intent i=new Intent(ctx,UpdateAlarmReceiver.class);
-        PendingIntent pi=PendingIntent.getBroadcast(ctx,201,i,
-                PendingIntent.FLAG_UPDATE_CURRENT|PendingIntent.FLAG_IMMUTABLE);
-        if(!autoCheckOn(ctx)){ am.cancel(pi); return; }
-        am.setInexactRepeating(AlarmManager.RTC_WAKEUP,
-                System.currentTimeMillis()+AlarmManager.INTERVAL_FIFTEEN_MINUTES,
-                AlarmManager.INTERVAL_FIFTEEN_MINUTES,pi);
+        PendingIntent pi=backgroundPendingIntent(ctx);
+        if(!autoCheckOn(ctx)){
+            am.cancel(pi);
+            Prefs.sp(ctx).edit().remove("update_next_background_check").commit();
+            return;
+        }
+        long now=System.currentTimeMillis();
+        if(when<now+5_000L) when=now+5_000L;
+        // One-shot + allow-while-idle: far less likely to be deferred
+        // for hours than setInexactRepeating, and each receiver run
+        // re-arms the next cycle. Still inexact (no exact-alarm
+        // permission needed); Android may batch it a little.
+        am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP,when,pi);
+        Prefs.sp(ctx).edit().putLong("update_next_background_check",when).commit();
+    }
+
+    /**
+     * Schedule/cancel the ~15-minute background check. If a check is
+     * already due in the future, that due time is preserved and merely
+     * re-armed — the old code reset the repeating alarm to now+15min
+     * on every app open, so frequent opens postponed the background
+     * check indefinitely.
+     */
+    public static void scheduleBackground(Context ctx){
+        refreshVersion(ctx);
+        if(!autoCheckOn(ctx)){ scheduleAt(ctx,0); return; }
+        long now=System.currentTimeMillis();
+        long next=Prefs.sp(ctx).getLong("update_next_background_check",0);
+        if(next>now&&next<=now+20L*60_000L) scheduleAt(ctx,next);
+        else scheduleAt(ctx,now+AlarmManager.INTERVAL_FIFTEEN_MINUTES);
+    }
+
+    /** Schedule the next background check after a short delay
+     *  (boot / package replaced / auto-check just switched ON). */
+    public static void scheduleBackgroundSoon(Context ctx,long delayMs){
+        refreshVersion(ctx);
+        scheduleAt(ctx,System.currentTimeMillis()+Math.max(5_000L,delayMs));
+    }
+
+    /** Receiver entry point: arm the following cycle (~15 min)
+     *  before running this cycle's check, so the chain survives. */
+    public static void scheduleNextBackground(Context ctx){
+        refreshVersion(ctx);
+        scheduleAt(ctx,System.currentTimeMillis()
+                +AlarmManager.INTERVAL_FIFTEEN_MINUTES);
     }
 
     /** True if this app may ask the system to install packages
@@ -367,7 +423,18 @@ public class UpdateChecker {
             return false;
         NotificationManager nm=(NotificationManager)
                 ctx.getSystemService(Context.NOTIFICATION_SERVICE);
-        return nm!=null&&nm.areNotificationsEnabled();
+        if(nm==null||!nm.areNotificationsEnabled()) return false;
+        NotificationChannel ch=nm.getNotificationChannel(CH_UPDATE);
+        return ch==null
+                ||ch.getImportance()!=NotificationManager.IMPORTANCE_NONE;
+    }
+
+    /** Post the one-per-version notification for a stored pending
+     *  update, e.g. right after the user grants notification
+     *  permission. No-op when nothing newer is pending. */
+    public static void notifyPendingIfNeeded(Context ctx){
+        String pending=pendingVersion(ctx);
+        if(!pending.isEmpty()&&isNewer(ctx,pending)) notifyOnce(ctx,pending);
     }
 
     /**
@@ -386,9 +453,11 @@ public class UpdateChecker {
     /**
      * Manual check: always reports a result/message through the
      * callback (exactly once, background thread), even with Stay ON
-     * or auto-check OFF. Never posts a system notification and never
-     * relies on the automatic popup; the caller shows {@code message}
-     * (and may open the update sheet itself when {@code newer}).
+     * or auto-check OFF. It does not rely on the automatic popup;
+     * the caller shows {@code message} (and may open the update
+     * sheet itself when {@code newer}). A system notification is
+     * posted only when auto-check is ON and Stay is OFF, exactly
+     * once per version, so it is still there after tapping Later.
      * The pending version/changelog are still stored, so the sheet
      * and a later retry work.
      */
@@ -399,8 +468,19 @@ public class UpdateChecker {
             String message;
             boolean bn=Prefs.bn(app);
             if(!ok){
-                message=bn?"Update চেক করা যায়নি। Internet চালু আছে কিনা দেখে আবার চেষ্টা করুন।"
-                        :"Could not check for updates. Check your internet and try again.";
+                String detail=err==null?"":err.trim();
+                if(detail.length()>140) detail=detail.substring(0,140);
+                boolean limited=detail.contains("HTTP 403")
+                        ||detail.contains("HTTP 429");
+                if(limited)
+                    message=bn?"GitHub এই মুহূর্তে Update চেক সীমিত করেছে (rate limit), বিকল্প পথেও পাওয়া যায়নি। কিছুক্ষণ পরে আবার চেষ্টা করুন।"
+                            +" ("+detail+")"
+                            :"GitHub is rate-limiting update checks right now and the fallback path also failed. Try again in a little while. ("+detail+")";
+                else
+                    message=bn?"Update চেক করা যায়নি — GitHub-এ পৌঁছানো যায়নি। Internet চালু আছে কিনা দেখে আবার চেষ্টা করুন।"
+                            +(detail.isEmpty()?"":" ("+detail+")")
+                            :"Could not check for updates — GitHub could not be reached. Check your internet and try again."
+                            +(detail.isEmpty()?"":" ("+detail+")");
             }else if(newer&&stayOn(app)){
                 message=bn?"নতুন version "+tag+" এসেছে, কিন্তু \"Stay\" চালু থাকায় Update-এর খবর দেখানো হচ্ছে না। চাইলে Stay বন্ধ করে Update করুন।"
                         :"Version "+tag+" is available, but Stay is ON so update alerts are off. Turn Stay off to update.";
@@ -432,86 +512,258 @@ public class UpdateChecker {
         checkInternal(ctx,false,cb);
     }
 
+    // Concurrent checks (app-open + background alarm + manual tap)
+    // are de-duplicated into one network fetch; every queued callback
+    // still fires exactly once.
+    private static boolean checkInFlight=false;
+    private static final java.util.List<Callback> queuedCallbacks=
+            new java.util.ArrayList<>();
+
     private static void checkInternal(Context ctx,final boolean manual,
                                       Callback cb){
         final Context app=ctx.getApplicationContext();
         refreshVersion(app);
+        synchronized(UpdateChecker.class){
+            if(checkInFlight){
+                if(cb!=null) queuedCallbacks.add(cb);
+                return;
+            }
+            checkInFlight=true;
+            if(cb!=null) queuedCallbacks.add(cb);
+        }
         new Thread(()->{
-            HttpURLConnection con=null;
+            boolean ok=false; String tag=null,url=null,error=null;
             try{
-                URL u=new URL("https://api.github.com/repos/"+GITHUB_OWNER+"/"+GITHUB_REPO+"/releases/latest");
-                con=(HttpURLConnection)u.openConnection();
-                con.setConnectTimeout(10000); con.setReadTimeout(10000);
-                con.setUseCaches(false);
-                con.setRequestProperty("Cache-Control","no-cache");
-                con.setRequestProperty("Accept","application/vnd.github+json");
-                con.setRequestProperty("User-Agent","MyExpense/"+currentVersion(app));
-                int code=con.getResponseCode();
-                if(code!=200){ if(cb!=null) cb.done(false,null,null,"HTTP "+code); return; }
-                StringBuilder sb=new StringBuilder();
-                try(BufferedReader br=new BufferedReader(
-                        new InputStreamReader(con.getInputStream(),"UTF-8"))){
-                    String line;
-                    while((line=br.readLine())!=null) sb.append(line);
-                }
-                JSONObject o=new JSONObject(sb.toString());
-                String tag=o.optString("tag_name","");
-                String url=o.optString("html_url","");
-                String body=o.optString("body","");
-                String apkUrl=""; long apkSize=0; String apkDigest="";
-                JSONArray assets=o.optJSONArray("assets");
-                if(assets!=null){
-                    // Prefer the exact expected APK name over any .apk.
-                    for(int pass=0;pass<2&&apkUrl.isEmpty();pass++)
-                    for(int i=0;i<assets.length();i++){
-                        JSONObject a=assets.getJSONObject(i);
-                        String assetName=a.optString("name","");
-                        boolean match=pass==0
-                                ? assetName.equals("MyExpense.apk")
-                                : assetName.toLowerCase().endsWith(".apk");
-                        if(match){
-                            apkUrl=a.optString("browser_download_url","");
-                            // Expected size + SHA-256 digest from GitHub, so a
-                            // corrupted/truncated download is detected exactly
-                            // instead of failing later as "invalid/corrupt".
-                            apkSize=a.optLong("size",0);
-                            apkDigest=a.optString("digest","");
-                            break;
-                        }
-                    }
-                }
+                Prefs.sp(app).edit()
+                        .putLong("update_last_attempt",System.currentTimeMillis())
+                        .commit();
+                FetchResult r=fetchLatest(app,manual);
+                tag=r.tag; url=r.url;
                 boolean newer=isNewer(app,tag);
                 SharedPreferences.Editor ed=Prefs.sp(app).edit()
                         .putLong("update_last_check",System.currentTimeMillis())
                         .putString("update_latest",tag)
-                        .putString("update_url",url);
+                        .putString("update_url",url)
+                        .remove("update_last_error")
+                        .remove("update_last_error_time");
+                if(r.etag!=null) ed.putString("update_etag",r.etag);
                 if(newer){
                     ed.putString("pending_version",tag)
-                      .putString("pending_changelog",body)
-                      .putString("pending_apk_url",apkUrl)
-                      .putLong("pending_apk_size",apkSize)
-                      .putString("pending_apk_digest",apkDigest)
+                      .putString("pending_changelog",r.body)
+                      .putString("pending_apk_url",r.apkUrl)
+                      .putLong("pending_apk_size",r.apkSize)
+                      .putString("pending_apk_digest",r.apkDigest)
                       .putString("pending_release_url",url);
                 }else{
                     ed.remove("pending_version").remove("pending_changelog")
                       .remove("pending_apk_url").remove("pending_release_url")
                       .remove("pending_apk_size").remove("pending_apk_digest");
                 }
-                ed.apply();
-                // Manual checks report via their callback message and
-                // must not also fire a system notification (e.g. with
-                // Stay ON). Automatic checks notify only while
-                // auto-check is still ON at this moment (the user may
-                // have toggled it OFF / Stay ON during the fetch).
-                if(newer&&!manual&&autoCheckOn(app)) notifyOnce(app,tag);
-                if(cb!=null) cb.done(true,tag,url,null);
+                // commit(), not apply(): a background process may be
+                // killed right after the alarm; the pending version
+                // and notification markers must already be on disk.
+                ed.commit();
+                // One notification per version whenever auto-check is
+                // ON (manual taps included, so it survives Later);
+                // never with auto-check OFF / Stay ON. Also runs on
+                // an ETag-304 / fallback result, so granting the
+                // notification permission later still produces it.
+                if(newer&&autoCheckOn(app)) notifyOnce(app,tag);
+                ok=true;
             }catch(Exception e){
-                // No internet etc: stay silent, retry next cycle.
-                if(cb!=null) cb.done(false,null,null,e.getMessage());
-            }finally{
-                if(con!=null) con.disconnect();
+                error=describeError(e);
+                try{
+                    Prefs.sp(app).edit()
+                            .putString("update_last_error",error)
+                            .putLong("update_last_error_time",
+                                    System.currentTimeMillis())
+                            .commit();
+                }catch(Exception ignored){}
+            }
+            java.util.List<Callback> callbacks;
+            synchronized(UpdateChecker.class){
+                callbacks=new java.util.ArrayList<>(queuedCallbacks);
+                queuedCallbacks.clear();
+                checkInFlight=false;
+            }
+            for(Callback c:callbacks){
+                try{ c.done(ok,tag,url,error); }catch(Exception ignored){}
             }
         }).start();
+    }
+
+    private static String describeError(Exception e){
+        String m=e==null?null:e.getMessage();
+        if(m!=null&&!m.trim().isEmpty()) return m.trim();
+        return e==null?"unknown error":e.getClass().getSimpleName();
+    }
+
+    private static final class FetchResult{
+        String tag="",url="",body="",apkUrl="",apkDigest="",etag=null;
+        long apkSize=0;
+    }
+
+    /**
+     * Latest release via the GitHub API, with two safety nets the old
+     * code lacked (the reported failure: manual check on v2.4 said
+     * "no internet" while releases existed):
+     * 1. ETag conditional request — an unchanged release answers 304
+     *    and does not burn the unauthenticated 60/hour API quota, so
+     *    checking on every app open stays cheap.
+     * 2. If the API fails anyway (403/429 rate limit on a shared
+     *    mobile IP, 5xx, network error), fall back to the plain
+     *    github.com "releases/latest" redirect, which is not API
+     *    rate-limited, and build the APK URL from the tag.
+     * Manual checks get one extra full retry.
+     */
+    private static FetchResult fetchLatest(Context app,boolean manual)
+            throws Exception{
+        Exception last=null;
+        int attempts=manual?2:1;
+        for(int attempt=1;attempt<=attempts;attempt++){
+            try{
+                return fetchViaApi(app);
+            }catch(Exception apiError){
+                last=apiError;
+                try{
+                    return fetchViaRedirect(app);
+                }catch(Exception fallbackError){
+                    last=new Exception(describeError(apiError)
+                            +" | fallback: "+describeError(fallbackError));
+                }
+            }
+            if(attempt<attempts){
+                try{ Thread.sleep(1200L); }
+                catch(InterruptedException ie){
+                    Thread.currentThread().interrupt();
+                    break;
+                }
+            }
+        }
+        throw last==null?new Exception("update check failed"):last;
+    }
+
+    private static FetchResult fetchViaApi(Context app) throws Exception{
+        HttpURLConnection con=null;
+        try{
+            URL u=new URL("https://api.github.com/repos/"+GITHUB_OWNER
+                    +"/"+GITHUB_REPO+"/releases/latest");
+            con=(HttpURLConnection)u.openConnection();
+            con.setConnectTimeout(6000); con.setReadTimeout(6000);
+            con.setUseCaches(false);
+            con.setRequestProperty("Accept","application/vnd.github+json");
+            con.setRequestProperty("X-GitHub-Api-Version","2022-11-28");
+            con.setRequestProperty("User-Agent",
+                    "MyExpense/"+currentVersion(app));
+            String etag=Prefs.sp(app).getString("update_etag","");
+            if(etag!=null&&!etag.isEmpty())
+                con.setRequestProperty("If-None-Match",etag);
+            int code=con.getResponseCode();
+            if(code==304){
+                String tag=Prefs.sp(app).getString("update_latest","");
+                if(tag==null||tag.isEmpty())
+                    throw new Exception("HTTP 304 without a cached release");
+                FetchResult r=new FetchResult();
+                r.tag=tag;
+                r.url=Prefs.sp(app).getString("update_url","");
+                if(r.url==null||r.url.isEmpty())
+                    r.url="https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
+                            +"/releases/tag/"+Uri.encode(tag);
+                fillFromPending(app,r);
+                return r;
+            }
+            if(code!=200){
+                String remaining=con.getHeaderField("X-RateLimit-Remaining");
+                throw new Exception("HTTP "+code
+                        +(remaining!=null?" (rate remaining "+remaining+")":""));
+            }
+            StringBuilder sb=new StringBuilder();
+            try(BufferedReader br=new BufferedReader(
+                    new InputStreamReader(con.getInputStream(),"UTF-8"))){
+                String line;
+                while((line=br.readLine())!=null) sb.append(line);
+            }
+            JSONObject o=new JSONObject(sb.toString());
+            FetchResult r=new FetchResult();
+            r.tag=o.optString("tag_name","");
+            if(r.tag.isEmpty()) throw new Exception("release has no tag");
+            r.url=o.optString("html_url","");
+            r.body=o.optString("body","");
+            r.etag=con.getHeaderField("ETag");
+            JSONArray assets=o.optJSONArray("assets");
+            if(assets!=null){
+                // Prefer the exact expected APK name over any .apk.
+                for(int pass=0;pass<2&&r.apkUrl.isEmpty();pass++)
+                for(int i=0;i<assets.length();i++){
+                    JSONObject a=assets.getJSONObject(i);
+                    String assetName=a.optString("name","");
+                    boolean match=pass==0
+                            ? assetName.equals("MyExpense.apk")
+                            : assetName.toLowerCase().endsWith(".apk");
+                    if(match){
+                        r.apkUrl=a.optString("browser_download_url","");
+                        r.apkSize=a.optLong("size",0);
+                        r.apkDigest=a.optString("digest","");
+                        break;
+                    }
+                }
+            }
+            if(r.apkUrl.isEmpty()) r.apkUrl=constructedApkUrl(r.tag);
+            return r;
+        }finally{
+            if(con!=null) con.disconnect();
+        }
+    }
+
+    /** Non-API fallback: HEAD github.com/.../releases/latest and
+     *  read the tag out of the redirect Location. */
+    private static FetchResult fetchViaRedirect(Context app) throws Exception{
+        HttpURLConnection con=null;
+        try{
+            URL u=new URL("https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
+                    +"/releases/latest");
+            con=(HttpURLConnection)u.openConnection();
+            con.setRequestMethod("HEAD");
+            con.setInstanceFollowRedirects(false);
+            con.setConnectTimeout(6000); con.setReadTimeout(6000);
+            con.setUseCaches(false);
+            con.setRequestProperty("User-Agent",
+                    "MyExpense/"+currentVersion(app));
+            int code=con.getResponseCode();
+            String location=con.getHeaderField("Location");
+            if(location==null||location.isEmpty())
+                throw new Exception("HTTP "+code+" without redirect");
+            java.util.regex.Matcher m=java.util.regex.Pattern
+                    .compile("/releases/tag/([^/?#]+)").matcher(location);
+            if(!m.find())
+                throw new Exception("HTTP "+code+" unexpected redirect");
+            FetchResult r=new FetchResult();
+            r.tag=java.net.URLDecoder.decode(m.group(1),"UTF-8");
+            r.url="https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
+                    +"/releases/tag/"+Uri.encode(r.tag);
+            r.apkUrl=constructedApkUrl(r.tag);
+            fillFromPending(app,r);
+            return r;
+        }finally{
+            if(con!=null) con.disconnect();
+        }
+    }
+
+    private static String constructedApkUrl(String tag){
+        return "https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
+                +"/releases/download/"+Uri.encode(tag)+"/MyExpense.apk";
+    }
+
+    /** For 304/fallback results: keep the changelog and APK
+     *  size/digest already stored for this same pending tag. */
+    private static void fillFromPending(Context app,FetchResult r){
+        if(!r.tag.equals(pendingVersion(app))) return;
+        if(r.body.isEmpty()) r.body=pendingChangelog(app);
+        String storedUrl=pendingApkUrl(app);
+        if(!storedUrl.isEmpty()) r.apkUrl=storedUrl;
+        r.apkSize=Prefs.sp(app).getLong("pending_apk_size",0);
+        String digest=Prefs.sp(app).getString("pending_apk_digest","");
+        r.apkDigest=digest==null?"":digest;
     }
 
     /**
@@ -535,7 +787,7 @@ public class UpdateChecker {
                 Db.get(ctx).addNotif(
                         bn?"🆕 নতুন Version এসেছে: "+tag:"🆕 New version available: "+tag,
                         bn?"অ্যাপ খুললেই কী কী নতুন এসেছে দেখতে পাবেন।":"Open the app to see what's new.");
-                sp.edit().putString("update_notif_logged_version",tag).apply();
+                sp.edit().putString("update_notif_logged_version",tag).commit();
             }catch(Exception ignored){}
         }
         if(!notificationsAllowed(ctx)) return; // not marked; retry next cycle
@@ -560,9 +812,11 @@ public class UpdateChecker {
                     .setContentTitle(bn?"🆕 My Expense "+tag+" এসেছে"
                             :"🆕 My Expense "+tag+" is available")
                     .setContentText(bn?"অ্যাপ খুলে Update করুন।":"Open the app to update.")
+                    .setCategory(Notification.CATEGORY_STATUS)
+                    .setVisibility(Notification.VISIBILITY_PUBLIC)
                     .setContentIntent(pi).setAutoCancel(true).build());
             // Posted successfully — only now mark this version as notified.
-            sp.edit().putString("notified_version",tag).apply();
+            sp.edit().putString("notified_version",tag).commit();
         }catch(Exception ignored){
             // Not marked; the next background cycle will try again.
         }
