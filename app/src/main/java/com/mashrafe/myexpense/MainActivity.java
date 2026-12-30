@@ -197,6 +197,7 @@ public class MainActivity extends Activity {
         @Override protected void onDraw(Canvas c) {
             drawVerifiedSeal(c, getWidth() / 2f, getHeight() / 2f,
                     Math.min(getWidth(), getHeight()) / 2f - dp(3), key);
+            if (animOn() && isShown()) postInvalidateDelayed(60);
         }
     }
     /** Colour picker for the Verified tick/seal. Premium only: free
@@ -8583,6 +8584,8 @@ public class MainActivity extends Activity {
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             drawMemberCard(c, getWidth(), getHeight(), cardFlipped);
+            // gentle Gold/Verified shine keeps moving on the card
+            if (animOn() && isGold() && isShown()) postInvalidateDelayed(60);
         }
     }
     void flipMemberCard(View card) {
@@ -8605,8 +8608,13 @@ public class MainActivity extends Activity {
     // clean gold pill, flat crown mark, one hairline rim, bold dark
     // lettering and a mini verified rosette — no sparkles or texture,
     // so it stays sharp at every size. phase 0..1 = light sweep.
+    /** Shared 0..1 phase for the gentle badge shine/spin (v3.4).
+     *  Frozen mid-shine when the Animation setting is off. */
+    float badgePhase() {
+        return animOn() ? (System.currentTimeMillis() % 4200L) / 4200f : 0.35f;
+    }
     void drawGoldBadge(Canvas c, RectF r, String label) {
-        drawGoldBadge(c, r, label, 0.35f);
+        drawGoldBadge(c, r, label, badgePhase());
     }
     void drawGoldBadge(Canvas c, RectF r, String label, float phase) {
         float u = r.height() / 30f;
@@ -8694,8 +8702,27 @@ public class MainActivity extends Activity {
         p.setColor(Color.parseColor("#3A2200"));
         c.drawText(label, r.left + 33.5f * u, r.centerY() + 4.9f * u, p);
         p.setLetterSpacing(0f);
-        // mini verified rosette at the right end
-        drawVerifiedSeal(c, r.right - 10.5f * u, r.centerY(), 6.4f * u, "gold");
+        // two tiny twinkling sparkles riding the light sweep
+        for (int i = 0; i < 2; i++) {
+            float ph = (phase + i * 0.5f) % 1f;
+            float sx = r.left + r.width() * (0.18f + 0.64f * ph);
+            float sy = r.top + r.height() * (i == 0 ? 0.24f : 0.76f);
+            float tw = (float) Math.sin(ph * Math.PI);
+            float sr = 3.4f * u * tw;
+            if (sr > 0.4f) {
+                p.setColor(Color.argb((int) (200 * tw), 255, 255, 240));
+                android.graphics.Path star = new android.graphics.Path();
+                star.moveTo(sx, sy - sr);
+                star.quadTo(sx, sy, sx + sr, sy);
+                star.quadTo(sx, sy, sx, sy + sr);
+                star.quadTo(sx, sy, sx - sr, sy);
+                star.quadTo(sx, sy, sx, sy - sr);
+                star.close();
+                c.drawPath(star, p);
+            }
+        }
+        // mini verified rosette at the right end (spins with the shine)
+        drawVerifiedSeal(c, r.right - 10.5f * u, r.centerY(), 6.4f * u, "gold", phase);
     }
     // Elegant platinum Member badge for normal users — same clean
     // vector layout as Gold, without the premium gold extras.
@@ -8824,8 +8851,7 @@ public class MainActivity extends Activity {
         }
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
-            float phase = animOn()
-                    ? (System.currentTimeMillis() % 3600L) / 3600f : 0.35f;
+            float phase = badgePhase();
             drawGoldBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3),
                     label, phase);
             if (animOn() && isShown()) postInvalidateDelayed(60);
@@ -8838,14 +8864,22 @@ public class MainActivity extends Activity {
         drawVerifiedSeal(c, cx, cy, r, verifiedColorKey());
     }
     void drawVerifiedSeal(Canvas c, float cx, float cy, float r, String colorKey) {
+        drawVerifiedSeal(c, cx, cy, r, colorKey, badgePhase());
+    }
+    void drawVerifiedSeal(Canvas c, float cx, float cy, float r,
+            String colorKey, float phase) {
         String[] pal = verifiedPalette(colorKey);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         // smooth rosette: radius modulated by cos(12θ), densely sampled
         android.graphics.Path seal = new android.graphics.Path();
         int steps = 180;
+        // gentle spin: the rosette bumps rotate one full bump period
+        // per cycle, so the loop is seamless; the tick stays upright
+        double spin = phase * 2 * Math.PI / 12;
         for (int i = 0; i <= steps; i++) {
             double ang = 2 * Math.PI * i / steps - Math.PI / 2;
-            float rad = r * (0.925f + 0.075f * (float) Math.cos(12 * (ang + Math.PI / 2)));
+            float rad = r * (0.925f + 0.075f
+                    * (float) Math.cos(12 * (ang + Math.PI / 2 - spin)));
             float x = cx + (float) Math.cos(ang) * rad;
             float y = cy + (float) Math.sin(ang) * rad;
             if (i == 0) seal.moveTo(x, y); else seal.lineTo(x, y);
@@ -8870,17 +8904,34 @@ public class MainActivity extends Activity {
                 android.graphics.Shader.TileMode.CLAMP));
         c.drawPath(seal, p);
         p.setShader(null);
-        // glossy highlight, clipped to the seal
+        // glossy highlight slowly orbiting inside the seal (shine)
+        double ga = phase * 2 * Math.PI - Math.PI * 0.75;
+        float gx = cx + (float) Math.cos(ga) * r * 0.38f;
+        float gy = cy + (float) Math.sin(ga) * r * 0.38f;
         c.save();
         c.clipPath(seal);
-        p.setShader(new android.graphics.LinearGradient(cx, cy - r, cx, cy + r * 0.25f,
-                new int[]{Color.argb(130, 255, 255, 255),
+        p.setShader(new android.graphics.RadialGradient(gx, gy, r * 0.95f,
+                new int[]{Color.argb(150, 255, 255, 255),
                         Color.argb(0, 255, 255, 255)},
                 null, android.graphics.Shader.TileMode.CLAMP));
-        c.drawOval(new RectF(cx - r * 0.85f, cy - r * 1.05f,
-                cx + r * 0.55f, cy + r * 0.15f), p);
+        c.drawCircle(gx, gy, r * 0.95f, p);
         p.setShader(null);
         c.restore();
+        // tiny sparkle travelling around the rim
+        double sa = phase * 2 * Math.PI + Math.PI * 0.3;
+        float sx = cx + (float) Math.cos(sa) * r * 0.92f;
+        float sy = cy + (float) Math.sin(sa) * r * 0.92f;
+        float sr = r * 0.20f
+                * (0.55f + 0.45f * (float) Math.sin(phase * 4 * Math.PI));
+        p.setColor(Color.argb(215, 255, 255, 245));
+        android.graphics.Path spark = new android.graphics.Path();
+        spark.moveTo(sx, sy - sr);
+        spark.quadTo(sx, sy, sx + sr, sy);
+        spark.quadTo(sx, sy, sx, sy + sr);
+        spark.quadTo(sx, sy, sx - sr, sy);
+        spark.quadTo(sx, sy, sx, sy - sr);
+        spark.close();
+        c.drawPath(spark, p);
         // white hairline edge: crisp on Dark, Mid and Light alike
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(Math.max(0.8f, r * 0.05f));
@@ -8941,6 +8992,19 @@ public class MainActivity extends Activity {
                 + t("সুবিধা দেখতে চাপ দিন", "tap to see benefits"));
         v.setClickable(true);
         v.setOnClickListener(x -> goldBenefitsDialog());
+        // keep the seal's shine/spin moving while the name is on
+        // screen; stops by itself when detached or Animation is off
+        if (v.getTag() == null) {
+            v.setTag("seal-anim");
+            Runnable tick = new Runnable() {
+                @Override public void run() {
+                    if (!v.isAttachedToWindow()) { v.setTag(null); return; }
+                    if (animOn() && v.isShown()) v.invalidate();
+                    v.postDelayed(this, 60);
+                }
+            };
+            v.postDelayed(tick, 60);
+        }
     }
     void drawMemberCard(Canvas c, float w, float h, boolean back) {
         float u = w / 360f; // design units
@@ -11574,8 +11638,8 @@ public class MainActivity extends Activity {
                 t("Balance যোগ আর হিসাব যোগ — দুই জায়গাতেই সব অপশন: মোবাইল ব্যাংকিং ১০টি (বিকাশ, নগদ, রকেট, উপায়, শিওরক্যাশ…), বাংলাদেশের সব ৫৯ ব্যাংক, ডিজিটাল এক্সচেঞ্জ/ক্রিপ্টো ১০টি, ওয়ালেট ৭টি (Payoneer, Wise, PayPal…), নগদ, কার্ড ও Custom — বাংলা/English খোঁজা যায়",
                         "Add Balance and Add Entry both show every option: 10 mobile banking (bKash, Nagad, Rocket, Upay, SureCash…), all 59 Bangladesh banks, 10 digital exchanges/crypto, 7 wallets (Payoneer, Wise, PayPal…), cash, card & custom — Bangla/English search"), "add");
         featureRow(c, "👑", t("Verified / Gold badge-এ চাপ দিন", "Tap the Verified / Gold badge"),
-                t("Profile-এ নামের পাশের Verified seal বা সোনালি Gold Member badge-এ চাপ দিলেই সব premium সুবিধার তালিকা খুলবে",
-                        "Tap the Verified seal beside your name or the ultra-shiny Gold Member badge with a light sweep in Profile to see every premium benefit"), "gold");
+                t("Profile-এ নামের পাশের ঘূর্ণায়মান ঝকঝকে Verified seal বা সোনালি Gold Member badge-এ চাপ দিলেই সব premium সুবিধার তালিকা খুলবে (badge-এর shine/spin Animation setting থেকে বন্ধ করা যায়)",
+                        "Tap the gently spinning shiny Verified seal beside your name or the Gold Member badge in Profile to see every premium benefit (badge shine/spin follows the Animation setting)"), "gold");
         featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
                 t("নিজের মতো আইকন আর রং দিয়ে সাজান, Other বাছলে নতুন খাত তৈরি হয়",
                         "Your own icons and colours; Other creates a new category"), "categories");
