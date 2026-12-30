@@ -47,6 +47,8 @@ public class Db {
     public static class Account{
         public long id; public String name="",type="cash",currency="BDT";
         public double opening;
+        public String cardType="",branch="";
+        public int color,pinned,hidden;
     }
     public static class Category{
         public long id; public String name="",icon="📦",type=TYPE_EXPENSE;
@@ -89,10 +91,11 @@ public class Db {
     private SQLiteDatabase db(){ return helper.getWritableDatabase(); }
 
     private static class Helper extends SQLiteOpenHelper{
-        Helper(Context c){ super(c,"myexpense.db",null,1); }
+        Helper(Context c){ super(c,"myexpense.db",null,2); }
         @Override public void onCreate(SQLiteDatabase d){
             d.execSQL("CREATE TABLE accounts(id INTEGER PRIMARY KEY AUTOINCREMENT,"
-                    +"name TEXT,type TEXT,currency TEXT,opening REAL)");
+                    +"name TEXT,type TEXT,currency TEXT,opening REAL,"
+                    +"card_type TEXT,branch TEXT,color INTEGER,pinned INTEGER,hidden INTEGER)");
             d.execSQL("CREATE TABLE categories(id INTEGER PRIMARY KEY AUTOINCREMENT,"
                     +"name TEXT,icon TEXT,type TEXT,color INTEGER)");
             d.execSQL("CREATE TABLE txns(id INTEGER PRIMARY KEY AUTOINCREMENT,"
@@ -116,7 +119,14 @@ public class Db {
             seedCategories(d);
         }
         @Override public void onUpgrade(SQLiteDatabase d,int oldV,int newV){
-            // v1: nothing yet. Future versions migrate here, never drop data.
+            if(oldV<2){
+                String[] cols={"card_type TEXT","branch TEXT","color INTEGER DEFAULT 0",
+                        "pinned INTEGER DEFAULT 0","hidden INTEGER DEFAULT 0"};
+                for(String col:cols){
+                    try{ d.execSQL("ALTER TABLE accounts ADD COLUMN "+col); }
+                    catch(Exception ignored){}
+                }
+            }
         }
     }
 
@@ -185,15 +195,21 @@ public class Db {
         v.put("name",nz(a.name)); v.put("type",nz(a.type,"cash"));
         v.put("currency",nz(a.currency,"BDT").toUpperCase(java.util.Locale.US));
         v.put("opening",a.opening);
+        v.put("card_type",nz(a.cardType)); v.put("branch",nz(a.branch));
+        v.put("color",a.color); v.put("pinned",a.pinned); v.put("hidden",a.hidden);
         return v;
     }
     private static Account readAccount(Cursor c){
         Account a=new Account();
         a.id=c.getLong(0); a.name=nz(c.getString(1)); a.type=nz(c.getString(2),"cash");
         a.currency=nz(c.getString(3),"BDT"); a.opening=c.getDouble(4);
+        if(c.getColumnCount()>5){
+            a.cardType=nz(c.getString(5)); a.branch=nz(c.getString(6));
+            a.color=c.getInt(7); a.pinned=c.getInt(8); a.hidden=c.getInt(9);
+        }
         return a;
     }
-    private static final String ACCT_COLS="id,name,type,currency,opening";
+    private static final String ACCT_COLS="id,name,type,currency,opening,card_type,branch,color,pinned,hidden";
     public synchronized long addAccount(Account a){
         a.id=db().insert("accounts",null,values(a)); return a.id;
     }
@@ -213,7 +229,7 @@ public class Db {
     }
     public synchronized List<Account> listAccounts(){
         List<Account> out=new ArrayList<>();
-        try(Cursor c=db().rawQuery("SELECT "+ACCT_COLS+" FROM accounts ORDER BY id",null)){
+        try(Cursor c=db().rawQuery("SELECT "+ACCT_COLS+" FROM accounts ORDER BY pinned DESC,id",null)){
             while(c.moveToNext()) out.add(readAccount(c));
         }
         return out;
@@ -699,6 +715,8 @@ public class Db {
                 JSONObject o=new JSONObject();
                 o.put("id",a.id); o.put("name",a.name); o.put("type",a.type);
                 o.put("currency",a.currency); o.put("opening",a.opening);
+                o.put("cardType",a.cardType); o.put("branch",a.branch);
+                o.put("color",a.color); o.put("pinned",a.pinned); o.put("hidden",a.hidden);
                 arr.put(o);
             }
             root.put("accounts",arr);
@@ -801,6 +819,9 @@ public class Db {
                 a.name=o.optString("name",""); a.type=o.optString("type","cash");
                 a.currency=o.optString("currency","BDT");
                 a.opening=o.optDouble("opening",0);
+                a.cardType=o.optString("cardType",""); a.branch=o.optString("branch","");
+                a.color=o.optInt("color",0); a.pinned=o.optInt("pinned",0);
+                a.hidden=o.optInt("hidden",0);
                 ContentValues v=values(a);
                 if(o.optLong("id",0)>0) v.put("id",o.optLong("id"));
                 d.insertOrThrow("accounts",null,v);

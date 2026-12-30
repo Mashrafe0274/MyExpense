@@ -131,7 +131,7 @@ public class MainActivity extends Activity {
     // Add/Edit transaction draft
     long editTxnId = 0;
     String fType = "expense", fExpr = "", fDate = "", fNote = "", fMember = "";
-    String fCurrency = "BDT", fRate = "", fReceipt = "";
+    String fCurrency = "BDT", fRate = "", fReceipt = "", fCustomCategory = "";
     long fCategoryId = 0, fAccountId = 0, fToAccountId = 0;
     boolean fLoaded = false;
 
@@ -167,7 +167,9 @@ public class MainActivity extends Activity {
         int sec = sp().getInt("lock_after_sec", 60);
         if (sec == 0) return t("সঙ্গে সঙ্গে", "Immediately");
         if (sec < 60) return bnNum(String.valueOf(sec)) + t(" সেকেন্ড", " sec");
-        return bnNum(String.valueOf(sec / 60)) + t(" মিনিট", " min");
+        if (sec % 60 == 0) return bnNum(String.valueOf(sec / 60)) + t(" মিনিট", " min");
+        return bnNum(String.valueOf(sec / 60)) + t(" মিনিট ", " min ")
+                + bnNum(String.valueOf(sec % 60)) + t(" সেকেন্ড", " sec");
     }
     int iconBg() { return Color.parseColor(themeDark ? "#0E4530" : "#F3E5BE"); }
 
@@ -1550,8 +1552,32 @@ public class MainActivity extends Activity {
         return c != null && c.color != 0 ? c.color : fallback;
     }
     double txnBdt(Db.Txn tx) { return Db.bdtValue(tx); }
+    boolean isOtherCategory(Db.Category c) {
+        if (c == null || c.name == null) return false;
+        String n = c.name.trim();
+        return n.equals("অন্যান্য") || n.equals("অন্যান্য আয়")
+                || n.equalsIgnoreCase("Other") || n.equalsIgnoreCase("Other Income");
+    }
+    /** 'Other' + custom name -> find or create that category, return its id. */
+    long resolveCustomCategory(String name, String type) {
+        String n = name == null ? "" : name.trim();
+        if (n.isEmpty()) return 0;
+        for (Db.Category c : db().listCategories(type))
+            if (c.name != null && c.name.trim().equalsIgnoreCase(n)) return c.id;
+        Db.Category cat = new Db.Category();
+        cat.name = n;
+        cat.icon = "income".equals(type) ? "💰" : "📦";
+        cat.type = type;
+        cat.color = 0xFF78716C;
+        long id = db().addCategory(cat);
+        sp().edit().putInt("custom_cat_count",
+                sp().getInt("custom_cat_count", 0) + 1).apply();
+        return id;
+    }
     String accountTypeLabel(String type) {
         if (type == null) return t("অন্যান্য", "Other");
+        if (type.startsWith("other:") && type.length() > 6)
+            return type.substring(6);
         switch (type) {
             case "cash": return t("নগদ (Cash)", "Cash");
             case "bank": return t("ব্যাংক (Bank)", "Bank");
@@ -1562,7 +1588,7 @@ public class MainActivity extends Activity {
         }
     }
     String accountTypeIcon(String type) {
-        if (type == null) return "👛";
+        if (type == null || type.startsWith("other")) return "🧾";
         switch (type) {
             case "cash": return "💵";
             case "bank": return "🏦";
@@ -1572,9 +1598,260 @@ public class MainActivity extends Activity {
             default: return "🧾";
         }
     }
+    /** Brand badge drawn in-app (initial + brand colour, no logo files).
+        Returns {initial, bgHex, brandName} or null. Detects Bangla/English. */
+    String[] brandFor(String name, String type) {
+        String n = ((name == null ? "" : name) + " " + (type == null ? "" : type))
+                .toLowerCase(Locale.US);
+        String[][] brands = {
+            {"bkash|বিকাশ", "b", "#E2136E", "bKash", "bkash"},
+            {"nagad|নগদ", "N", "#EE4023", "Nagad", "nagad"},
+            {"rocket|রকেট", "R", "#8C3494", "Rocket", "rocket"},
+            {"upay|উপায়", "U", "#FFC72C", "Upay", "upay"},
+            {"dbbl|dutch.bangla|ডাচ", "D", "#007A3D", "DBBL", "dbbl"},
+            {"brac|ব্র্যাক", "B", "#0057A8", "BRAC Bank", "brac"},
+            {"city bank|সিটি ব্যাংক", "C", "#ED1C24", "City Bank", "city"},
+            {"eastern|ইস্টার্ন", "E", "#00843D", "Eastern Bank", "eastern"},
+            {"sibl|social islami|সোশ্যাল", "S", "#009444", "Social Islami Bank", "socialislami"},
+            {"islami|ইসলামী", "I", "#009444", "Islami Bank", "islami"},
+            {"pubali|পূবালী", "P", "#F26522", "Pubali Bank", "pubali"},
+            {"sonali|সোনালী", "S", "#FFC72C", "Sonali Bank", "sonali"},
+            {"janata|জনতা", "J", "#005EB8", "Janata Bank", "janata"},
+            {"agrani|অগ্রণী", "A", "#009444", "Agrani Bank", "agrani"},
+            {"rupali|রূপালী", "R", "#00A651", "Rupali Bank", "rupali"},
+            {"mutual|mtb|মিউচুয়াল", "M", "#003DA5", "Mutual Trust Bank", "mtb"},
+            {"prime bank|প্রাইম", "P", "#0072BC", "Prime Bank", "prime"},
+            {"bank asia|ব্যাংক এশিয়া", "BA", "#ED1C24", "Bank Asia", "bankasia"},
+            {"ific|আইএফআইসি", "I", "#ED1C24", "IFIC Bank", "ific"},
+            {"ucbl|united commercial|ইউসিবি", "U", "#003087", "UCB", "ucb"},
+            {"southeast|সাউথইস্ট", "SE", "#0057A8", "Southeast Bank", "southeast"},
+            {"trust bank|ট্রাস্ট", "T", "#007A3D", "Trust Bank", ""},
+            {"standard chartered", "SC", "#0072AA", "Standard Chartered", ""},
+            {"hsbc", "H", "#DB0011", "HSBC", ""},
+            {"shahjalal|শাহজালাল", "SJ", "#009444", "Shahjalal Islami Bank", ""},
+            {"al.?arafah|আল-আরাফাহ", "AA", "#009444", "Al-Arafah Islami Bank", ""},
+            {"exim|এক্সিম", "EX", "#0057A8", "EXIM Bank", "exim"},
+            {"one bank|ওয়ান ব্যাংক", "1", "#ED1C24", "ONE Bank", "onebank"},
+            {"premier|প্রিমিয়ার", "P", "#0057A8", "Premier Bank", ""},
+            {"mercantile|মার্কেন্টাইল", "M", "#007A3D", "Mercantile Bank", ""},
+            {"nrb|এনআরবি", "NRB", "#0057A8", "NRB Bank", "nrb"},
+            {"meghna|মেঘনা", "M", "#F26522", "Meghna Bank", ""},
+            {"modhumoti|মধুমতি", "M", "#009444", "Modhumoti Bank", "modhumoti"},
+            {"midland|মিডল্যান্ড", "M", "#ED1C24", "Midland Bank", "midland"},
+            {"jamuna|যমুনা", "J", "#0057A8", "Jamuna Bank", "jamuna"},
+            {"padma|পদ্মা", "P", "#ED1C24", "Padma Bank", ""},
+            {"global islami|গ্লোবাল ইসলামী", "G", "#009444", "Global Islami Bank", ""},
+            {"union bank|ইউনিয়ন", "U", "#0057A8", "Union Bank", ""},
+            {"bengal commercial|বেঙ্গল", "B", "#007A3D", "Bengal Commercial Bank", ""},
+            {"community bank|কমিউনিটি", "C", "#0057A8", "Community Bank", ""},
+            {"citizens|সিটিজেনস", "C", "#007A3D", "Citizens Bank", ""},
+            {"basic bank|বেসিক", "B", "#0057A8", "BASIC Bank", ""},
+            {"bangladesh bank|বাংলাদেশ ব্যাংক", "BB", "#006A4E", "Bangladesh Bank", ""},
+            {"krishi|কৃষি", "K", "#009444", "Bangladesh Krishi Bank", ""},
+            {"ansar|আনসার", "A", "#007A3D", "Ansar-VDP Bank", ""},
+            {"probashi|প্রবাসী", "P", "#0057A8", "Probashi Kallyan Bank", ""},
+            {"karmasangsthan|কর্মসংস্থান", "K", "#009444", "Karmasangsthan Bank", ""},
+            {"rajshahi krishi|রাজশাহী কৃষি", "R", "#009444", "Rajshahi Krishi Bank", ""},
+            {"dhaka bank|ঢাকা ব্যাংক", "D", "#0057A8", "Dhaka Bank", "dhaka"},
+            {"national bank|ন্যাশনাল", "N", "#ED1C24", "National Bank", ""},
+            {"uttara bank|উত্তরা", "U", "#007A3D", "Uttara Bank", "uttara"},
+            {"ab bank|এবি ব্যাংক", "AB", "#ED1C24", "AB Bank", "abbank"},
+            {"fsibl|first security|ফার্স্ট সিকিউরিটি", "FS", "#0057A8", "First Security Islami Bank", ""},
+            {"standard bank|স্ট্যান্ডার্ড ব্যাংক", "S", "#007A3D", "Standard Bank", ""},
+            {"simanto|সীমান্ত", "S", "#0057A8", "Simanto Bank", ""},
+            {"police|পুলিশ", "P", "#003087", "Community Bank", ""},
+            {"surecash|শিওরক্যাশ", "S", "#00A651", "SureCash", ""},
+            {"t.?cash|টিক্যাশ", "T", "#007A3D", "T-Cash", ""},
+            {"mycash", "M", "#007A3D", "MyCash", ""},
+            {"ok wallet", "OK", "#ED1C24", "OK Wallet", ""},
+            {"cellfin", "C", "#009444", "CellFin", ""},
+            {"visa", "VISA", "#1A1F71", "Visa", ""},
+            {"mastercard|master card", "MC", "#EB001B", "Mastercard", ""},
+            {"payoneer", "P", "#FF4800", "Payoneer", ""},
+            {"wise", "W", "#00B9A3", "Wise", ""},
+            {"paypal", "PP", "#003087", "PayPal", ""},
+            {"binance", "B", "#F0B90B", "Binance", ""},
+        };
+        for (String[] b : brands)
+            if (java.util.regex.Pattern.compile(b[0]).matcher(n).find())
+                return new String[]{b[1], b[2], b[3], b.length > 4 ? b[4] : ""};
+        return null;
+    }
+    View brandBadge(String initial, String colorHex, String logoKey, int sizeDp) {
+        if (logoKey != null && !logoKey.isEmpty()) {
+            int res = getResources().getIdentifier("logo_" + logoKey,
+                    "drawable", getPackageName());
+            if (res != 0) {
+                FrameLayout f = new FrameLayout(this);
+                f.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+                f.setBackground(roundBg(Color.WHITE, GOLD, 12));
+                ImageView iv = new ImageView(this);
+                iv.setImageResource(res);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setPadding(dp(3), dp(3), dp(3), dp(3));
+                f.addView(iv, new FrameLayout.LayoutParams(-1, -1));
+                return f;
+            }
+        }
+        TextView v = tv(initial, initial.length() > 2 ? 10 : initial.length() > 1 ? 13 : 19,
+                true, Color.WHITE);
+        v.setGravity(Gravity.CENTER);
+        v.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+        int bg;
+        try { bg = Color.parseColor(colorHex); } catch (Exception e) { bg = ACCENT; }
+        v.setBackground(roundBg(bg, GOLD, 14));
+        return v;
+    }
+    View accountBadge(Db.Account a, int sizeDp) {
+        String probe = (a.name == null ? "" : a.name) + " "
+                + (a.cardType == null ? "" : a.cardType);
+        String[] br = brandFor(probe, a.type);
+        if (br == null) return goldCircle(accountTypeIcon(a.type), sizeDp);
+        return brandBadge(br[0], br[1], br.length > 3 ? br[3] : "", sizeDp);
+    }
+    // {English, Bangla, logoKey, initial, colour, groupBn, groupEn}
+    static final String[][] BANKS_BD = {
+        {"Sonali Bank","সোনালী ব্যাংক","sonali","S","#FFC72C","সরকারি","Government"},
+        {"Janata Bank","জনতা ব্যাংক","janata","J","#005EB8","সরকারি","Government"},
+        {"Agrani Bank","অগ্রণী ব্যাংক","agrani","A","#009444","সরকারি","Government"},
+        {"Rupali Bank","রূপালী ব্যাংক","rupali","R","#00A651","সরকারি","Government"},
+        {"BASIC Bank","বেসিক ব্যাংক","","B","#0057A8","সরকারি","Government"},
+        {"Bangladesh Development Bank","বাংলাদেশ ডেভেলপমেন্ট ব্যাংক","","BD","#007A3D","সরকারি","Government"},
+        {"Bangladesh Krishi Bank","বাংলাদেশ কৃষি ব্যাংক","","K","#009444","বিশেষায়িত","Specialised"},
+        {"Rajshahi Krishi Unnayan Bank","রাজশাহী কৃষি উন্নয়ন ব্যাংক","","R","#009444","বিশেষায়িত","Specialised"},
+        {"Ansar-VDP Unnayan Bank","আনসার-ভিডিপি উন্নয়ন ব্যাংক","","A","#007A3D","বিশেষায়িত","Specialised"},
+        {"Karmasangsthan Bank","কর্মসংস্থান ব্যাংক","","K","#009444","বিশেষায়িত","Specialised"},
+        {"Probashi Kallyan Bank","প্রবাসী কল্যাণ ব্যাংক","","P","#0057A8","বিশেষায়িত","Specialised"},
+        {"Palli Sanchay Bank","পল্লী সঞ্চয় ব্যাংক","","P","#009444","বিশেষায়িত","Specialised"},
+        {"AB Bank","এবি ব্যাংক","abbank","AB","#ED1C24","বেসরকারি","Private"},
+        {"Bank Asia","ব্যাংক এশিয়া","bankasia","BA","#ED1C24","বেসরকারি","Private"},
+        {"BRAC Bank","ব্র্যাক ব্যাংক","brac","B","#0057A8","বেসরকারি","Private"},
+        {"City Bank","সিটি ব্যাংক","city","C","#ED1C24","বেসরকারি","Private"},
+        {"Dhaka Bank","ঢাকা ব্যাংক","dhaka","D","#0057A8","বেসরকারি","Private"},
+        {"Dutch-Bangla Bank (DBBL)","ডাচ্‌-বাংলা ব্যাংক","dbbl","D","#007A3D","বেসরকারি","Private"},
+        {"Eastern Bank","ইস্টার্ন ব্যাংক","eastern","E","#00843D","বেসরকারি","Private"},
+        {"IFIC Bank","আইএফআইসি ব্যাংক","ific","I","#ED1C24","বেসরকারি","Private"},
+        {"Jamuna Bank","যমুনা ব্যাংক","jamuna","J","#0057A8","বেসরকারি","Private"},
+        {"Meghna Bank","মেঘনা ব্যাংক","","M","#F26522","বেসরকারি","Private"},
+        {"Mercantile Bank","মার্কেন্টাইল ব্যাংক","","M","#007A3D","বেসরকারি","Private"},
+        {"Midland Bank","মিডল্যান্ড ব্যাংক","midland","M","#ED1C24","বেসরকারি","Private"},
+        {"Modhumoti Bank","মধুমতি ব্যাংক","modhumoti","M","#009444","বেসরকারি","Private"},
+        {"Mutual Trust Bank (MTB)","মিউচুয়াল ট্রাস্ট ব্যাংক","mtb","M","#003DA5","বেসরকারি","Private"},
+        {"National Bank","ন্যাশনাল ব্যাংক","","N","#ED1C24","বেসরকারি","Private"},
+        {"NRB Bank","এনআরবি ব্যাংক","nrb","NRB","#0057A8","বেসরকারি","Private"},
+        {"NRBC Bank","এনআরবিসি ব্যাংক","","NRBC","#007A3D","বেসরকারি","Private"},
+        {"ONE Bank","ওয়ান ব্যাংক","onebank","1","#ED1C24","বেসরকারি","Private"},
+        {"Padma Bank","পদ্মা ব্যাংক","","P","#ED1C24","বেসরকারি","Private"},
+        {"Premier Bank","প্রিমিয়ার ব্যাংক","","P","#0057A8","বেসরকারি","Private"},
+        {"Prime Bank","প্রাইম ব্যাংক","prime","P","#0072BC","বেসরকারি","Private"},
+        {"Pubali Bank","পূবালী ব্যাংক","pubali","P","#F26522","বেসরকারি","Private"},
+        {"Shimanto Bank","সীমান্ত ব্যাংক","","S","#0057A8","বেসরকারি","Private"},
+        {"Southeast Bank","সাউথইস্ট ব্যাংক","southeast","SE","#0057A8","বেসরকারি","Private"},
+        {"Standard Bank","স্ট্যান্ডার্ড ব্যাংক","","S","#007A3D","বেসরকারি","Private"},
+        {"Trust Bank","ট্রাস্ট ব্যাংক","","T","#007A3D","বেসরকারি","Private"},
+        {"United Commercial Bank (UCB)","ইউনাইটেড কমার্শিয়াল ব্যাংক","ucb","U","#003087","বেসরকারি","Private"},
+        {"Uttara Bank","উত্তরা ব্যাংক","uttara","U","#007A3D","বেসরকারি","Private"},
+        {"Bengal Commercial Bank","বেঙ্গল কমার্শিয়াল ব্যাংক","","B","#007A3D","বেসরকারি","Private"},
+        {"Citizens Bank","সিটিজেনস ব্যাংক","","C","#007A3D","বেসরকারি","Private"},
+        {"Community Bank Bangladesh","কমিউনিটি ব্যাংক বাংলাদেশ","","C","#0057A8","বেসরকারি","Private"},
+        {"Islami Bank Bangladesh","ইসলামী ব্যাংক বাংলাদেশ","islami","I","#009444","ইসলামী","Islamic"},
+        {"Al-Arafah Islami Bank","আল-আরাফাহ ইসলামী ব্যাংক","","AA","#009444","ইসলামী","Islamic"},
+        {"EXIM Bank","এক্সিম ব্যাংক","exim","EX","#0057A8","ইসলামী","Islamic"},
+        {"First Security Islami Bank","ফার্স্ট সিকিউরিটি ইসলামী ব্যাংক","","FS","#0057A8","ইসলামী","Islamic"},
+        {"Global Islami Bank","গ্লোবাল ইসলামী ব্যাংক","","G","#009444","ইসলামী","Islamic"},
+        {"Shahjalal Islami Bank","শাহজালাল ইসলামী ব্যাংক","","SJ","#009444","ইসলামী","Islamic"},
+        {"Social Islami Bank","সোশ্যাল ইসলামী ব্যাংক","socialislami","S","#009444","ইসলামী","Islamic"},
+        {"Standard Chartered Bangladesh","স্ট্যান্ডার্ড চার্টার্ড বাংলাদেশ","","SC","#0072AA","বিদেশি","Foreign"},
+        {"HSBC Bangladesh","এইচএসবিসি বাংলাদেশ","","H","#DB0011","বিদেশি","Foreign"},
+        {"Citibank N.A. Bangladesh","সিটিব্যাংক বাংলাদেশ","","C","#2557D6","বিদেশি","Foreign"},
+        {"Commercial Bank of Ceylon","কমার্শিয়াল ব্যাংক অব সিলন","","CBC","#0057A8","বিদেশি","Foreign"},
+        {"Habib Bank Bangladesh","হাবিব ব্যাংক বাংলাদেশ","","H","#007A3D","বিদেশি","Foreign"},
+        {"National Bank of Pakistan Bangladesh","ন্যাশনাল ব্যাংক অব পাকিস্তান বাংলাদেশ","","NBP","#009444","বিদেশি","Foreign"},
+        {"State Bank of India Bangladesh","স্টেট ব্যাংক অব ইন্ডিয়া বাংলাদেশ","","SBI","#0057A8","বিদেশি","Foreign"},
+        {"Woori Bank Bangladesh","উরি ব্যাংক বাংলাদেশ","","W","#003DA5","বিদেশি","Foreign"},
+        {"Bank Alfalah Bangladesh","ব্যাংক আলফালাহ বাংলাদেশ","","BA","#ED1C24","বিদেশি","Foreign"},
+    };
+    static final String[][] MOBILE_BD = {
+        {"bKash","বিকাশ","bkash","b","#E2136E","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"Nagad","নগদ","nagad","N","#EE4023","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"Rocket","রকেট","rocket","R","#8C3494","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"Upay","উপায়","upay","U","#FFC72C","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"SureCash","শিওরক্যাশ","","S","#00A651","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"T-Cash","টিক্যাশ","","T","#007A3D","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"MyCash","মাইক্যাশ","","M","#007A3D","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"OK Wallet","ওকে ওয়ালেট","","OK","#ED1C24","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"CellFin","সেলফিন","","C","#009444","মোবাইল ব্যাংকিং","Mobile Banking"},
+        {"Hello","হ্যালো","","H","#ED1C24","মোবাইল ব্যাংকিং","Mobile Banking"},
+    };
+    interface BrandCb { void picked(String[] entry); }
+    void brandPicker(boolean bank, BrandCb cb) {
+        String[][] all = bank ? BANKS_BD : MOBILE_BD;
+        LinearLayout box = col(); pad(box, 18, 8, 18, 0);
+        EditText search = input(t("🔎 বাংলা বা English-এ খুঁজুন", "🔎 Search Bangla or English"),
+                "", false);
+        box.addView(search, lpW());
+        gap(box, 8);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = col();
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(430)));
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(bank ? t("🏦 ব্যাংক বেছে নিন", "🏦 Choose a bank")
+                        : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"))
+                .setView(box)
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        Runnable build = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString().trim().toLowerCase(Locale.US);
+            int shown = 0;
+            for (String[] e : all) {
+                String hay = (e[0] + " " + e[1] + " " + e[5] + " " + e[6])
+                        .toLowerCase(Locale.US);
+                if (!q.isEmpty() && !hay.contains(q)) continue;
+                shown++;
+                LinearLayout line = row();
+                LinearLayout.LayoutParams lp2 = lpW();
+                lp2.topMargin = dp(5); lp2.bottomMargin = dp(5);
+                line.setLayoutParams(lp2);
+                line.setBackground(roundBg(BG, BORDER, 14));
+                pad(line, 10, 8, 10, 8);
+                line.addView(brandBadge(e[3], e[4], e[2], 46));
+                gapH(line, 11);
+                LinearLayout mid = col();
+                mid.addView(tv(bn() ? e[1] : e[0], 14.5f, true, TEXT));
+                mid.addView(tv((bn() ? e[0] : e[1]) + " • " + (bn() ? e[5] : e[6]),
+                        11.5f, false, MUTED));
+                line.addView(mid, lpWeight());
+                line.addView(tv("›", 20, true, GOLD2));
+                line.setOnClickListener(v -> { dlg.dismiss(); cb.picked(e); });
+                list.addView(line);
+            }
+            if (shown == 0)
+                list.addView(tv(t("কিছু পাওয়া যায়নি। অন্য নামে খুঁজুন, বা নিচে নিজের নাম লিখুন।",
+                        "Nothing found. Try another name, or write your own below."),
+                        12.5f, false, MUTED));
+            gap(list, 8);
+            Button other = btn(t("✏️ অন্যান্য (Custom) — নিজের নাম লিখুন",
+                    "✏️ Other (Custom) — write your own name"), false);
+            other.setOnClickListener(v -> {
+                dlg.dismiss();
+                inputDialog(t("✏️ অন্যান্য — নাম লিখুন", "✏️ Other — write the name"),
+                        "", false, val -> {
+                            String n = val.trim();
+                            if (n.isEmpty()) { toastLong(t("নাম লিখুন।", "Enter a name.")); return; }
+                            cb.picked(new String[]{n, n, "", "🧾", "#78716C",
+                                    "অন্যান্য", "Other"});
+                        });
+            });
+            list.addView(other, lpW());
+        };
+        search.addTextChangedListener(simpleWatcher(v -> build.run()));
+        build.run();
+    }
     double totalBalanceBdt() {
         double sum = 0;
         for (Db.Account a : db().listAccounts()) {
+            if (a.hidden != 0) continue;
             double bal = db().accountBalance(a.id);
             String cur = a.currency == null ? "BDT" : a.currency;
             if ("BDT".equals(cur)) sum += bal;
@@ -1587,6 +1864,7 @@ public class MainActivity extends Activity {
     }
     boolean hasUnratedForeignAccount() {
         for (Db.Account a : db().listAccounts()) {
+            if (a.hidden != 0) continue;
             String cur = a.currency == null ? "BDT" : a.currency;
             if (!"BDT".equals(cur) && rateFor(cur) <= 0) return true;
         }
@@ -2085,6 +2363,11 @@ public class MainActivity extends Activity {
         return null;
     }
     void postRecurring(Db.Recurring r) {
+        if (!fType.equals("transfer") && isOtherCategory(categoryById(fCategoryId))
+                && fCustomCategory != null && !fCustomCategory.trim().isEmpty()) {
+            long cid = resolveCustomCategory(fCustomCategory, fType);
+            if (cid > 0) fCategoryId = cid;
+        }
         Db.Txn tx = new Db.Txn();
         tx.type = r.type == null ? "expense" : r.type;
         tx.amount = r.amount;
@@ -2126,6 +2409,7 @@ public class MainActivity extends Activity {
                 fCurrency = found.currency == null ? "BDT" : found.currency;
                 fRate = found.rate > 0 && !"BDT".equals(fCurrency) ? trimNum(found.rate) : "";
                 fReceipt = found.receipt == null ? "" : found.receipt;
+                fCustomCategory = "";
                 fLoaded = true;
             }
         }
@@ -2133,7 +2417,7 @@ public class MainActivity extends Activity {
             fType = type == null ? "expense" : type;
             fExpr = ""; fCategoryId = 0; fToAccountId = 0;
             fDate = today(); fNote = ""; fMember = "";
-            fCurrency = "BDT"; fRate = ""; fReceipt = "";
+            fCurrency = "BDT"; fRate = ""; fReceipt = ""; fCustomCategory = "";
             List<Db.Account> accs = db().listAccounts();
             fAccountId = accs.isEmpty() ? 0 : accs.get(0).id;
             fLoaded = true;
@@ -2416,10 +2700,29 @@ public class MainActivity extends Activity {
                     nm.setSingleLine(true);
                     nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
                     cell.addView(nm);
-                    cell.setOnClickListener(v -> { fCategoryId = cat.id; render(); });
+                    cell.setOnClickListener(v -> {
+                        fCategoryId = cat.id;
+                        if (!isOtherCategory(cat)) fCustomCategory = "";
+                        render();
+                    });
                     gridRow.addView(cell, lpWeight());
                     if (i % 4 != 3 && i != cats.size() - 1) gapH(gridRow, 7);
                 }
+            }
+            if (isOtherCategory(categoryById(fCategoryId))) {
+                gap(cc, 10);
+                fieldLabel(cc, t("✏️ অন্যান্য — নিজের খাতের নাম লিখুন",
+                        "✏️ Other — write your own category name"));
+                EditText customCatEt = input(
+                        t("যেমন: ওষুধ, মেরামত, উপহার পাঠানো",
+                                "e.g. Medicine, Repairs, Gifts sent"),
+                        fCustomCategory, false);
+                customCatEt.addTextChangedListener(
+                        simpleWatcher(v -> fCustomCategory = v));
+                cc.addView(customCatEt, lpW());
+                cc.addView(tv(t("নাম লিখলে সেই নামেই নতুন খাত তৈরি হয়ে হিসাবটা সেখানে যাবে। খালি রাখলে 'অন্যান্য'তেই থাকবে।",
+                        "With a name, a category of that name is created and this entry goes there. Leave empty to keep 'Other'."),
+                        11, false, MUTED));
             }
         }
 
@@ -2524,17 +2827,48 @@ public class MainActivity extends Activity {
             toast(t("আগে একটি খাতা বানান।", "Create an account first."));
             return;
         }
-        String[] items = new String[accs.size()];
-        for (int i = 0; i < accs.size(); i++) {
-            Db.Account a = accs.get(i);
+        LinearLayout box = col(); pad(box, 18, 8, 18, 0);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = col();
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(430)));
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(title).setView(box)
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        for (Db.Account a : accs) {
+            LinearLayout line = row();
+            LinearLayout.LayoutParams lp2 = lpW();
+            lp2.topMargin = dp(5); lp2.bottomMargin = dp(5);
+            line.setLayoutParams(lp2);
+            line.setBackground(roundBg(BG, a.color != 0 ? a.color : BORDER, 14));
+            pad(line, 10, 8, 10, 8);
+            line.addView(accountBadge(a, 46));
+            gapH(line, 11);
+            LinearLayout mid = col();
+            mid.addView(tv((a.pinned != 0 ? "📌 " : "") + a.name, 14.5f, true, TEXT));
+            String sub = accountTypeLabel(a.type)
+                    + (a.cardType != null && !a.cardType.isEmpty() ? " • " + a.cardType : "")
+                    + (a.branch != null && !a.branch.isEmpty()
+                            ? " • " + t("শাখা: ", "Branch: ") + a.branch : "")
+                    + (a.hidden != 0 ? " • " + t("মোটে যোগ হয় না", "not in total") : "");
+            mid.addView(tv(sub, 11.5f, false, MUTED));
+            line.addView(mid, lpWeight());
             String cur2 = a.currency == null ? "BDT" : a.currency;
             double bal2 = db().accountBalance(a.id);
-            String br2 = bdtBracket(bal2, cur2);
-            items[i] = accountTypeIcon(a.type) + " " + a.name + "  •  "
-                    + moneyCur(bal2, cur2)
-                    + (br2 != null && !br2.isEmpty() ? "  " + br2 : "");
+            LinearLayout amt = col(); amt.setGravity(Gravity.END);
+            TextView bv = tv(moneyCur(bal2, cur2), 14, true, bal2 < 0 ? RED : TEXT);
+            bv.setGravity(Gravity.END);
+            amt.addView(bv);
+            String bracket = bdtBracket(bal2, cur2);
+            if (bracket != null && !bracket.isEmpty()) {
+                TextView bb = tv(bracket, 11, true, GOLD2);
+                bb.setGravity(Gravity.END);
+                amt.addView(bb);
+            }
+            line.addView(amt);
+            line.setOnClickListener(v -> { dlg.dismiss(); cb.picked(a.id); });
+            list.addView(line);
         }
-        showPicker(title, items, -1, idx -> cb.picked(accs.get(idx).id));
     }
     void pickDate(String current, InputCb cb) {
         Calendar c = calOf(current == null || current.isEmpty() ? today() : current);
@@ -2874,12 +3208,30 @@ public class MainActivity extends Activity {
     void accountRow(LinearLayout parent, Db.Account a, boolean manage) {
         gap(parent, 8);
         LinearLayout line = row();
-        line.addView(goldCircle(accountTypeIcon(a.type), 44));
+        if (a.color != 0) {
+            View stripe = new View(this);
+            stripe.setBackground(roundBg(a.color, a.color, 999));
+            stripe.setLayoutParams(lp(dp(5), dp(44)));
+            line.addView(stripe);
+            gapH(line, 7);
+        }
+        line.addView(accountBadge(a, 44));
         gapH(line, 11);
         LinearLayout mid = col();
-        mid.addView(tv(a.name, 14.5f, true, TEXT));
-        mid.addView(tv(accountTypeLabel(a.type) + " • "
-                + (a.currency == null ? "BDT" : a.currency), 11.5f, false, MUTED));
+        mid.addView(tv((a.pinned != 0 ? "📌 " : "") + a.name, 14.5f, true, TEXT));
+        String[] br2 = brandFor((a.name == null ? "" : a.name) + " "
+                + (a.cardType == null ? "" : a.cardType), a.type);
+        StringBuilder sub2 = new StringBuilder();
+        if (br2 != null) sub2.append(br2[2]).append(" • ");
+        sub2.append(accountTypeLabel(a.type));
+        if (a.cardType != null && !a.cardType.isEmpty())
+            sub2.append(" • ").append(a.cardType);
+        if (a.branch != null && !a.branch.isEmpty())
+            sub2.append(" • ").append(t("শাখা: ", "Branch: ")).append(a.branch);
+        sub2.append(" • ").append(a.currency == null ? "BDT" : a.currency);
+        if (a.hidden != 0)
+            sub2.append(" • ").append(t("মোটে যোগ হয় না", "not in total"));
+        mid.addView(tv(sub2.toString(), 11.5f, false, MUTED));
         line.addView(mid, lpWeight());
         double bal = db().accountBalance(a.id);
         String cur = a.currency == null ? "BDT" : a.currency;
@@ -2976,6 +3328,9 @@ public class MainActivity extends Activity {
             return;
         }
         LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        ScrollView acctSv = new ScrollView(this);
+        acctSv.addView(box);
+        final Runnable[] refreshSections = {null};
         fieldLabel(box, t("খাতার নাম", "Account name"));
         EditText nameEt = input(t("যেমন: নগদ, বিকাশ, ব্যাংক", "e.g. Cash, bKash, Bank"),
                 existing == null ? "" : existing.name, false);
@@ -2987,32 +3342,171 @@ public class MainActivity extends Activity {
         for (int i = 0; i < typeKeys.length; i++)
             typeLabels[i] = accountTypeIcon(typeKeys[i]) + " " + accountTypeLabel(typeKeys[i]);
         final int[] typeSel = {0};
-        if (existing != null)
+        String existingCustomType = "";
+        if (existing != null && existing.type != null
+                && existing.type.startsWith("other")) {
+            typeSel[0] = typeKeys.length - 1;
+            if (existing.type.startsWith("other:"))
+                existingCustomType = existing.type.substring(6);
+        } else if (existing != null)
             for (int i = 0; i < typeKeys.length; i++)
                 if (typeKeys[i].equals(existing.type)) typeSel[0] = i;
         Button typeBtn = btn(typeLabels[typeSel[0]] + "  ▾", false);
+        box.addView(typeBtn, lpW());
+        LinearLayout customTypeBox = col();
+        gap(customTypeBox, 10);
+        fieldLabel(customTypeBox, t("✏️ অন্যান্য — নিজের ধরনের নাম লিখুন",
+                "✏️ Other — write your own type name"));
+        EditText customTypeEt = input(
+                t("যেমন: সমিতি, দোকানের ক্যাশ, পকেট মানি",
+                        "e.g. Samity, Shop cash, Pocket money"),
+                existingCustomType, false);
+        customTypeBox.addView(customTypeEt, lpW());
+        customTypeBox.setVisibility(
+                "other".equals(typeKeys[typeSel[0]]) ? View.VISIBLE : View.GONE);
+        box.addView(customTypeBox, lpW());
         typeBtn.setOnClickListener(v -> showPicker(t("ধরন বেছে নিন", "Choose type"),
                 typeLabels, typeSel[0], idx -> {
                     typeSel[0] = idx;
                     typeBtn.setText(typeLabels[idx] + "  ▾");
+                    boolean other = "other".equals(typeKeys[idx]);
+                    customTypeBox.setVisibility(other ? View.VISIBLE : View.GONE);
+                    if (refreshSections[0] != null) refreshSections[0].run();
+                    if (other) customTypeEt.requestFocus();
                 }));
-        box.addView(typeBtn, lpW());
+
+        // Bank / mobile-banking searchable selection with real logo preview.
+        LinearLayout brandBox = col();
+        gap(brandBox, 12);
+        fieldLabel(brandBox, t("ব্যাংক / মোবাইল ব্যাংকিং বেছে নিন",
+                "Choose bank / mobile banking"));
+        LinearLayout brandPreview = row();
+        brandPreview.setBackground(roundBg(BG, BORDER, 14));
+        pad(brandPreview, 10, 8, 10, 8);
+        brandBox.addView(brandPreview, lpW());
+        gap(brandBox, 8);
+        Button brandBtn = btn(t("🔎 তালিকা থেকে বেছে নিন", "🔎 Choose from list"), false);
+        brandBox.addView(brandBtn, lpW());
+        box.addView(brandBox, lpW());
+        final String[][] selectedBrand = {null};
+        Runnable drawBrandPreview = () -> {
+            brandPreview.removeAllViews();
+            String[] e = selectedBrand[0];
+            if (e != null) {
+                brandPreview.addView(brandBadge(e[3], e[4], e[2], 46));
+                gapH(brandPreview, 11);
+                LinearLayout mid = col();
+                mid.addView(tv(bn() ? e[1] : e[0], 14.5f, true, TEXT));
+                mid.addView(tv((bn() ? e[0] : e[1]) + " • " + (bn() ? e[5] : e[6]),
+                        11.5f, false, MUTED));
+                brandPreview.addView(mid, lpWeight());
+            } else {
+                String[] br = brandFor(nameEt.getText().toString(), typeKeys[typeSel[0]]);
+                if (br != null) {
+                    brandPreview.addView(brandBadge(br[0], br[1],
+                            br.length > 3 ? br[3] : "", 46));
+                    gapH(brandPreview, 11);
+                    brandPreview.addView(tv(br[2], 14.5f, true, TEXT), lpWeight());
+                } else {
+                    brandPreview.addView(tv(t("এখনো বেছে নেওয়া হয়নি — তালিকা থেকে বেছে নিলে logo-সহ নাম বসে যাবে।",
+                            "Not chosen yet — pick from the list to fill the name with its logo."),
+                            12, false, MUTED), lpWeight());
+                }
+            }
+        };
+        brandBtn.setOnClickListener(v -> brandPicker("bank".equals(typeKeys[typeSel[0]]), e -> {
+            selectedBrand[0] = e;
+            nameEt.setText(bn() && !"অন্যান্য".equals(e[5]) ? e[1] : e[0]);
+            drawBrandPreview.run();
+        }));
+        nameEt.addTextChangedListener(simpleWatcher(v -> {
+            if (selectedBrand[0] == null) drawBrandPreview.run();
+        }));
+        // Card type (Visa/Mastercard debit/credit + Other custom).
+        LinearLayout cardBox = col();
+        gap(cardBox, 12);
+        fieldLabel(cardBox, t("কার্ডের ধরন (Card Type)", "Card type"));
+        String[] cardKeys = {"Visa Debit", "Visa Credit", "Mastercard Debit",
+                "Mastercard Credit", "Other"};
+        String[] cardLabels = {"Visa Debit", "Visa Credit", "Mastercard Debit",
+                "Mastercard Credit", t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")};
+        final int[] cardSel = {cardKeys.length - 1};
+        String existingCard = existing == null || existing.cardType == null
+                ? "" : existing.cardType;
+        for (int i = 0; i < cardKeys.length - 1; i++)
+            if (cardKeys[i].equalsIgnoreCase(existingCard)) cardSel[0] = i;
+        if (existingCard.isEmpty()) cardSel[0] = 0;
+        Button cardBtn = btn(cardLabels[cardSel[0]] + "  ▾", false);
+        cardBox.addView(cardBtn, lpW());
+        LinearLayout customCardBox = col();
+        gap(customCardBox, 10);
+        fieldLabel(customCardBox, t("✏️ অন্যান্য — কার্ডের ধরন লিখুন",
+                "✏️ Other — write the card type"));
+        EditText customCardEt = input(t("যেমন: Amex Credit, Nexus Debit",
+                "e.g. Amex Credit, Nexus Debit"),
+                cardSel[0] == cardKeys.length - 1 ? existingCard : "", false);
+        customCardBox.addView(customCardEt, lpW());
+        customCardBox.setVisibility(cardSel[0] == cardKeys.length - 1
+                && !existingCard.isEmpty() ? View.VISIBLE : View.GONE);
+        cardBox.addView(customCardBox, lpW());
+        cardBtn.setOnClickListener(v -> showPicker(t("কার্ডের ধরন বেছে নিন", "Choose card type"),
+                cardLabels, cardSel[0], idx -> {
+                    cardSel[0] = idx;
+                    cardBtn.setText(cardLabels[idx] + "  ▾");
+                    boolean other = idx == cardKeys.length - 1;
+                    customCardBox.setVisibility(other ? View.VISIBLE : View.GONE);
+                    if (other) customCardEt.requestFocus();
+                }));
+        box.addView(cardBox, lpW());
+        refreshSections[0] = () -> {
+            String tk = typeKeys[typeSel[0]];
+            brandBox.setVisibility("bank".equals(tk) || "mobile".equals(tk)
+                    ? View.VISIBLE : View.GONE);
+            brandBtn.setText("bank".equals(tk)
+                    ? t("🏦 ব্যাংকের তালিকা থেকে বেছে নিন", "🏦 Choose from bank list")
+                    : t("📱 মোবাইল ব্যাংকিংয়ের তালিকা থেকে বেছে নিন",
+                            "📱 Choose from mobile banking list"));
+            cardBox.setVisibility("card".equals(tk) ? View.VISIBLE : View.GONE);
+            drawBrandPreview.run();
+        };
+        refreshSections[0].run();
         gap(box, 12);
         fieldLabel(box, t("মুদ্রা (Currency)", "Currency"));
         List<String> curList = CurrencyRates.symbols(this);
         if (existing != null && existing.currency != null
                 && !curList.contains(existing.currency)) curList.add(existing.currency);
-        String[] curs = curList.toArray(new String[0]);
         final int[] curSel = {0};
         if (existing != null)
-            for (int i = 0; i < curs.length; i++)
-                if (curs[i].equals(existing.currency)) curSel[0] = i;
-        Button curBtn = btn(curs[curSel[0]] + "  ▾", false);
-        curBtn.setOnClickListener(v -> showPicker(t("মুদ্রা বেছে নিন", "Choose currency"),
-                curs, curSel[0], idx -> {
+            for (int i = 0; i < curList.size(); i++)
+                if (curList.get(i).equals(existing.currency)) curSel[0] = i;
+        Button curBtn = btn(curList.get(curSel[0]) + "  ▾", false);
+        curBtn.setOnClickListener(v -> {
+            String[] items = new String[curList.size() + 1];
+            for (int i = 0; i < curList.size(); i++) items[i] = curList.get(i);
+            items[curList.size()] = t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)");
+            showPicker(t("মুদ্রা বেছে নিন", "Choose currency"), items, curSel[0], idx -> {
+                if (idx < curList.size()) {
                     curSel[0] = idx;
-                    curBtn.setText(curs[idx] + "  ▾");
-                }));
+                    curBtn.setText(curList.get(idx) + "  ▾");
+                } else {
+                    inputDialog(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
+                                    "✏️ Other — write the currency symbol"),
+                            "", false, val -> {
+                                String sym = val.trim().toUpperCase(Locale.US);
+                                if (sym.isEmpty()) {
+                                    toastLong(t("Symbol লিখুন।", "Enter a symbol."));
+                                    return;
+                                }
+                                if (!curList.contains(sym)) {
+                                    CurrencyRates.add(this, sym, sym, "fiat", "");
+                                    curList.add(sym);
+                                }
+                                curSel[0] = curList.indexOf(sym);
+                                curBtn.setText(sym + "  ▾");
+                            });
+                }
+            });
+        });
         box.addView(curBtn, lpW());
         gap(box, 12);
         fieldLabel(box, t("শুরুর ব্যালেন্স (Opening Balance)", "Opening balance"));
@@ -3021,10 +3515,64 @@ public class MainActivity extends Activity {
         box.addView(openEt, lpW());
         box.addView(tv(t("খাতায় আগে থেকে থাকা টাকা। না থাকলে খালি/০ রাখুন।",
                 "Money already in this account. Leave empty/0 if none."), 11, false, MUTED));
+
+        gap(box, 12);
+        fieldLabel(box, t("শাখা (Branch) — নাম বা নম্বর, ইচ্ছা হলে",
+                "Branch name or number (optional)"));
+        EditText branchEt = input(t("যেমন: ধানমন্ডি শাখা / 0123", "e.g. Dhanmondi Branch / 0123"),
+                existing == null ? "" : existing.branch, false);
+        box.addView(branchEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("খাতার রঙ (Account Color)", "Account colour"));
+        final int[] colorSel = {existing == null ? 0 : existing.color};
+        String[] acctColorHex = {"#22C55E", "#0EA5E9", "#F59E0B", "#EF4444",
+                "#8B5CF6", "#EC4899", "#E2136E", "#D4AF37"};
+        LinearLayout colorRow = row();
+        for (String hex : acctColorHex) {
+            int col = Color.parseColor(hex);
+            View dot = new View(this);
+            dot.setBackground(roundBg(col, colorSel[0] == col ? TEXT : col, 999));
+            dot.setLayoutParams(lp(dp(30), dp(30)));
+            dot.setOnClickListener(v -> {
+                colorSel[0] = col;
+                dot.setBackground(roundBg(col, TEXT, 999));
+            });
+            colorRow.addView(dot);
+            gapH(colorRow, 7);
+        }
+        box.addView(colorRow, lpW());
+        gap(box, 8);
+        fieldLabel(box, t("✏️ অন্যান্য রঙ — Hex code লিখুন (ইচ্ছা হলে)",
+                "✏️ Other colour — write a hex code (optional)"));
+        EditText customColorEt = input("#RRGGBB",
+                existing != null && existing.color != 0
+                        ? String.format(Locale.US, "#%06X", existing.color & 0xFFFFFF) : "",
+                false);
+        box.addView(customColorEt, lpW());
+        gap(box, 12);
+        final boolean[] pinnedSel = {existing != null && existing.pinned != 0};
+        final boolean[] hiddenSel = {existing != null && existing.hidden != 0};
+        Button pinBtn = btn("", false);
+        Button hideBtn = btn("", false);
+        Runnable drawToggles = () -> {
+            pinBtn.setText(t("📌 প্রিয় খাতা সবার উপরে রাখুন: ", "📌 Pin favourite on top: ")
+                    + (pinnedSel[0] ? "ON" : "OFF"));
+            hideBtn.setText(t("🙈 মোট Balance থেকে লুকান: ", "🙈 Hide from total balance: ")
+                    + (hiddenSel[0] ? "ON" : "OFF"));
+        };
+        pinBtn.setOnClickListener(v -> { pinnedSel[0] = !pinnedSel[0]; drawToggles.run(); });
+        hideBtn.setOnClickListener(v -> { hiddenSel[0] = !hiddenSel[0]; drawToggles.run(); });
+        drawToggles.run();
+        box.addView(pinBtn, lpW());
+        gap(box, 8);
+        box.addView(hideBtn, lpW());
+        box.addView(tv(t("লুকানো খাতা তালিকায় থাকবে, কিন্তু মোট Balance-এ যোগ হবে না।",
+                "A hidden account stays in the list but is not added to the total balance."),
+                11, false, MUTED));
         AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
                 .setTitle(existing == null ? t("➕ নতুন খাতা", "➕ New Account")
                         : t("✏️ খাতা বদলান", "✏️ Edit Account"))
-                .setView(box)
+                .setView(acctSv)
                 .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
                     String name = nameEt.getText().toString().trim();
                     if (name.isEmpty()) {
@@ -3033,9 +3581,32 @@ public class MainActivity extends Activity {
                     }
                     Db.Account a = existing == null ? new Db.Account() : existing;
                     a.name = name;
-                    a.type = typeKeys[typeSel[0]];
-                    a.currency = curs[curSel[0]];
+                    String customType = customTypeEt.getText().toString().trim();
+                    a.type = "other".equals(typeKeys[typeSel[0]])
+                            ? (customType.isEmpty() ? "other" : "other:" + customType)
+                            : typeKeys[typeSel[0]];
+                    a.currency = curList.get(curSel[0]);
                     a.opening = parseD(openEt.getText().toString());
+                    a.branch = branchEt.getText().toString().trim();
+                    if ("card".equals(typeKeys[typeSel[0]])) {
+                        String cc = customCardEt.getText().toString().trim();
+                        a.cardType = cardSel[0] == cardKeys.length - 1
+                                ? (cc.isEmpty() ? t("অন্যান্য", "Other") : cc)
+                                : cardKeys[cardSel[0]];
+                    } else a.cardType = "";
+                    int chosenColor = colorSel[0];
+                    String hex = customColorEt.getText().toString().trim();
+                    if (!hex.isEmpty()) {
+                        try { chosenColor = Color.parseColor(hex.startsWith("#") ? hex : "#" + hex); }
+                        catch (Exception e) {
+                            toastLong(t("রঙের Hex code ঠিক নয়। যেমন: #22C55E",
+                                    "Invalid colour hex. Example: #22C55E"));
+                            return;
+                        }
+                    }
+                    a.color = chosenColor;
+                    a.pinned = pinnedSel[0] ? 1 : 0;
+                    a.hidden = hiddenSel[0] ? 1 : 0;
                     if (existing == null) db().addAccount(a); else db().updateAccount(a);
                     toast(t("✅ খাতা Save হয়েছে।", "✅ Account saved."));
                     render();
@@ -3198,6 +3769,11 @@ public class MainActivity extends Activity {
             }
         };
         buildIcons.run();
+        gap(box, 8);
+        fieldLabel(box, t("✏️ অন্যান্য আইকন — নিজের Emoji লিখুন (ইচ্ছা হলে)",
+                "✏️ Other icon — write your own emoji (optional)"));
+        EditText customIconEt = input("Emoji", "", false);
+        box.addView(customIconEt, lpW());
         gap(box, 10);
         fieldLabel(box, t("রং (Color) বেছে নিন", "Choose a colour"));
         final int[] colorSel = {existing == null || existing.color == 0
@@ -3223,6 +3799,11 @@ public class MainActivity extends Activity {
             gapH(colorRow, 7);
         }
         box.addView(colorRow, lpW());
+        gap(box, 8);
+        fieldLabel(box, t("✏️ অন্যান্য রঙ — Hex code লিখুন (ইচ্ছা হলে)",
+                "✏️ Other colour — write a hex code (optional)"));
+        EditText customCatColorEt = input("#RRGGBB", "", false);
+        box.addView(customCatColorEt, lpW());
         AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
                 .setTitle(existing == null ? t("➕ নতুন খাত", "➕ New Category")
                         : t("✏️ খাত বদলান", "✏️ Edit Category"))
@@ -3235,9 +3816,19 @@ public class MainActivity extends Activity {
                     }
                     Db.Category cat = existing == null ? new Db.Category() : existing;
                     cat.name = name;
-                    cat.icon = iconSel[0];
+                    String ci = customIconEt.getText().toString().trim();
+                    cat.icon = ci.isEmpty() ? iconSel[0] : ci;
                     cat.type = typeSel[0];
                     cat.color = colorSel[0];
+                    String ch = customCatColorEt.getText().toString().trim();
+                    if (!ch.isEmpty()) {
+                        try { cat.color = Color.parseColor(ch.startsWith("#") ? ch : "#" + ch); }
+                        catch (Exception e) {
+                            toastLong(t("রঙের Hex code ঠিক নয়। যেমন: #22C55E",
+                                    "Invalid colour hex. Example: #22C55E"));
+                            return;
+                        }
+                    }
                     if (existing == null) { db().addCategory(cat);
                         sp().edit().putInt("custom_cat_count",
                                 sp().getInt("custom_cat_count", 0) + 1).apply();
@@ -3378,6 +3969,23 @@ public class MainActivity extends Activity {
         }
     }
     void budgetDialog(long categoryId, String month, double current) {
+        Db.Category cat = categoryId == 0 ? null : db().getCategory(categoryId);
+        if (cat != null && isOtherCategory(cat)) {
+            inputDialog(t("✏️ অন্যান্য — নিজের খাতের নাম লিখুন (খালি রাখলে অন্যান্য)",
+                            "✏️ Other — write your category name (blank keeps Other)"),
+                    "", false, name -> {
+                        long id = categoryId;
+                        if (!name.trim().isEmpty()) {
+                            long nid = resolveCustomCategory(name.trim(), "expense");
+                            if (nid > 0) id = nid;
+                        }
+                        budgetAmountDialog(id, month, current);
+                    });
+            return;
+        }
+        budgetAmountDialog(categoryId, month, current);
+    }
+    void budgetAmountDialog(long categoryId, String month, double current) {
         String title = categoryId == 0
                 ? t("💰 মোট Budget — ", "💰 Total Budget — ") + monthLabel(month)
                 : categoryIcon(categoryId) + " " + categoryName(categoryId)
@@ -3513,19 +4121,38 @@ public class MainActivity extends Activity {
         gap(box, 12);
         fieldLabel(box, t("কতদিন পর পর (Period)", "How often"));
         int[] periodDays = {1, 7, 30, 90, 365};
-        String[] periodLabels = new String[periodDays.length];
+        String[] periodLabels = new String[periodDays.length + 1];
         for (int i = 0; i < periodDays.length; i++) periodLabels[i] = periodLabel(periodDays[i]);
+        periodLabels[periodDays.length] = t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)");
         final int[] periodSel = {2};
-        if (existing != null)
+        boolean periodCustom = false;
+        if (existing != null) {
+            periodCustom = true;
             for (int i = 0; i < periodDays.length; i++)
-                if (periodDays[i] == existing.periodDays) periodSel[0] = i;
+                if (periodDays[i] == existing.periodDays) {
+                    periodSel[0] = i; periodCustom = false;
+                }
+            if (periodCustom) periodSel[0] = periodDays.length;
+        }
         Button periodBtn = btn(periodLabels[periodSel[0]] + "  ▾", false);
+        box.addView(periodBtn, lpW());
+        LinearLayout customPeriodBox = col();
+        gap(customPeriodBox, 10);
+        fieldLabel(customPeriodBox, t("✏️ অন্যান্য — কতদিন পর পর, সংখ্যা লিখুন",
+                "✏️ Other — write the number of days"));
+        EditText customPeriodEt = input(t("যেমন: 15", "e.g. 15"),
+                periodCustom ? String.valueOf(existing.periodDays) : "", true);
+        customPeriodBox.addView(customPeriodEt, lpW());
+        customPeriodBox.setVisibility(periodCustom ? View.VISIBLE : View.GONE);
+        box.addView(customPeriodBox, lpW());
         periodBtn.setOnClickListener(v -> showPicker(t("কতদিন পর পর", "How often"),
                 periodLabels, periodSel[0], idx -> {
                     periodSel[0] = idx;
                     periodBtn.setText(periodLabels[idx] + "  ▾");
+                    boolean other = idx == periodDays.length;
+                    customPeriodBox.setVisibility(other ? View.VISIBLE : View.GONE);
+                    if (other) customPeriodEt.requestFocus();
                 }));
-        box.addView(periodBtn, lpW());
         gap(box, 12);
         fieldLabel(box, t("পরের তারিখ (Next Date)", "Next date"));
         final String[] dateSel = {existing == null || existing.nextDate <= 0
@@ -3549,6 +4176,14 @@ public class MainActivity extends Activity {
         final long[] catSel = {existing == null ? 0 : existing.categoryId};
         Button catBtn = btn(catSel[0] == 0 ? t("খাত বেছে নিন ▾", "Choose category ▾")
                 : categoryIcon(catSel[0]) + " " + categoryName(catSel[0]) + "  ▾", false);
+        LinearLayout customRecCatBox = col();
+        gap(customRecCatBox, 10);
+        fieldLabel(customRecCatBox, t("✏️ অন্যান্য — নিজের খাতের নাম লিখুন",
+                "✏️ Other — write your own category name"));
+        EditText customRecCatEt = input(t("যেমন: কোচিং ফি, ওষুধ", "e.g. Coaching fee, Medicine"),
+                "", false);
+        customRecCatBox.addView(customRecCatEt, lpW());
+        customRecCatBox.setVisibility(View.GONE);
         catBtn.setOnClickListener(v -> {
             List<Db.Category> cats = db().listCategories(typeSel[0]);
             if (cats.isEmpty()) {
@@ -3563,9 +4198,13 @@ public class MainActivity extends Activity {
             showPicker(t("খাত বেছে নিন", "Choose category"), items, -1, idx -> {
                 catSel[0] = cats.get(idx).id;
                 catBtn.setText(items[idx] + "  ▾");
+                boolean other = isOtherCategory(cats.get(idx));
+                customRecCatBox.setVisibility(other ? View.VISIBLE : View.GONE);
+                if (other) customRecCatEt.requestFocus();
             });
         });
         box.addView(catBtn, lpW());
+        box.addView(customRecCatBox, lpW());
         final boolean[] activeSel = {existing == null || existing.active != 0};
         if (existing != null) {
             gap(box, 6);
@@ -3597,7 +4236,24 @@ public class MainActivity extends Activity {
                     r.accountId = accSel[0];
                     r.categoryId = catSel[0];
                     r.note = nameEt.getText().toString().trim();
-                    r.periodDays = periodDays[periodSel[0]];
+                    if (periodSel[0] == periodDays.length) {
+                        int pdays = parseIntSafe(customPeriodEt.getText().toString().trim(), 0);
+                        if (pdays <= 0) {
+                            toastLong(t("কতদিন পর পর — ঠিক সংখ্যা লিখুন।",
+                                    "Enter a valid number of days."));
+                            return;
+                        }
+                        r.periodDays = pdays;
+                    } else r.periodDays = periodDays[periodSel[0]];
+                    String crc = customRecCatEt.getText().toString().trim();
+                    if (!crc.isEmpty()) {
+                        Db.Category curCat = db().getCategory(catSel[0]);
+                        if (curCat != null && isOtherCategory(curCat)) {
+                            long nid = resolveCustomCategory(crc, typeSel[0]);
+                            if (nid > 0) catSel[0] = nid;
+                        }
+                    }
+                    r.categoryId = catSel[0];
                     r.nextDate = Db.parseDay(dateSel[0]);
                     r.active = activeSel[0] ? 1 : 0;
                     if (existing == null) db().addRecurring(r); else db().updateRecurring(r);
@@ -5906,7 +6562,8 @@ public class MainActivity extends Activity {
                 bnNum("5") + t(" সেকেন্ড", " seconds"), bnNum("10") + t(" সেকেন্ড", " seconds"),
                 bnNum("15") + t(" সেকেন্ড", " seconds"), bnNum("30") + t(" সেকেন্ড", " seconds"),
                 bnNum("1") + t(" মিনিট", " minute"), bnNum("5") + t(" মিনিট", " minutes"),
-                bnNum("10") + t(" মিনিট", " minutes")};
+                bnNum("10") + t(" মিনিট", " minutes"),
+                t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")};
         int lockSel = 5;
         for (int i = 0; i < lockSecs.length; i++)
             if (lockSecs[i] == sp().getInt("lock_after_sec", 60)) lockSel = i;
@@ -5917,8 +6574,24 @@ public class MainActivity extends Activity {
                 lockAfterLabel(),
                 () -> showPicker(t("Lock-এর সময় বেছে নিন", "Choose auto-lock time"),
                         lockLabels, lockSelF, idx -> {
-                            sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
-                            render();
+                            if (idx == lockSecs.length) {
+                                inputDialog(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
+                                                "✏️ Other — seconds before lock"),
+                                        String.valueOf(sp().getInt("lock_after_sec", 60)),
+                                        true, val -> {
+                                            int secVal = parseIntSafe(val.trim(), -1);
+                                            if (secVal < 0) {
+                                                toastLong(t("ঠিক সংখ্যা লিখুন (০ বা বেশি)।",
+                                                        "Enter a valid number (0 or more)."));
+                                                return;
+                                            }
+                                            sp().edit().putInt("lock_after_sec", secVal).apply();
+                                            render();
+                                        });
+                            } else {
+                                sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
+                                render();
+                            }
                         }));
         toggleRow(sec, "🙈", t("গোপন Mode (Privacy Mode)", "Privacy Mode"),
                 t("Balance •••• হয়ে থাকবে, চাপ দিলে দেখা যাবে",
@@ -6430,7 +7103,8 @@ public class MainActivity extends Activity {
                 bnNum("5") + t(" সেকেন্ড", " seconds"), bnNum("10") + t(" সেকেন্ড", " seconds"),
                 bnNum("15") + t(" সেকেন্ড", " seconds"), bnNum("30") + t(" সেকেন্ড", " seconds"),
                 bnNum("1") + t(" মিনিট", " minute"), bnNum("5") + t(" মিনিট", " minutes"),
-                bnNum("10") + t(" মিনিট", " minutes")};
+                bnNum("10") + t(" মিনিট", " minutes"),
+                t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")};
         int lockSel = 5;
         for (int i = 0; i < lockSecs.length; i++)
             if (lockSecs[i] == sp().getInt("lock_after_sec", 60)) lockSel = i;
@@ -6441,8 +7115,24 @@ public class MainActivity extends Activity {
                 lockAfterLabel(),
                 () -> showPicker(t("Lock-এর সময় বেছে নিন", "Choose auto-lock time"),
                         lockLabels, lockSelF, idx -> {
-                            sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
-                            render();
+                            if (idx == lockSecs.length) {
+                                inputDialog(t("✏️ অন্যান্য — কত সেকেন্ড পর Lock হবে",
+                                                "✏️ Other — seconds before lock"),
+                                        String.valueOf(sp().getInt("lock_after_sec", 60)),
+                                        true, val -> {
+                                            int secVal = parseIntSafe(val.trim(), -1);
+                                            if (secVal < 0) {
+                                                toastLong(t("ঠিক সংখ্যা লিখুন (০ বা বেশি)।",
+                                                        "Enter a valid number (0 or more)."));
+                                                return;
+                                            }
+                                            sp().edit().putInt("lock_after_sec", secVal).apply();
+                                            render();
+                                        });
+                            } else {
+                                sp().edit().putInt("lock_after_sec", lockSecs[idx]).apply();
+                                render();
+                            }
                         }));
 
         // reminders
@@ -6480,20 +7170,43 @@ public class MainActivity extends Activity {
         // more options (v1.1)
         LinearLayout more = card(root);
         more.addView(tv(t("⚙️ আরও অপশন", "⚙️ More Options"), 16, true, TEXT));
-        String[] accentKeys = {"gold", "green", "blue", "purple", "orange", "pink"};
+        String[] accentKeys = {"gold", "green", "blue", "purple", "orange", "pink", "custom"};
         String[] accentLabels = {t("🟡 সোনালি (Gold)", "🟡 Gold"),
                 t("🟢 সবুজ (Green)", "🟢 Green"), t("🔵 নীল (Blue)", "🔵 Blue"),
                 t("🟣 বেগুনি (Purple)", "🟣 Purple"), t("🟠 কমলা (Orange)", "🟠 Orange"),
-                t("🌸 গোলাপি (Pink)", "🌸 Pink")};
+                t("🌸 গোলাপি (Pink)", "🌸 Pink"),
+                t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")};
         int accSel = 0;
         for (int i = 0; i < accentKeys.length; i++)
-            if (accentKeys[i].equals(Prefs.accent(this))) accSel = i;
+            if (accentKeys[i].equals(Prefs.accent(this))
+                    || (accentKeys[i].equals("custom")
+                            && Prefs.accent(this).startsWith("custom:"))) accSel = i;
         final int accSelF = accSel;
         settingRow(more, "🎨", t("Accent Color", "Accent Color"),
                 t("বাটন আর highlight-এর রঙ", "Buttons & highlight colour"),
                 accentLabels[accSelF],
                 () -> showPicker(t("Accent Color বেছে নিন", "Choose accent colour"),
                         accentLabels, accSelF, idx -> {
+                            if (accentKeys[idx].equals("custom")) {
+                                inputDialog(t("✏️ অন্যান্য — রঙের Hex code লিখুন",
+                                                "✏️ Other — write a colour hex code"),
+                                        Prefs.accent(this).startsWith("custom:")
+                                                ? Prefs.accent(this).substring(7) : "#22C55E",
+                                        false, val -> {
+                                            String hex = val.trim();
+                                            if (!hex.startsWith("#")) hex = "#" + hex;
+                                            try { Color.parseColor(hex); }
+                                            catch (Exception e) {
+                                                toastLong(t("Hex code ঠিক নয়। যেমন: #22C55E",
+                                                        "Invalid hex. Example: #22C55E"));
+                                                return;
+                                            }
+                                            Prefs.setAccent(this, "custom:" + hex);
+                                            uiCacheKey = "";
+                                            render();
+                                        });
+                                return;
+                            }
                             if (accentKeys[idx].equals("gold") && !isGold()
                                     && !Prefs.accent(this).equals("gold")) {
                                 requireGold("সোনালি theme/icon রঙ", "Gold theme/icon accents");
@@ -6522,11 +7235,30 @@ public class MainActivity extends Activity {
                 () -> {
                     java.util.List<String> codes = new java.util.ArrayList<>();
                     for (CurrencyRates.Cur cc : CurrencyRates.list(this)) codes.add(cc.symbol);
+                    String[] items = new String[codes.size() + 1];
+                    for (int i = 0; i < codes.size(); i++) items[i] = codes.get(i);
+                    items[codes.size()] = t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)");
                     showPicker(t("প্রধান মুদ্রা বেছে নিন", "Choose main currency"),
-                            codes.toArray(new String[0]),
+                            items,
                             Math.max(0, codes.indexOf(Prefs.currency(this))), idx -> {
-                                sp().edit().putString("currency", codes.get(idx)).apply();
-                                render();
+                                if (idx == codes.size()) {
+                                    inputDialog(t("✏️ অন্যান্য — মুদ্রার Symbol লিখুন",
+                                                    "✏️ Other — write the currency symbol"),
+                                            "", false, val -> {
+                                                String sym = val.trim().toUpperCase(Locale.US);
+                                                if (sym.isEmpty()) {
+                                                    toastLong(t("Symbol লিখুন।", "Enter a symbol."));
+                                                    return;
+                                                }
+                                                if (!codes.contains(sym))
+                                                    CurrencyRates.add(this, sym, sym, "fiat", "");
+                                                sp().edit().putString("currency", sym).apply();
+                                                render();
+                                            });
+                                } else {
+                                    sp().edit().putString("currency", codes.get(idx)).apply();
+                                    render();
+                                }
                             });
                 });
         toggleRow(more, "🔢", t("English সংখ্যা", "English digits"),
@@ -6637,13 +7369,37 @@ public class MainActivity extends Activity {
             settingRow(bk, "🕐", t("Auto Backup কতদিন পর পর", "Auto Backup frequency"),
                     t("প্রতিদিন বা প্রতি সপ্তাহে", "Daily or weekly"),
                     BackupUtil.autoBackupIntervalDays(this) == 1
-                            ? t("প্রতিদিন", "Daily") : t("প্রতি সপ্তাহে", "Weekly"),
+                            ? t("প্রতিদিন", "Daily")
+                            : BackupUtil.autoBackupIntervalDays(this) == 7
+                                    ? t("প্রতি সপ্তাহে", "Weekly")
+                                    : t("প্রতি ", "Every ")
+                                            + bnNum(String.valueOf(
+                                                    BackupUtil.autoBackupIntervalDays(this)))
+                                            + t(" দিনে", " days"),
                     () -> showPicker(t("Auto Backup কতদিন পর পর", "Auto Backup frequency"),
-                            new String[]{t("প্রতিদিন", "Daily"), t("প্রতি সপ্তাহে", "Weekly")},
-                            BackupUtil.autoBackupIntervalDays(this) == 1 ? 0 : 1,
+                            new String[]{t("প্রতিদিন", "Daily"), t("প্রতি সপ্তাহে", "Weekly"),
+                                    t("✏️ অন্যান্য (Custom)", "✏️ Other (Custom)")},
+                            BackupUtil.autoBackupIntervalDays(this) == 1 ? 0
+                                    : BackupUtil.autoBackupIntervalDays(this) == 7 ? 1 : 2,
                             idx -> {
-                                BackupUtil.setAutoBackupIntervalDays(this, idx == 0 ? 1 : 7);
-                                render();
+                                if (idx == 2) {
+                                    inputDialog(t("✏️ অন্যান্য — কতদিন পর পর Backup হবে",
+                                                    "✏️ Other — backup every how many days"),
+                                            String.valueOf(BackupUtil.autoBackupIntervalDays(this)),
+                                            true, val -> {
+                                                int d = parseIntSafe(val.trim(), 0);
+                                                if (d <= 0) {
+                                                    toastLong(t("ঠিক সংখ্যা লিখুন।",
+                                                            "Enter a valid number."));
+                                                    return;
+                                                }
+                                                BackupUtil.setAutoBackupIntervalDays(this, d);
+                                                render();
+                                            });
+                                } else {
+                                    BackupUtil.setAutoBackupIntervalDays(this, idx == 0 ? 1 : 7);
+                                    render();
+                                }
                             }));
         }
         if (BackupUtil.autoBackupNeedsAttention(this)) {

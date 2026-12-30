@@ -116,7 +116,11 @@ public class Prefs {
         sp(c).edit().putString("accent",a==null?"gold":a).apply();
     }
     public static int accentColor(Context c){
-        switch(accent(c)){
+        String a=accent(c);
+        if(a.startsWith("custom:")){
+            try{ return Color.parseColor(a.substring(7)); }catch(Exception ignored){}
+        }
+        switch(a){
             case "blue":   return Color.parseColor("#0EA5E9");
             case "purple": return Color.parseColor("#8B5CF6");
             case "orange": return Color.parseColor("#F97316");
@@ -128,7 +132,11 @@ public class Prefs {
     /** Brighter accent for text/icons on the current background. */
     public static int accent2Color(Context c){
         boolean dark=isDark(c);
-        switch(accent(c)){
+        String a=accent(c);
+        if(a.startsWith("custom:")){
+            try{ return Color.parseColor(a.substring(7)); }catch(Exception ignored){}
+        }
+        switch(a){
             case "blue":   return Color.parseColor(dark?"#38BDF8":"#0369A1");
             case "purple": return Color.parseColor(dark?"#A78BFA":"#6D28D9");
             case "orange": return Color.parseColor(dark?"#FB923C":"#C2410C");

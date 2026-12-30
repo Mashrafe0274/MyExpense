@@ -52,7 +52,7 @@ public class ExpenseWidget extends AppWidgetProvider {
         RemoteViews v=new RemoteViews(ctx.getPackageName(),R.layout.widget_expense);
         String wtype=Prefs.sp(ctx).getString("widget_type","expense");
         double bal=0;
-        try{ for(Db.Account a:Db.get(ctx).listAccounts()) bal+=Db.get(ctx).accountBalance(a.id); }
+        try{ for(Db.Account a:Db.get(ctx).listAccounts()) if(a.hidden==0) bal+=Db.get(ctx).accountBalance(a.id); }
         catch(Exception ignored){}
         if("balance".equals(wtype)){
             v.setTextViewText(R.id.widget_month,bn?"মোট Balance":"Total balance");
