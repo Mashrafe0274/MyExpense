@@ -96,9 +96,11 @@ public class CurrencyRates {
         } catch (Exception ignored) {}
         return out;
     }
+    /** Symbols for pickers: BDT first, then USDT (most used), then rest. */
     public static List<String> symbols(Context ctx) {
         List<String> out = new ArrayList<>();
         for (Cur c : list(ctx)) out.add(c.symbol);
+        if (out.remove("USDT")) out.add(Math.min(1, out.size()), "USDT");
         return out;
     }
     public static Cur find(Context ctx, String symbol) {
@@ -306,8 +308,8 @@ public class CurrencyRates {
     };
     /** Top cryptocurrencies: {symbol, name, CoinGecko id}. */
     public static final String[][] CRYPTO_CATALOG = {
-        {"BTC","Bitcoin","bitcoin"},{"ETH","Ethereum","ethereum"},
-        {"USDT","Tether","tether"},{"USDC","USD Coin","usd-coin"},
+        {"USDT","Tether","tether"},{"BTC","Bitcoin","bitcoin"},
+        {"ETH","Ethereum","ethereum"},{"USDC","USD Coin","usd-coin"},
         {"BNB","BNB","binancecoin"},{"SOL","Solana","solana"},
         {"XRP","XRP","ripple"},{"ADA","Cardano","cardano"},
         {"DOGE","Dogecoin","dogecoin"},{"TRX","TRON","tron"},

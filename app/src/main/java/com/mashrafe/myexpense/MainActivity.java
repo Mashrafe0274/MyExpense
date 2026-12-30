@@ -4957,6 +4957,49 @@ public class MainActivity extends Activity {
         tabRow.addView(cryptoTab, lpWeight());
         root.addView(tabRow, lpW());
         gap(root, 11);
+        if ("crypto".equals(curTab)) {
+            // USDT prominently first — present, or one tap to add.
+            CurrencyRates.Cur usdt = CurrencyRates.find(this, "USDT");
+            LinearLayout uc = card(root);
+            uc.setBackground(cardBg(22));
+            LinearLayout ul = row();
+            ul.addView(goldCircle("₮", 52));
+            gapH(ul, 12);
+            LinearLayout um = col();
+            LinearLayout ut = row();
+            ut.addView(tv("USDT  •  Tether", 17, true, TEXT));
+            gapH(ut, 8);
+            TextView chip = tv(t("সবচেয়ে বেশি ব্যবহৃত", "Most used"), 10.5f, true, GOLD2);
+            chip.setBackground(roundBg(iconBg(), GOLD, 999));
+            pad(chip, 8, 3, 8, 3);
+            ut.addView(chip);
+            um.addView(ut, lpW());
+            double ur = CurrencyRates.rateBdt(this, "USDT");
+            um.addView(tv(usdt == null
+                    ? t("এক চাপে যোগ করুন — live দাম নিজে আসবে",
+                            "Add in one tap — live price fetches itself")
+                    : ur > 0 ? "1 USDT = " + money(ur) + "  •  " + rateTimeLabel("USDT")
+                    : rateTimeLabel("USDT"),
+                    12, false, ur > 0 || usdt == null ? MUTED : AMBER));
+            ul.addView(um, lpWeight());
+            if (usdt == null) {
+                Button addU = btn(t("➕ যোগ করুন", "➕ Add"), true);
+                addU.setOnClickListener(v -> {
+                    CurrencyRates.add(this, "USDT", "Tether", "crypto", "tether");
+                    toast(t("✅ USDT যোগ হয়েছে — লাইভ দাম আনা হচ্ছে।",
+                            "✅ USDT added — fetching live price."));
+                    refreshRates(true);
+                    render();
+                });
+                ul.addView(addU);
+            } else {
+                Button menuU = btn("⋯", false);
+                final CurrencyRates.Cur usdtF = usdt;
+                menuU.setOnClickListener(v -> currencyMenuDialog(usdtF));
+                ul.addView(menuU);
+            }
+            uc.addView(ul, lpW());
+        }
         LinearLayout c = card(root);
         c.addView(tv("crypto".equals(curTab)
                 ? t("আমার Digital Cryptocurrency", "My Digital Cryptocurrency")
@@ -4964,15 +5007,14 @@ public class MainActivity extends Activity {
         boolean anyCur = false;
         for (CurrencyRates.Cur cur : CurrencyRates.list(this)) {
             if ("crypto".equals(curTab) != cur.isCrypto()) continue;
+            if ("crypto".equals(curTab) && cur.symbol.equals("USDT")) {
+                anyCur = true; continue;
+            }
             anyCur = true;
             gap(c, 10);
             LinearLayout line = row();
-            TextView ic = tv(cur.symbol.equals("BDT") ? "৳"
-                    : cur.isCrypto() ? "🪙" : "💵", 16, true, TEXT);
-            ic.setGravity(Gravity.CENTER);
-            ic.setBackground(roundBg(iconBg(), 0, 12));
-            ic.setLayoutParams(lp(dp(42), dp(42)));
-            line.addView(ic);
+            line.addView(goldCircle(cur.symbol.equals("BDT") ? "৳"
+                    : cur.isCrypto() ? "🪙" : "💵", 44));
             gapH(line, 11);
             LinearLayout mid = col();
             mid.addView(tv(cur.symbol + "  •  " + cur.name, 14.5f, true, TEXT));
@@ -4997,6 +5039,20 @@ public class MainActivity extends Activity {
                     "Nothing added in this section yet — use the ➕ button above."),
                     12.5f, false, MUTED));
         }
+        gap(c, 12);
+        LinearLayout addRow = row();
+        Button addMore = btn("crypto".equals(curTab)
+                ? t("➕ অন্য coin যোগ করুন", "➕ Add another coin")
+                : t("➕ অন্য মুদ্রা যোগ করুন", "➕ Add another currency"), true);
+        addMore.setOnClickListener(v -> currencyPickerDialog());
+        addRow.addView(addMore, lpWeight());
+        gapH(addRow, 8);
+        Button custom = btn("crypto".equals(curTab)
+                ? t("✏️ নিজের coin (Custom)", "✏️ Custom coin")
+                : t("✏️ নিজে বানান (Custom)", "✏️ Custom"), false);
+        custom.setOnClickListener(v -> customCurrencyDialog());
+        addRow.addView(custom, lpWeight());
+        c.addView(addRow, lpW());
         gap(c, 8);
         c.addView(tv(t("দাম অফলাইনে শেষ আনা (cached) দামই ব্যবহার হয়। কোনো মুদ্রার দাম ভুল মনে হলে ⋯ থেকে হাতে বসিয়ে (Manual override) রাখতে পারবেন।",
                 "Offline, the last cached price is used. If a price looks wrong, set a manual override from ⋯."),
