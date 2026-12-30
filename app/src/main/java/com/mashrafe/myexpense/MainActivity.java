@@ -1,0 +1,6101 @@
+package com.mashrafe.myexpense;
+
+/*
+ * My Expense — pure Java, programmatic UI, no dependencies.
+ * minSdk 26 / targetSdk 34. Package com.mashrafe.myexpense.
+ *
+ * Backend (real API, read from the backend files):
+ *   Prefs: sp/bn/t, appearance colours, textScale, name/isNameSet,
+ *     rateFor/hasRate/setRate, fmtBdt/fmtMoney, lockEnabled, notifBills/Summary.
+ *   Db: models with long epoch-millis dates (Txn.date, Recurring.nextDate,
+ *     Goal.deadline, Debt.dueDate, Notif.date), Category.color int,
+ *     Recurring.active int, Notif.read int, Debt.kind "borrowed"|"lent";
+ *     list/add/update/delete per entity, getAccount/getCategory/getTxn,
+ *     listTxns/searchTxns (String-day overloads), sumBdt/sumCategoryBdt,
+ *     dailyTotals, accountBalance, setBudget/upsertBudget, notif methods,
+ *     exportJson/importJson, parseDay/fmtDay/monthKey.
+ *   UpdateChecker: same API as My Step Counter + pendingApkUrl,
+ *     changelogItems(ctx), downloadAndInstall(ctx, DownloadCallback),
+ *     cancelActiveDownload(ctx).
+ *   BackupUtil: exportToUri/readUri/importJson/summarize/validateBackupJson,
+ *     suggestedBackupName, setAutoBackupFolder/autoBackupFolder/
+ *     writeAutoBackup/lastAutoBackup/autoBackupOn/setAutoBackupOn/
+ *     autoBackupIntervalDays/isAutoBackupDue/autoBackupNeedsAttention/schedule.
+ *   ShareProvider authority com.mashrafe.myexpense.fileprovider,
+ *     uriFor/shareFileIntent. ReminderReceiver.scheduleAll(ctx),
+ *     RecurringEngine.processDue(ctx), ExpenseWidget.updateAll(ctx).
+ *   CurrencyRates (same package): user currencies + live BDT prices.
+ *   Logo: R.drawable.ic_logo_png (approved golden M shield), app-icon /
+ *     monogram fallback. Nothing personal is pre-filled anywhere.
+ */
+
+import android.Manifest;
+import android.app.Activity;
+import android.app.AlertDialog;
+import android.app.DatePickerDialog;
+import android.app.Dialog;
+import android.content.Intent;
+import android.content.SharedPreferences;
+import android.content.pm.PackageManager;
+import android.graphics.Bitmap;
+import android.graphics.BitmapFactory;
+import android.graphics.Canvas;
+import android.graphics.Color;
+import android.graphics.Paint;
+import android.graphics.RectF;
+import android.graphics.Typeface;
+import android.graphics.drawable.Drawable;
+import android.graphics.drawable.GradientDrawable;
+import android.graphics.pdf.PdfDocument;
+import android.net.Uri;
+import android.os.Build;
+import android.os.Bundle;
+import android.os.CancellationSignal;
+import android.os.Handler;
+import android.os.Looper;
+import android.provider.Settings;
+import android.speech.RecognizerIntent;
+import android.text.InputType;
+import android.view.Gravity;
+import android.view.MotionEvent;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.inputmethod.EditorInfo;
+import android.widget.Button;
+import android.widget.EditText;
+import android.widget.FrameLayout;
+import android.widget.ImageView;
+import android.widget.LinearLayout;
+import android.widget.ProgressBar;
+import android.widget.ScrollView;
+import android.widget.TextView;
+import android.widget.Toast;
+
+import java.io.BufferedReader;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.security.SecureRandom;
+import java.text.SimpleDateFormat;
+import java.util.ArrayList;
+import java.util.Calendar;
+import java.util.Collections;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+
+public class MainActivity extends Activity {
+    // ---------- theme ----------
+    int BG, CARD, BORDER, TEXT, MUTED, ACCENT, ACCENT2, ONACCENT, RED, AMBER, GOLD;
+    boolean themeDark = true;
+    float cachedDensity = 0, cachedTextScale = 1f;
+    Typeface fontNormal = null, fontBold = null;
+    String uiCacheKey = "";
+
+    // ---------- navigation ----------
+    String screen = "home", param = "";
+    final ArrayList<String[]> stack = new ArrayList<>();
+    final HashMap<String, Integer> tabScroll = new HashMap<>();
+    ScrollView currentSv = null;
+    String currentKey = null;
+    int pendingScroll = -1;
+    boolean pendingAnim = true, animatingNow = false;
+    int cardAnimIndex = 0;
+    boolean drawerOpen = false;
+    View rootView = null, drawerOverlay = null;
+    // One persistent host for the whole session; screens swap INSIDE it in a
+    // single frame (setContentView per navigation flashes the near-black
+    // window background — My Step Counter user bug 2026-12-30).
+    FrameLayout contentHost = null;
+    View splashOverlay = null;
+    final Handler handler = new Handler(Looper.getMainLooper());
+    boolean resumed = false, splashDone = false, unlocked = false;
+    long stoppedAt = 0;
+    boolean externalIntent = false; // photo picker / share / voice: no re-lock
+    boolean pendingQuickAdd = false, pendingOpenUpdate = false, pendingOpenNotifs = false;
+    boolean expandPrivacy = false, expandAbout = false;
+
+    // ---------- per-screen state ----------
+    String histQuery = "", histFilter = "all", histMonth = "";
+    String analysisTab = "month";            // week | month | year
+    String budgetMonth = "", calMonth = "", reportMonth = "";
+    // Add/Edit transaction draft
+    long editTxnId = 0;
+    String fType = "expense", fExpr = "", fDate = "", fNote = "", fMember = "";
+    String fCurrency = "BDT", fRate = "", fReceipt = "";
+    long fCategoryId = 0, fAccountId = 0, fToAccountId = 0;
+    boolean fLoaded = false;
+
+    SharedPreferences sp() { return Prefs.sp(this); }
+    boolean bn() { return Prefs.bn(this); }
+    String t(String bn, String en) { return bn() ? bn : en; }
+    Db db() { return Db.get(this); }
+    int dp(float v) {
+        if (cachedDensity == 0) cachedDensity = getResources().getDisplayMetrics().density;
+        return Math.round(v * cachedDensity);
+    }
+    float ts(float v) { return v * cachedTextScale; }
+    boolean animOn() { return sp().getBoolean("animation_on", true); }
+    int dialogStyle() {
+        return themeDark ? android.R.style.Theme_Material_Dialog_Alert
+                : android.R.style.Theme_Material_Light_Dialog_Alert;
+    }
+    int iconBg() { return Color.parseColor(themeDark ? "#0A3D24" : "#DCFCE7"); }
+
+    void refreshUiCache() {
+        String key = Prefs.textScale(this) + "|" + Prefs.font(this);
+        if (key.equals(uiCacheKey) && fontNormal != null) return;
+        uiCacheKey = key;
+        cachedDensity = getResources().getDisplayMetrics().density;
+        cachedTextScale = Prefs.textScale(this);
+        String fam = Prefs.font(this);
+        String family = fam.equals("serif") ? "serif"
+                : fam.equals("rounded") ? "sans-serif-rounded" : "sans-serif";
+        fontNormal = Typeface.create(family, Typeface.NORMAL);
+        fontBold = Typeface.create(family, Typeface.BOLD);
+    }
+
+    void applyThemeColors() {
+        themeDark = Prefs.isDark(this);
+        BG = Prefs.bgColor(this);
+        CARD = Prefs.cardColor(this);
+        BORDER = Prefs.borderColor(this);
+        TEXT = Prefs.textColor(this);
+        MUTED = Prefs.mutedColor(this);
+        ACCENT = Prefs.accentColor(this);
+        ACCENT2 = Prefs.accent2Color(this);
+        ONACCENT = Color.parseColor("#052E16");
+        RED = Prefs.expenseColor(this);
+        AMBER = Color.parseColor(themeDark ? "#FBBF24" : "#D97706");
+        GOLD = Color.parseColor("#EAB308");
+        try {
+            android.view.Window win = getWindow();
+            win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(BG));
+            win.setStatusBarColor(BG);
+            win.setNavigationBarColor(BG);
+            int flags = win.getDecorView().getSystemUiVisibility();
+            if (themeDark) flags &= ~(View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR);
+            else flags |= View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR
+                    | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+            win.getDecorView().setSystemUiVisibility(flags);
+        } catch (Exception ignored) {}
+    }
+
+    void setScreenView(View v) {
+        if (contentHost == null) {
+            contentHost = new FrameLayout(this);
+            contentHost.setBackgroundColor(BG);
+            setContentView(contentHost);
+        }
+        contentHost.setBackgroundColor(BG);
+        if (v.getParent() instanceof ViewGroup)
+            ((ViewGroup) v.getParent()).removeView(v);
+        contentHost.removeAllViews();
+        contentHost.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        if (splashOverlay != null && splashOverlay != v) {
+            View ov = splashOverlay; splashOverlay = null;
+            if (ov.getParent() instanceof ViewGroup)
+                ((ViewGroup) ov.getParent()).removeView(ov);
+            contentHost.addView(ov, new FrameLayout.LayoutParams(-1, -1));
+            ov.animate().alpha(0f).translationY(-dp(24)).setDuration(300)
+                    .withEndAction(() -> contentHost.removeView(ov)).start();
+        }
+    }
+
+    // ---------- lifecycle ----------
+    @Override protected void onCreate(Bundle b) {
+        super.onCreate(b);
+        refreshUiCache();
+        applyThemeColors();
+        Intent in = getIntent();
+        if (in != null) {
+            pendingQuickAdd = in.getBooleanExtra("quick_add", false);
+            pendingOpenUpdate = in.getBooleanExtra(UpdateChecker.EXTRA_OPEN_UPDATE, false)
+                    || in.getBooleanExtra("open_update", false);
+            pendingOpenNotifs = in.getBooleanExtra(
+                    ReminderReceiver.EXTRA_OPEN_NOTIFICATIONS, false);
+        }
+        showSplash();
+    }
+    @Override protected void onResume() {
+        super.onResume(); resumed = true;
+        // Re-lock after >1 minute in background (not for picker/share/voice).
+        if (splashDone && unlocked && pinSet() && stoppedAt > 0 && !externalIntent
+                && System.currentTimeMillis() - stoppedAt > 60_000) {
+            unlocked = false;
+            showLock("unlock");
+        }
+        stoppedAt = 0;
+        externalIntent = false;
+    }
+    @Override protected void onPause() { super.onPause(); resumed = false; }
+    @Override protected void onStop() {
+        super.onStop();
+        if (unlocked && !externalIntent) stoppedAt = System.currentTimeMillis();
+    }
+    @Override protected void onDestroy() {
+        handler.removeCallbacksAndMessages(null);
+        super.onDestroy();
+    }
+    @Override public void onConfigurationChanged(android.content.res.Configuration c) {
+        super.onConfigurationChanged(c);
+        if (splashDone && unlocked) render();
+    }
+    @Override protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        if (intent == null) return;
+        boolean qa = intent.getBooleanExtra("quick_add", false);
+        boolean ou = intent.getBooleanExtra(UpdateChecker.EXTRA_OPEN_UPDATE, false)
+                || intent.getBooleanExtra("open_update", false);
+        boolean on = intent.getBooleanExtra(
+                ReminderReceiver.EXTRA_OPEN_NOTIFICATIONS, false);
+        if (!unlocked) {
+            pendingQuickAdd |= qa; pendingOpenUpdate |= ou; pendingOpenNotifs |= on;
+            return;
+        }
+        if (qa) openAdd("expense", 0);
+        if (on) go("notifs");
+        if (ou) handler.postDelayed(() -> maybeShowUpdateSheet(true), 300);
+    }
+    @Override public void onBackPressed() {
+        if (drawerOpen) { hideDrawer(); return; }
+        if (!unlocked) { moveTaskToBack(true); return; }
+        if (!stack.isEmpty()) {
+            String[] prev = stack.remove(stack.size() - 1);
+            screen = prev[0]; param = prev[1];
+            pendingScroll = prev.length > 2 ? parseIntSafe(prev[2], 0) : 0;
+            render();
+        } else super.onBackPressed();
+    }
+    int parseIntSafe(String v, int d) { try { return Integer.parseInt(v); } catch (Exception e) { return d; } }
+    double parseD(String v) {
+        if (v == null) return 0;
+        try { return Double.parseDouble(v.trim().replace(",", "")); } catch (Exception e) { return 0; }
+    }
+
+    void go(String s) { go(s, ""); }
+    void go(String s, String p) {
+        if (screen.equals(s) && param.equals(p)) { render(); return; }
+        drawerOpen = false; drawerOverlay = null;
+        stack.add(new String[]{screen, param, String.valueOf(curScroll())});
+        screen = s; param = p; pendingAnim = true; pendingScroll = 0; render();
+    }
+    void goRoot(String s) {
+        drawerOpen = false; drawerOverlay = null;
+        tabScroll.put(screen + "|" + param, curScroll());
+        stack.clear(); screen = s; param = ""; pendingAnim = true;
+        Integer y = tabScroll.get(s + "|");
+        pendingScroll = y != null ? y : 0;
+        render();
+    }
+    int curScroll() { return currentSv != null ? currentSv.getScrollY() : 0; }
+
+    // ---------- UI helpers ----------
+    GradientDrawable roundBg(int fill, int stroke, float radius) {
+        GradientDrawable g = new GradientDrawable();
+        g.setColor(fill); g.setCornerRadius(dp(radius));
+        if (stroke != 0) g.setStroke(dp(1.2f), stroke);
+        return g;
+    }
+    TextView tv(String s, float size, boolean bold, int color) {
+        TextView v = new TextView(this);
+        v.setText(s); v.setTextSize(ts(size)); v.setTextColor(color);
+        if (fontNormal == null) refreshUiCache();
+        v.setTypeface(bold ? fontBold : fontNormal);
+        v.setLineSpacing(0, 1.12f);
+        return v;
+    }
+    LinearLayout col() { LinearLayout l = new LinearLayout(this); l.setOrientation(LinearLayout.VERTICAL); return l; }
+    LinearLayout row() {
+        LinearLayout l = new LinearLayout(this);
+        l.setOrientation(LinearLayout.HORIZONTAL); l.setGravity(Gravity.CENTER_VERTICAL);
+        return l;
+    }
+    void pad(View v, int l, int t, int r, int b) { v.setPadding(dp(l), dp(t), dp(r), dp(b)); }
+    LinearLayout.LayoutParams lp(int w, int h) { return new LinearLayout.LayoutParams(w, h); }
+    LinearLayout.LayoutParams lpW() { return new LinearLayout.LayoutParams(-1, -2); }
+    LinearLayout.LayoutParams lpWeight() { return new LinearLayout.LayoutParams(0, -2, 1f); }
+    void gap(LinearLayout parent, int h) { View v = new View(this); v.setLayoutParams(lp(1, dp(h))); parent.addView(v); }
+    void gapH(LinearLayout parent, int w) { View v = new View(this); v.setLayoutParams(lp(dp(w), 1)); parent.addView(v); }
+    void divider(LinearLayout parent) {
+        View v = new View(this); v.setLayoutParams(lp(-1, dp(1)));
+        v.setBackgroundColor(BORDER); parent.addView(v);
+    }
+    LinearLayout card(LinearLayout parent) {
+        LinearLayout c = col();
+        c.setBackground(roundBg(CARD, BORDER, 20));
+        pad(c, 15, 14, 15, 14);
+        LinearLayout.LayoutParams p = lpW(); p.bottomMargin = dp(11);
+        parent.addView(c, p);
+        if (animOn() && animatingNow && cardAnimIndex < 6) {
+            // Slide only — never alpha 0 (invisible cards over the dark
+            // background look like a black-screen flash).
+            int delay = cardAnimIndex * 18;
+            c.setTranslationY(dp(8));
+            c.animate().translationY(0f).setStartDelay(delay).setDuration(170).start();
+        }
+        cardAnimIndex++;
+        return c;
+    }
+    TextView pill(String s) {
+        TextView v = tv(s, 11, true, ACCENT2);
+        v.setBackground(roundBg(Color.TRANSPARENT, ACCENT, 999));
+        pad(v, 9, 4, 9, 4);
+        return v;
+    }
+    Button btn(String s, boolean primary) {
+        Button b = new Button(this);
+        b.setText(s); b.setTextSize(ts(15)); b.setTypeface(Typeface.DEFAULT_BOLD);
+        b.setTextColor(primary ? ONACCENT : TEXT);
+        b.setBackground(roundBg(primary ? ACCENT : CARD, primary ? ACCENT : BORDER, 14));
+        b.setAllCaps(false);
+        pad(b, 14, 8, 14, 8);
+        return b;
+    }
+    View iconBtn(String emoji, int badge, Runnable onClick) {
+        FrameLayout f = new FrameLayout(this);
+        int box = Math.max(36, Math.round(36 * cachedTextScale));
+        f.setLayoutParams(lp(dp(box), dp(box)));
+        TextView v = tv(emoji, 15, false, TEXT);
+        v.setIncludeFontPadding(false); v.setSingleLine(true);
+        v.setGravity(Gravity.CENTER);
+        v.setBackground(roundBg(CARD, BORDER, 999));
+        f.addView(v, new FrameLayout.LayoutParams(-1, -1));
+        if (badge > 0) {
+            TextView bd = tv(badge > 99 ? "99+" : String.valueOf(badge), 9, true, Color.WHITE);
+            bd.setGravity(Gravity.CENTER);
+            bd.setBackground(roundBg(Color.parseColor("#EF4444"), 0, 999));
+            FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
+                    dp(badge > 9 ? 20 : 16), dp(16), Gravity.TOP | Gravity.END);
+            f.addView(bd, p);
+        }
+        f.setOnClickListener(x -> onClick.run());
+        return f;
+    }
+    EditText input(String hint, String value, boolean numeric) {
+        EditText et = new EditText(this);
+        et.setText(value == null ? "" : value);
+        et.setHint(hint); et.setSingleLine(true);
+        et.setTextColor(TEXT); et.setHintTextColor(MUTED); et.setTextSize(ts(15));
+        et.setBackground(roundBg(BG, BORDER, 12));
+        if (numeric) et.setInputType(InputType.TYPE_CLASS_NUMBER
+                | InputType.TYPE_NUMBER_FLAG_DECIMAL | InputType.TYPE_NUMBER_FLAG_SIGNED);
+        et.setPadding(dp(14), dp(11), dp(14), dp(11));
+        return et;
+    }
+    void fieldLabel(LinearLayout parent, String label) {
+        parent.addView(tv(label, 13, true, MUTED));
+        gap(parent, 4);
+    }
+    void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
+    void toastLong(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
+    void infoDialog(String title, String body) {
+        new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setMessage(body)
+                .setPositiveButton(t("ঠিক আছে", "OK"), null).show();
+    }
+    void confirmDialog(String title, String body, Runnable yes) {
+        new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setMessage(body)
+                .setPositiveButton(t("হ্যাঁ, করুন", "Yes"), (d, w) -> yes.run())
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+    }
+    interface InputCb { void done(String v); }
+    void inputDialog(String title, String initial, boolean numeric, InputCb cb) {
+        LinearLayout box = col(); pad(box, 20, 8, 20, 0);
+        EditText et = input(title, initial, numeric);
+        box.addView(et, lpW());
+        new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setView(box)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> cb.done(et.getText().toString().trim()))
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+    }
+    interface PickCb { void picked(int idx); }
+    void showPicker(String title, String[] items, int selected, PickCb cb) {
+        new AlertDialog.Builder(this, dialogStyle()).setTitle(title)
+                .setSingleChoiceItems(items, selected, (d, w) -> { d.dismiss(); cb.picked(w); })
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+    }
+    /** Settings-style row: icon, title, subtitle, value, chevron. */
+    void settingRow(LinearLayout parent, String icon, String title, String sub,
+                    String value, Runnable onClick) {
+        LinearLayout line = row();
+        LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(7); p.bottomMargin = dp(7);
+        line.setLayoutParams(p);
+        TextView ic = tv(icon, 17, false, TEXT); ic.setGravity(Gravity.CENTER);
+        ic.setBackground(roundBg(iconBg(), 0, 12));
+        ic.setLayoutParams(lp(dp(40), dp(40)));
+        line.addView(ic);
+        gapH(line, 11);
+        LinearLayout mid = col();
+        mid.addView(tv(title, 14.5f, true, TEXT));
+        if (sub != null && !sub.isEmpty()) mid.addView(tv(sub, 11.5f, false, MUTED));
+        line.addView(mid, lpWeight());
+        if (value != null && !value.isEmpty()) {
+            TextView v = tv(value, 12.5f, true, ACCENT2); v.setGravity(Gravity.END);
+            line.addView(v);
+            gapH(line, 4);
+        }
+        line.addView(tv("›", 20, true, MUTED));
+        if (onClick != null) line.setOnClickListener(v -> onClick.run());
+        parent.addView(line);
+    }
+    void toggleRow(LinearLayout parent, String icon, String title, String sub,
+                   boolean on, Runnable onClick) {
+        LinearLayout line = row();
+        LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(7); p.bottomMargin = dp(7);
+        line.setLayoutParams(p);
+        TextView ic = tv(icon, 17, false, TEXT); ic.setGravity(Gravity.CENTER);
+        ic.setBackground(roundBg(iconBg(), 0, 12));
+        ic.setLayoutParams(lp(dp(40), dp(40)));
+        line.addView(ic);
+        gapH(line, 11);
+        LinearLayout mid = col();
+        mid.addView(tv(title, 14.5f, true, TEXT));
+        if (sub != null && !sub.isEmpty()) mid.addView(tv(sub, 11.5f, false, MUTED));
+        line.addView(mid, lpWeight());
+        TextView sw = tv(on ? "● ON" : "○ OFF", 12.5f, true, on ? ACCENT2 : MUTED);
+        sw.setBackground(roundBg(on ? iconBg() : BG, on ? ACCENT : BORDER, 999));
+        pad(sw, 10, 5, 10, 5);
+        line.addView(sw);
+        line.setOnClickListener(v -> onClick.run());
+        parent.addView(line);
+    }
+    void emptyState(LinearLayout parent, String icon, String title, String sub,
+                    String btnLabel, Runnable onClick) {
+        LinearLayout c = card(parent);
+        TextView ic = tv(icon, 34, false, TEXT); ic.setGravity(Gravity.CENTER);
+        c.addView(ic);
+        gap(c, 6);
+        TextView ti = tv(title, 16, true, TEXT); ti.setGravity(Gravity.CENTER);
+        c.addView(ti);
+        gap(c, 4);
+        TextView su = tv(sub, 12.5f, false, MUTED); su.setGravity(Gravity.CENTER);
+        c.addView(su);
+        if (btnLabel != null && onClick != null) {
+            gap(c, 12);
+            Button b = btn(btnLabel, true);
+            b.setOnClickListener(v -> onClick.run());
+            c.addView(b, lpW());
+        }
+    }
+    /** Horizontal progress bar with warning colour at 80% / 100%. */
+    void progressBar(LinearLayout parent, double frac) {
+        FrameLayout track = new FrameLayout(this);
+        LinearLayout.LayoutParams p = lpW(); p.height = dp(9);
+        track.setLayoutParams(p);
+        track.setBackground(roundBg(BORDER, 0, 999));
+        View fill = new View(this);
+        int col = frac >= 1.0 ? RED : frac >= 0.8 ? AMBER : ACCENT;
+        fill.setBackground(roundBg(col, 0, 999));
+        track.addView(fill, new FrameLayout.LayoutParams(0, -1));
+        final double f = Math.max(0, Math.min(1, frac));
+        track.post(() -> {
+            ViewGroup.LayoutParams fp = fill.getLayoutParams();
+            fp.width = Math.max(dp(9), (int) (track.getWidth() * f));
+            fill.setLayoutParams(fp);
+        });
+        parent.addView(track);
+    }
+    void sourceLine(LinearLayout parent, String text) {
+        gap(parent, 10);
+        divider(parent);
+        gap(parent, 7);
+        LinearLayout r = row(); r.setGravity(Gravity.TOP);
+        r.addView(tv("📚 ", 12, false, MUTED));
+        r.addView(tv("Source: ", 11.5f, true, ACCENT2));
+        TextView body = tv(text, 11.5f, false, MUTED);
+        body.setTypeface(Typeface.create(fontNormal, Typeface.ITALIC));
+        r.addView(body, lpWeight());
+        parent.addView(r);
+    }
+
+    // ---------- formatting / dates ----------
+    String bnNum(String s) {
+        if (!bn()) return s;
+        String digits = "০১২৩৪৫৬৭৮৯";
+        StringBuilder sb = new StringBuilder();
+        for (char c : s.toCharArray()) sb.append(c >= '0' && c <= '9' ? digits.charAt(c - '0') : c);
+        return sb.toString();
+    }
+    String num(double v) {
+        String s;
+        if (v == Math.floor(v) && Math.abs(v) < 1e15) s = String.format(Locale.US, "%,.0f", v);
+        else s = String.format(Locale.US, "%,.2f", v);
+        return bnNum(s);
+    }
+    String money(double v) { return Prefs.fmtBdt(this, v); }
+    String moneySigned(double v, String type) {
+        if ("income".equals(type)) return "+৳" + num(Math.abs(v));
+        if ("expense".equals(type)) return "-৳" + num(Math.abs(v));
+        return "৳" + num(Math.abs(v));
+    }
+    String curSymbol(String cur) {
+        if ("USD".equals(cur)) return "$";
+        if ("USDT".equals(cur)) return "₮";
+        return "৳";
+    }
+    String moneyCur(double v, String cur) {
+        if (cur == null || "BDT".equals(cur)) return money(v);
+        if ("USDT".equals(cur)) return (v < 0 ? "-" : "") + "₮" + num(Math.abs(v)) + " USDT";
+        return Prefs.fmtMoney(this, v, cur) + " " + cur;
+    }
+    String today() { return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(new Date()); }
+    String monthOf(String date) { return date != null && date.length() >= 7 ? date.substring(0, 7) : ""; }
+    String thisMonth() { return monthOf(today()); }
+    String monthStart(String month) { return month + "-01"; }
+    String monthEnd(String month) {
+        Calendar c = calOf(month + "-01");
+        c.set(Calendar.DAY_OF_MONTH, c.getActualMaximum(Calendar.DAY_OF_MONTH));
+        return fmtDate(c);
+    }
+    Calendar calOf(String iso) {
+        Calendar c = Calendar.getInstance();
+        try {
+            Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso);
+            if (d != null) c.setTime(d);
+        } catch (Exception ignored) {}
+        return c;
+    }
+    String fmtDate(Calendar c) {
+        return new SimpleDateFormat("yyyy-MM-dd", Locale.US).format(c.getTime());
+    }
+    String addDays(String iso, int days) {
+        Calendar c = calOf(iso); c.add(Calendar.DAY_OF_MONTH, days); return fmtDate(c);
+    }
+    String shiftMonth(String month, int delta) {
+        Calendar c = calOf(month + "-01"); c.add(Calendar.MONTH, delta);
+        return new SimpleDateFormat("yyyy-MM", Locale.US).format(c.getTime());
+    }
+    int daysInMonth(String month) { return calOf(month + "-01").getActualMaximum(Calendar.DAY_OF_MONTH); }
+    int dayOfMonth(String iso) { return calOf(iso).get(Calendar.DAY_OF_MONTH); }
+    long daysBetween(String from, String to) {
+        long a = calOf(from).getTimeInMillis(), b = calOf(to).getTimeInMillis();
+        return Math.round((b - a) / 86400000.0);
+    }
+    String dateLabel(String iso) {
+        try {
+            Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso);
+            if (d == null) return iso;
+            if (bn()) {
+                String[] wd = {"রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার"};
+                String[] mo = {"জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই",
+                        "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"};
+                Calendar c = Calendar.getInstance(); c.setTime(d);
+                return wd[c.get(Calendar.DAY_OF_WEEK) - 1] + ", "
+                        + bnNum(String.valueOf(c.get(Calendar.DAY_OF_MONTH))) + " "
+                        + mo[c.get(Calendar.MONTH)] + " " + bnNum(String.valueOf(c.get(Calendar.YEAR)));
+            }
+            return new SimpleDateFormat("EEEE, d MMMM yyyy", Locale.ENGLISH).format(d);
+        } catch (Exception e) { return iso; }
+    }
+    String dateShort(String iso) {
+        if (iso == null || iso.isEmpty()) return "—";
+        try {
+            Date d = new SimpleDateFormat("yyyy-MM-dd", Locale.US).parse(iso);
+            if (d == null) return iso;
+            if (bn()) {
+                String[] mo = {"জানু", "ফেব্রু", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই",
+                        "আগস্ট", "সেপ্টে", "অক্টো", "নভে", "ডিসে"};
+                Calendar c = Calendar.getInstance(); c.setTime(d);
+                return bnNum(String.valueOf(c.get(Calendar.DAY_OF_MONTH))) + " "
+                        + mo[c.get(Calendar.MONTH)] + " " + bnNum(String.valueOf(c.get(Calendar.YEAR)));
+            }
+            return new SimpleDateFormat("d MMM yyyy", Locale.ENGLISH).format(d);
+        } catch (Exception e) { return iso; }
+    }
+    String monthLabel(String month) {
+        try {
+            Date d = new SimpleDateFormat("yyyy-MM", Locale.US).parse(month);
+            if (d == null) return month;
+            if (bn()) {
+                String[] mo = {"জানুয়ারি", "ফেব্রুয়ারি", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই",
+                        "আগস্ট", "সেপ্টেম্বর", "অক্টোবর", "নভেম্বর", "ডিসেম্বর"};
+                Calendar c = Calendar.getInstance(); c.setTime(d);
+                return mo[c.get(Calendar.MONTH)] + " " + bnNum(String.valueOf(c.get(Calendar.YEAR)));
+            }
+            return new SimpleDateFormat("MMMM yyyy", Locale.ENGLISH).format(d);
+        } catch (Exception e) { return month; }
+    }
+    String greeting() {
+        int h = Calendar.getInstance().get(Calendar.HOUR_OF_DAY);
+        String name = Prefs.isNameSet(this) ? ", " + Prefs.name(this) : "";
+        if (bn()) return (h < 5 ? "শুভ রাত" : h < 12 ? "শুভ সকাল" : h < 16 ? "শুভ দুপুর"
+                : h < 19 ? "শুভ বিকাল" : "শুভ সন্ধ্যা") + name + " 👋";
+        return (h < 12 ? "Good morning" : h < 17 ? "Good afternoon" : "Good evening")
+                + name + " 👋";
+    }
+    String appVersion() {
+        try {
+            String v = UpdateChecker.currentVersion(this);
+            if (v != null && !v.isEmpty()) return v;
+        } catch (Exception ignored) {}
+        try {
+            String v = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+            return v == null ? "1.0" : v;
+        } catch (Exception e) { return "1.0"; }
+    }
+    double rateFor(String cur) {
+        if (cur == null || "BDT".equals(cur)) return 1;
+        return CurrencyRates.rateBdt(this, cur);
+    }
+
+    // ---------- logo (approved app icon via PackageManager, monogram fallback) ----------
+    View logoView(int sizeDp) {
+        try {
+            Drawable icon = null;
+            try { icon = getResources().getDrawable(R.drawable.ic_logo_png, getTheme()); }
+            catch (Exception ignored) {}
+            int resId = icon == null ? getApplicationInfo().icon : 0;
+            if (resId != 0) icon = getResources().getDrawable(resId, getTheme());
+            if (icon == null) icon = getPackageManager().getApplicationIcon(getPackageName());
+            if (icon != null) {
+                ImageView iv = new ImageView(this);
+                iv.setImageDrawable(icon);
+                iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+                iv.setAdjustViewBounds(true);
+                iv.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+                iv.setBackground(roundBg(CARD, BORDER, sizeDp * 0.24f));
+                int p = dp(sizeDp * 0.08f);
+                iv.setPadding(p, p, p, p);
+                return iv;
+            }
+        } catch (Exception ignored) {}
+        return new MonogramView(sizeDp);
+    }
+    /** Emoji-free canvas monogram: golden M + coin circle on dark green. */
+    class MonogramView extends View {
+        MonogramView(int sizeDp) {
+            super(MainActivity.this);
+            setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            float w = getWidth(), h = getHeight();
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            p.setColor(Color.parseColor("#062015"));
+            c.drawRoundRect(new RectF(0, 0, w, h), w * 0.24f, w * 0.24f, p);
+            p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(w * 0.03f);
+            p.setColor(Color.parseColor("#EAB308"));
+            c.drawRoundRect(new RectF(w * 0.05f, h * 0.05f, w * 0.95f, h * 0.95f),
+                    w * 0.2f, w * 0.2f, p);
+            // shield-ish M strokes
+            p.setStrokeWidth(w * 0.085f); p.setStrokeCap(Paint.Cap.ROUND);
+            p.setStrokeJoin(Paint.Join.ROUND);
+            android.graphics.Path m = new android.graphics.Path();
+            m.moveTo(w * 0.26f, h * 0.70f);
+            m.lineTo(w * 0.26f, h * 0.34f);
+            m.lineTo(w * 0.50f, h * 0.56f);
+            m.lineTo(w * 0.74f, h * 0.34f);
+            m.lineTo(w * 0.74f, h * 0.70f);
+            c.drawPath(m, p);
+            p.setStyle(Paint.Style.FILL);
+            c.drawCircle(w * 0.50f, h * 0.82f, w * 0.045f, p);
+        }
+    }
+
+    // ---------- splash (3.5s progress line, tap skips) ----------
+    View splashRoot = null, splashLogo = null, splashLine = null;
+    android.animation.ValueAnimator splashAnim = null;
+    void showSplash() {
+        applyThemeColors();
+        LinearLayout root = col();
+        root.setBackgroundColor(BG);
+        root.setGravity(Gravity.CENTER);
+        pad(root, 28, 28, 28, 28);
+        FrameLayout logoWrap = new FrameLayout(this);
+        logoWrap.setLayoutParams(lp(dp(132), dp(132)));
+        logoWrap.setClipChildren(false);
+        logoWrap.setClipToPadding(false);
+        View logo = logoView(132);
+        logoWrap.addView(logo, new FrameLayout.LayoutParams(-1, -1));
+        root.addView(logoWrap);
+        if (animOn()) {
+            logoWrap.setScaleX(0.7f); logoWrap.setScaleY(0.7f);
+            logoWrap.animate().scaleX(1f).scaleY(1f).setDuration(700).start();
+        }
+        gap(root, 22);
+        TextView name = tv("My Expense", 30, true, TEXT);
+        name.setGravity(Gravity.CENTER);
+        root.addView(name);
+        gap(root, 8);
+        TextView tag = tv(t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে",
+                "Track easily, spend wisely"), 15, false, ACCENT2);
+        tag.setGravity(Gravity.CENTER);
+        root.addView(tag);
+        gap(root, 26);
+        FrameLayout track = new FrameLayout(this);
+        track.setLayoutParams(lp(dp(160), dp(4)));
+        track.setBackground(roundBg(BORDER, 0, 999));
+        View line = new View(this);
+        line.setLayoutParams(new FrameLayout.LayoutParams(dp(160), dp(4)));
+        line.setBackground(roundBg(ACCENT, 0, 999));
+        track.addView(line);
+        root.addView(track);
+        line.setPivotX(0f);
+        line.setScaleX(0f);
+        splashLine = line;
+        LinearLayout bottom = col();
+        LinearLayout.LayoutParams bp = lpW(); bp.topMargin = dp(90);
+        bottom.setLayoutParams(bp);
+        TextView ver = tv("Version " + appVersion(), 12, false, MUTED);
+        ver.setGravity(Gravity.CENTER);
+        bottom.addView(ver);
+        gap(bottom, 4);
+        TextView dev = tv("Md. Mashrafe Fardoush", 13, true, MUTED);
+        dev.setGravity(Gravity.CENTER);
+        bottom.addView(dev);
+        root.addView(bottom);
+        root.setOnClickListener(v -> finishSplash());
+        splashRoot = root;
+        splashLogo = logoWrap;
+        setScreenView(root);
+        // One animator drives the line AND ends the splash, started on the
+        // first drawn frame so startup time never eats into the 3.5s.
+        root.post(() -> {
+            if (splashDone || splashLine == null) return;
+            splashAnim = android.animation.ValueAnimator.ofFloat(0f, 1f);
+            splashAnim.setDuration(3500);
+            splashAnim.setInterpolator(new android.view.animation.LinearInterpolator());
+            splashAnim.addUpdateListener(a ->
+                    splashLine.setScaleX((Float) a.getAnimatedValue()));
+            splashAnim.addListener(new android.animation.AnimatorListenerAdapter() {
+                @Override public void onAnimationEnd(android.animation.Animator a) {
+                    if (splashLine != null) splashLine.setScaleX(1f); // fully full first
+                    finishSplash();
+                }
+            });
+            splashAnim.start();
+        });
+    }
+    void finishSplash() {
+        if (splashDone) return;
+        splashDone = true;
+        if (splashAnim != null) {
+            splashAnim.removeAllListeners(); splashAnim.cancel(); splashAnim = null;
+        }
+        splashOverlay = splashRoot; // fade out over the next screen, no black gap
+        if (splashLogo != null)
+            splashLogo.animate().scaleX(1.15f).scaleY(1.15f).setDuration(300).start();
+        if (pinSet()) showLock("unlock");
+        else showLock("set1");
+    }
+
+    // ---------- password lock ----------
+    boolean pinSet() { return !sp().getString("pin_hash", "").isEmpty(); }
+    String hashPin(String pin, String salt) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-256");
+            byte[] out = md.digest((salt + ":" + pin).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder();
+            for (byte b : out) sb.append(String.format(Locale.US, "%02x", b));
+            return sb.toString();
+        } catch (Exception e) { return ""; }
+    }
+    void savePin(String pin) {
+        byte[] raw = new byte[16];
+        new SecureRandom().nextBytes(raw);
+        StringBuilder salt = new StringBuilder();
+        for (byte b : raw) salt.append(String.format(Locale.US, "%02x", b));
+        sp().edit().putString("pin_salt", salt.toString())
+                .putString("pin_hash", hashPin(pin, salt.toString())).apply();
+        Prefs.setLockEnabled(this, true);
+    }
+    boolean pinMatches(String pin) {
+        String salt = sp().getString("pin_salt", "");
+        String stored = sp().getString("pin_hash", "");
+        return !stored.isEmpty() && stored.equals(hashPin(pin, salt));
+    }
+    String lockStage = "unlock", lockFirstPin = "";
+    CancellationSignal bioCancel = null;
+    /** stage: set1 | set2 | unlock | change_old | change_new1 | change_new2 */
+    void showLock(String stage) {
+        lockStage = stage;
+        applyThemeColors();
+        LinearLayout root = col();
+        root.setBackgroundColor(BG);
+        root.setGravity(Gravity.CENTER);
+        pad(root, 30, 30, 30, 30);
+        root.addView(logoView(96));
+        gap(root, 18);
+        TextView name = tv("My Expense", 24, true, TEXT);
+        name.setGravity(Gravity.CENTER);
+        root.addView(name);
+        gap(root, 6);
+        String title, sub;
+        switch (stage) {
+            case "set1":
+                title = t("🔐 প্রথমে Password বসান", "🔐 Set your password first");
+                sub = t("আপনার হিসাব সুরক্ষিত রাখতে একটি PIN/Password বসান। প্রতিবার অ্যাপ খুললে এটি লাগবে।",
+                        "Set a PIN/password to protect your data. It will be asked on every open.");
+                break;
+            case "set2":
+                title = t("🔐 আবার একই Password দিন", "🔐 Repeat the same password");
+                sub = t("নিশ্চিত হতে আবার একই Password লিখুন।",
+                        "Type the same password again to confirm.");
+                break;
+            case "change_old":
+                title = t("🔐 পুরোনো Password দিন", "🔐 Enter current password");
+                sub = t("Password বদলাতে আগে বর্তমান Password দিতে হবে।",
+                        "Enter your current password to change it.");
+                break;
+            case "change_new1":
+                title = t("🔐 নতুন Password বসান", "🔐 Set a new password");
+                sub = t("নতুন PIN/Password লিখুন।", "Type your new PIN/password.");
+                break;
+            case "change_new2":
+                title = t("🔐 নতুন Password আবার দিন", "🔐 Repeat the new password");
+                sub = t("নিশ্চিত হতে আবার একই নতুন Password লিখুন।",
+                        "Type the same new password again to confirm.");
+                break;
+            default:
+                title = t("🔐 Password দিন", "🔐 Enter password");
+                sub = t("আপনার হিসাব দেখতে Password দিন।",
+                        "Enter your password to see your data.");
+        }
+        TextView ti = tv(title, 18, true, TEXT); ti.setGravity(Gravity.CENTER);
+        root.addView(ti);
+        gap(root, 6);
+        TextView su = tv(sub, 13, false, MUTED); su.setGravity(Gravity.CENTER);
+        root.addView(su);
+        if (stage.equals("set1")) {
+            gap(root, 12);
+            LinearLayout warn = row();
+            warn.setBackground(roundBg(Color.parseColor(themeDark ? "#3B2F0B" : "#FEF3C7"),
+                    AMBER, 14));
+            pad(warn, 13, 11, 13, 11);
+            warn.addView(tv(t("⚠️ সাবধান: Password ভুলে গেলে তা ফিরে পাওয়ার কোনো উপায় নেই — হিসাব আর খোলা যাবে না। এমন Password বসান যা মনে থাকবে, আর কোথাও লিখে রাখুন।",
+                    "⚠️ Warning: if you forget this password there is NO way to recover it — your data cannot be opened. Choose one you will remember and write it down somewhere safe."),
+                    12.5f, true, TEXT), lpWeight());
+            root.addView(warn, lpW());
+        }
+        gap(root, 18);
+        EditText pin = new EditText(this);
+        pin.setHint(t("PIN / Password", "PIN / Password"));
+        pin.setSingleLine(true);
+        pin.setTextColor(TEXT); pin.setHintTextColor(MUTED); pin.setTextSize(ts(17));
+        pin.setGravity(Gravity.CENTER);
+        pin.setBackground(roundBg(CARD, BORDER, 14));
+        pin.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
+        pin.setPadding(dp(16), dp(14), dp(16), dp(14));
+        pin.setImeOptions(EditorInfo.IME_ACTION_DONE);
+        root.addView(pin, lpW());
+        TextView err = tv("", 13, true, RED);
+        err.setGravity(Gravity.CENTER);
+        gap(root, 8);
+        root.addView(err);
+        gap(root, 8);
+        Button go = btn(stage.equals("unlock") ? t("🔓 খুলুন", "🔓 Unlock")
+                : t("➡️ পরের ধাপ", "➡️ Continue"), true);
+        root.addView(go, lpW());
+        Runnable submit = () -> {
+            String v = pin.getText().toString();
+            switch (lockStage) {
+                case "set1":
+                case "change_new1":
+                    if (v.length() < 4) {
+                        lockError(pin, err, t("কমপক্ষে ৪ অক্ষরের Password বসান।",
+                                "Use at least 4 characters."));
+                        return;
+                    }
+                    lockFirstPin = v;
+                    showLock(lockStage.equals("set1") ? "set2" : "change_new2");
+                    break;
+                case "set2":
+                case "change_new2":
+                    if (!v.equals(lockFirstPin)) {
+                        lockFirstPin = "";
+                        lockError(pin, err, t("দুইবারের Password মেলেনি। আবার প্রথম থেকে বসান।",
+                                "Passwords did not match. Start again."));
+                        handler.postDelayed(() -> showLock(
+                                lockStage.equals("set2") ? "set1" : "change_new1"), 900);
+                        return;
+                    }
+                    savePin(v);
+                    lockFirstPin = "";
+                    toast(t("✅ Password বসানো হয়েছে।", "✅ Password set."));
+                    enterApp();
+                    break;
+                case "change_old":
+                    if (!pinMatches(v)) {
+                        lockError(pin, err, t("পুরোনো Password ভুল হয়েছে।",
+                                "Current password is wrong."));
+                        return;
+                    }
+                    showLock("change_new1");
+                    break;
+                default: // unlock
+                    if (!pinMatches(v)) {
+                        lockError(pin, err, t("Password ভুল হয়েছে। আবার চেষ্টা করুন।",
+                                "Wrong password. Try again."));
+                        pin.setText("");
+                        return;
+                    }
+                    enterApp();
+            }
+        };
+        go.setOnClickListener(v -> submit.run());
+        pin.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == EditorInfo.IME_ACTION_DONE) { submit.run(); return true; }
+            return false;
+        });
+        if (stage.equals("unlock") && sp().getBoolean("fingerprint_on", false)) {
+            gap(root, 12);
+            Button fp = btn(t("👆 Fingerprint দিয়ে খুলুন", "👆 Unlock with fingerprint"), false);
+            fp.setOnClickListener(v -> tryFingerprint(err));
+            root.addView(fp, lpW());
+            handler.postDelayed(() -> { if (!unlocked) tryFingerprint(err); }, 500);
+        }
+        if (stage.startsWith("change")) {
+            gap(root, 10);
+            TextView cancel = tv(t("বাতিল করে ফিরে যান", "Cancel and go back"), 13, true, ACCENT2);
+            cancel.setGravity(Gravity.CENTER);
+            cancel.setPadding(dp(8), dp(8), dp(8), dp(8));
+            cancel.setOnClickListener(v -> { unlocked = true; render(); });
+            root.addView(cancel);
+        }
+        gap(root, 26);
+        TextView dev = tv("Md. Mashrafe Fardoush • Version " + appVersion(), 11, false, MUTED);
+        dev.setGravity(Gravity.CENTER);
+        root.addView(dev);
+        setScreenView(root);
+        pin.requestFocus();
+    }
+    void lockError(View field, TextView err, String msg) {
+        err.setText(msg);
+        // Shake (slide only, no alpha).
+        field.animate().translationX(dp(10)).setDuration(55)
+                .withEndAction(() -> field.animate().translationX(-dp(10)).setDuration(55)
+                        .withEndAction(() -> field.animate().translationX(dp(6)).setDuration(55)
+                                .withEndAction(() -> field.animate().translationX(0).setDuration(55).start())
+                                .start()).start()).start();
+        try {
+            android.os.Vibrator vib = (android.os.Vibrator) getSystemService(VIBRATOR_SERVICE);
+            if (vib != null) vib.vibrate(android.os.VibrationEffect.createOneShot(
+                    90, android.os.VibrationEffect.DEFAULT_AMPLITUDE));
+        } catch (Exception ignored) {}
+    }
+    void tryFingerprint(TextView err) {
+        if (Build.VERSION.SDK_INT < 28) {
+            err.setText(t("এই ফোনে Fingerprint সুবিধা নেই — Password দিন।",
+                    "Fingerprint is not available on this phone — use your password."));
+            return;
+        }
+        try {
+            android.hardware.biometrics.BiometricPrompt prompt =
+                    new android.hardware.biometrics.BiometricPrompt.Builder(this)
+                            .setTitle(t("My Expense খুলুন", "Unlock My Expense"))
+                            .setSubtitle(t("Fingerprint দিন, অথবা Password ব্যবহার করুন",
+                                    "Use your fingerprint, or your password"))
+                            .setNegativeButton(t("Password দেবো", "Use password"),
+                                    getMainExecutor(), (d, w) -> {})
+                            .build();
+            bioCancel = new CancellationSignal();
+            prompt.authenticate(bioCancel, getMainExecutor(),
+                    new android.hardware.biometrics.BiometricPrompt.AuthenticationCallback() {
+                        @Override public void onAuthenticationSucceeded(
+                                android.hardware.biometrics.BiometricPrompt.AuthenticationResult r) {
+                            enterApp();
+                        }
+                        @Override public void onAuthenticationError(int code, CharSequence msg) {
+                            err.setText(t("Fingerprint হয়নি — Password দিয়ে খুলুন।",
+                                    "Fingerprint did not work — unlock with your password."));
+                        }
+                        @Override public void onAuthenticationFailed() {
+                            err.setText(t("Fingerprint মেলেনি, আবার চেষ্টা করুন অথবা Password দিন।",
+                                    "Fingerprint not recognised. Try again or use your password."));
+                        }
+                    });
+        } catch (Exception e) {
+            err.setText(t("Fingerprint চালু করা যায়নি — Password দিয়ে খুলুন।",
+                    "Fingerprint could not start — unlock with your password."));
+        }
+    }
+    boolean appEnteredOnce = false;
+    void enterApp() {
+        unlocked = true;
+        stoppedAt = 0;
+        if (bioCancel != null) { try { bioCancel.cancel(); } catch (Exception ignored) {} bioCancel = null; }
+        if (budgetMonth.isEmpty()) budgetMonth = thisMonth();
+        if (calMonth.isEmpty()) calMonth = thisMonth();
+        if (reportMonth.isEmpty()) reportMonth = thisMonth();
+        render();
+        if (!appEnteredOnce) {
+            appEnteredOnce = true;
+            try { BackupUtil.schedule(this); } catch (Exception ignored) {}
+            maybeAutoUpdateCheck();
+            checkDueReminders();
+            checkAutoBackup();
+            if (CurrencyRates.autoRefreshOn(this) && CurrencyRates.isStale(this))
+                handler.postDelayed(() -> refreshRates(false), 1200);
+        }
+        if (pendingQuickAdd) {
+            pendingQuickAdd = false;
+            handler.postDelayed(() -> openAdd("expense", 0), 250);
+        }
+        if (pendingOpenNotifs) {
+            pendingOpenNotifs = false;
+            handler.postDelayed(() -> go("notifs"), 250);
+        }
+        if (pendingOpenUpdate) {
+            pendingOpenUpdate = false;
+            handler.postDelayed(() -> maybeShowUpdateSheet(true), 450);
+        } else {
+            handler.postDelayed(() -> maybeShowUpdateSheet(false), 600);
+        }
+    }
+    void lockNow() {
+        unlocked = false;
+        drawerOpen = false;
+        showLock("unlock");
+    }
+
+    // ---------- render root (pinned top/bottom, middle scrolls) ----------
+    void render() {
+        if (!unlocked) return;
+        refreshUiCache();
+        animatingNow = pendingAnim; pendingAnim = false;
+        cardAnimIndex = 0;
+        final String key = screen + "|" + param;
+        final int restoreY;
+        if (pendingScroll >= 0) restoreY = pendingScroll;
+        else if (key.equals(currentKey)) restoreY = curScroll();
+        else restoreY = 0;
+        pendingScroll = -1;
+        applyThemeColors();
+        LinearLayout root = col();
+        root.setBackgroundColor(BG);
+        root.addView(topBar());
+        divider(root);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout content = col();
+        pad(content, 13, 10, 13, 16);
+        sv.addView(content);
+        root.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        divider(root);
+        root.addView(bottomNav());
+        switch (screen) {
+            case "history": screenHistory(content); break;
+            case "add": screenAdd(content); break;
+            case "analysis": screenAnalysis(content); break;
+            case "settings": screenSettings(content); break;
+            case "accounts": screenAccounts(content); break;
+            case "categories": screenCategories(content); break;
+            case "budgets": screenBudgets(content); break;
+            case "recurring": screenRecurring(content); break;
+            case "goals": screenGoals(content); break;
+            case "debts": screenDebts(content); break;
+            case "zakat": screenZakat(content); break;
+            case "reports": screenReports(content); break;
+            case "notifs": screenNotifs(content); break;
+            case "calendar": screenCalendar(content); break;
+            case "daytxns": screenDayTxns(content, param.isEmpty() ? today() : param); break;
+            case "currencies": screenCurrencies(content); break;
+            case "profile": screenProfile(content); break;
+            case "search": screenSearch(content); break;
+            case "features": screenFeatures(content); break;
+            case "privacy": screenPrivacy(content); break;
+            case "developer": screenDeveloper(content); break;
+            case "about": screenAbout(content); break;
+            default: screenHome(content);
+        }
+        rootView = root;
+        if (drawerOpen) {
+            FrameLayout frame = new FrameLayout(this);
+            frame.addView(root);
+            View dim = new View(this);
+            dim.setBackgroundColor(Color.parseColor("#99000000"));
+            dim.setOnClickListener(v -> hideDrawer());
+            frame.addView(dim, new FrameLayout.LayoutParams(-1, -1));
+            View drawer = drawerPanel();
+            frame.addView(drawer);
+            drawerOverlay = frame;
+            setScreenView(frame);
+            if (animOn() && animatingNow) {
+                drawer.setTranslationX(-getResources().getDisplayMetrics().widthPixels * 0.84f);
+                drawer.animate().translationX(0f).setDuration(260).start();
+            }
+        } else {
+            drawerOverlay = null;
+            setScreenView(root);
+        }
+        currentSv = sv; currentKey = key;
+        if (restoreY > 0) {
+            sv.getViewTreeObserver().addOnGlobalLayoutListener(
+                    new android.view.ViewTreeObserver.OnGlobalLayoutListener() {
+                        @Override public void onGlobalLayout() {
+                            sv.getViewTreeObserver().removeOnGlobalLayoutListener(this);
+                            sv.scrollTo(0, restoreY);
+                        }
+                    });
+            sv.post(() -> sv.scrollTo(0, restoreY));
+        }
+    }
+
+    View topBar() {
+        LinearLayout bar = row();
+        pad(bar, 12, 10, 12, 6);
+        bar.addView(iconBtn("☰", 0, this::showDrawer));
+        gapH(bar, 6);
+        if (screen.equals("home")) {
+            View logo = logoView(40);
+            logo.setOnClickListener(v -> go("about"));
+            bar.addView(logo);
+            LinearLayout names = col();
+            LinearLayout.LayoutParams np = lp(0, -2); np.weight = 1; np.leftMargin = dp(8);
+            TextView name = tv("My Expense", 16, true, TEXT);
+            name.setSingleLine(true);
+            TextView tag = tv(t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে",
+                    "Track easily, spend wisely"), 11, false, MUTED);
+            tag.setSingleLine(true);
+            names.addView(name); names.addView(tag);
+            names.setOnClickListener(v -> go("about"));
+            bar.addView(names, np);
+        } else {
+            if (!stack.isEmpty()) {
+                bar.addView(iconBtn("←", 0, this::onBackPressed));
+                gapH(bar, 6);
+            }
+            LinearLayout names = col();
+            names.addView(tv(screenTitle(), 19, true, TEXT));
+            names.addView(tv(screenSubtitle(), 12, false, MUTED));
+            bar.addView(names, lpWeight());
+        }
+        bar.addView(iconBtn("🔍", 0, () -> go("search")));
+        gapH(bar, 6);
+        int unread = 0;
+        try { unread = db().unreadNotifs(); } catch (Exception ignored) {}
+        bar.addView(iconBtn("🔔", unread, () -> go("notifs")));
+        gapH(bar, 6);
+        View avatar = avatarView(38);
+        avatar.setContentDescription("Profile");
+        avatar.setOnClickListener(v -> goRoot("profile"));
+        bar.addView(avatar);
+        return bar;
+    }
+    String screenTitle() {
+        switch (screen) {
+            case "history": return "History";
+            case "add": return editTxnId > 0 ? t("হিসাব বদলান", "Edit Entry")
+                    : t("নতুন হিসাব", "Add Entry");
+            case "analysis": return t("বিশ্লেষণ (Analysis)", "Analysis");
+            case "settings": return "Settings";
+            case "accounts": return t("হিসাবের খাতা (Accounts)", "Accounts");
+            case "categories": return t("খাত (Categories)", "Categories");
+            case "budgets": return "Budget";
+            case "recurring": return t("নিয়মিত বিল (Recurring)", "Recurring & Bills");
+            case "goals": return t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals");
+            case "debts": return t("পাওনা-দেনা", "Debts & Loans");
+            case "zakat": return t("যাকাত হিসাব", "Zakat Calculator");
+            case "reports": return t("রিপোর্ট (Reports)", "Reports");
+            case "notifs": return t("নোটিফিকেশন", "Notifications");
+            case "calendar": return t("ক্যালেন্ডার", "Calendar");
+            case "daytxns": return dateShort(param);
+            case "currencies": return t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices");
+            case "profile": return "Profile";
+            case "search": return t("খুঁজুন", "Search");
+            case "features": return t("সব Feature", "All Features");
+            case "privacy": return "Privacy Policy";
+            case "developer": return "Developer Info";
+            case "about": return "About";
+            default: return "My Expense";
+        }
+    }
+    String screenSubtitle() {
+        switch (screen) {
+            case "history": return t("সব আয়-খরচের তালিকা", "All income & expenses");
+            case "add": return t("আয়, খরচ বা Transfer যোগ করুন", "Add income, expense or transfer");
+            case "analysis": return t("কোথায় কত খরচ হচ্ছে", "Where your money goes");
+            case "settings": return t("ভাষা, থিম ও সব অপশন এক জায়গায়", "Language, theme and all options");
+            case "accounts": return t("নগদ, ব্যাংক, বিকাশ — সব খাতা", "Cash, bank, mobile banking");
+            case "categories": return t("খরচ আর আয়ের খাত সাজান", "Organise income & expense heads");
+            case "budgets": return t("মাসের খরচের সীমা ঠিক করুন", "Set monthly spending limits");
+            case "recurring": return t("ভাড়া, বিল, বেতন — মনে করিয়ে দেবে", "Rent, bills, salary reminders");
+            case "goals": return t("ঈদ, ভ্রমণ, জরুরি — লক্ষ্য ধরে জমান", "Save towards your goals");
+            case "debts": return t("কে কত পাবে, কাকে কত দিতে হবে", "Who owes whom");
+            case "zakat": return t("সম্পদের ২.৫% যাকাত হিসাব", "2.5% of eligible wealth");
+            case "reports": return t("CSV, ছবি আর PDF শেয়ার করুন", "Share CSV, image card & PDF");
+            case "notifs": return t("বিল আর Budget-এর খবর", "Bill & budget alerts");
+            case "calendar": return t("প্রতিদিনের খরচ এক নজরে", "Daily spending at a glance");
+            case "privacy": return t("তথ্য থাকে শুধু আপনার ফোনে", "Your data stays on your phone");
+            case "developer": return t("কার তৈরি এই অ্যাপ", "Who built this app");
+            case "currencies": return t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices");
+            case "profile": return t("নাম, ছবি আর দ্রুত লিংক", "Name, photo & quick links");
+            case "search": return t("হিসাব, খাত, পেজ খুঁজুন", "Search entries, categories, screens");
+            case "features": return t("এই অ্যাপে কী কী আছে", "Everything this app can do");
+            default: return t("হিসাব রাখুন সহজে", "Track easily, spend wisely");
+        }
+    }
+    void showDrawer() {
+        if (drawerOpen || rootView == null) return;
+        drawerOpen = true;
+        FrameLayout frame = new FrameLayout(this);
+        if (rootView.getParent() instanceof ViewGroup)
+            ((ViewGroup) rootView.getParent()).removeView(rootView);
+        frame.addView(rootView);
+        View dim = new View(this);
+        dim.setBackgroundColor(Color.parseColor("#99000000"));
+        dim.setOnClickListener(v -> hideDrawer());
+        frame.addView(dim, new FrameLayout.LayoutParams(-1, -1));
+        View drawer = drawerPanel();
+        frame.addView(drawer);
+        drawerOverlay = frame;
+        setScreenView(frame);
+        if (animOn()) {
+            drawer.setTranslationX(-getResources().getDisplayMetrics().widthPixels * 0.84f);
+            drawer.animate().translationX(0f).setDuration(220).start();
+        }
+    }
+    void hideDrawer() {
+        if (!drawerOpen) return;
+        drawerOpen = false; drawerOverlay = null;
+        if (rootView != null) {
+            if (rootView.getParent() instanceof ViewGroup)
+                ((ViewGroup) rootView.getParent()).removeView(rootView);
+            setScreenView(rootView);
+        } else render();
+    }
+    View drawerPanel() {
+        int width = (int) (getResources().getDisplayMetrics().widthPixels * 0.80f);
+        LinearLayout outer = col();
+        outer.setLayoutParams(new FrameLayout.LayoutParams(width, -1, Gravity.START));
+        outer.setBackgroundColor(BG);
+        LinearLayout header = col();
+        pad(header, 12, 12, 12, 8);
+        LinearLayout head = row();
+        head.addView(iconBtn("←", 0, this::hideDrawer));
+        gapH(head, 8);
+        LinearLayout titles = col();
+        titles.addView(tv(t("সব মেনু", "All Menu"), 18, true, TEXT));
+        titles.addView(tv(t("যেখানে যেতে চান বেছে নিন", "Pick where you want to go"), 11, false, MUTED));
+        String month = thisMonth();
+        titles.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
+                + money(db().sumBdt("expense", monthStart(month), monthEnd(month))),
+                11, true, ACCENT2));
+        head.addView(titles, lpWeight());
+        View logo = logoView(42);
+        logo.setOnClickListener(v -> { drawerOpen = false; go("about"); });
+        head.addView(logo);
+        header.addView(head);
+        outer.addView(header);
+        LinearLayout srow = row(); pad(srow, 12, 4, 12, 8);
+        final android.widget.EditText sq = new android.widget.EditText(this);
+        sq.setHint(t("খুঁজুন…", "Search…")); sq.setSingleLine(true);
+        sq.setTextColor(TEXT); sq.setHintTextColor(MUTED);
+        sq.setBackground(roundBg(CARD, BORDER, 12)); pad(sq, 12, 8, 12, 8);
+        srow.addView(sq, lpWeight()); gapH(srow, 8);
+        Button sb = btn(t("🔍 খুঁজুন", "🔍 Search"), true);
+        sb.setOnClickListener(v -> { drawerOpen = false; searchQuery = sq.getText().toString(); go("search"); });
+        srow.addView(sb);
+        outer.addView(srow);
+        divider(outer);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout panel = col();
+        pad(panel, 12, 10, 12, 14);
+        sv.addView(panel);
+        outer.addView(sv, new LinearLayout.LayoutParams(-1, 0, 1f));
+        String[][] items = {
+            {"🏠", "Home", t("আজকের হিসাব এক নজরে", "Today at a glance"), "home"},
+            {"➕", t("নতুন হিসাব যোগ করুন", "Add Entry"), t("আয় / খরচ / Transfer", "Income / expense / transfer"), "add"},
+            {"📅", "History", t("আগের সব হিসাব দেখুন", "See all past entries"), "history"},
+            {"📊", t("বিশ্লেষণ (Analysis)", "Analysis"), t("Chart, ক্যালেন্ডার, পূর্বাভাস", "Charts, calendar, forecast"), "analysis"},
+            {"👛", t("হিসাবের খাতা (Accounts)", "Accounts"), t("নগদ, ব্যাংক, বিকাশ", "Cash, bank, mobile banking"), "accounts"},
+            {"🏷️", t("খাত (Categories)", "Categories"), t("খরচ-আয়ের খাত সাজান", "Organise heads"), "categories"},
+            {"🎯", "Budget", t("মাসের খরচের সীমা", "Monthly spending limits"), "budgets"},
+            {"🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"), t("ভাড়া, বিলের Reminder", "Rent & bill reminders"), "recurring"},
+            {"🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"), t("লক্ষ্য ধরে টাকা জমান", "Save towards goals"), "goals"},
+            {"🤝", t("পাওনা-দেনা", "Debts & Loans"), t("ধার, Loan আর EMI", "Loans & EMI"), "debts"},
+            {"🕌", t("যাকাত হিসাব", "Zakat Calculator"), t("সম্পদের ২.৫% হিসাব", "2.5% of eligible wealth"), "zakat"},
+            {"📄", t("রিপোর্ট (Reports)", "Reports"), t("CSV, ছবি, PDF শেয়ার", "Share CSV, image, PDF"), "reports"},
+            {"🗓️", t("ক্যালেন্ডার", "Calendar"), t("প্রতিদিনের খরচ", "Daily spending"), "calendar"},
+            {"💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"), t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices"), "currencies"},
+            {"🔔", t("নোটিফিকেশন", "Notifications"), t("বিল আর Budget-এর খবর", "Bill & budget alerts"), "notifs"},
+            {"👤", "Profile", t("নাম, ছবি আর দ্রুত লিংক", "Name, photo & quick links"), "profile"},
+            {"🔍", t("খুঁজুন (Search)", "Search"), t("হিসাব, খাত, পেজ খুঁজুন", "Search entries, categories, screens"), "search"},
+            {"⚙️", "Settings", t("ভাষা, থিম, Backup", "Language, theme, backup"), "settings"},
+            {"🌟", t("সব Feature", "All Features"), t("অ্যাপে কী কী আছে", "Everything in this app"), "features"},
+            {"📄", "Privacy Policy", t("তথ্য থাকে আপনার ফোনে", "Data stays on your phone"), "privacy"},
+            {"👨‍💻", "Developer Info", t("কার তৈরি এই অ্যাপ", "Who built this app"), "developer"},
+            {"ℹ️", "About", t("অ্যাপটা কী কাজে লাগে", "What this app is for"), "about"},
+            {"⏰", t("Reminder", "Reminders"), t("বিল ও সারাংশের খবর", "Bill & summary alerts"), "recurring"},
+            {"🛡️", t("Permissions", "Permissions"), t("কী কী অনুমতি লাগে", "What permissions are used"), "privacy"},
+            {"❓", t("Help", "Help"), t("কীভাবে ব্যবহার করবেন", "How to use"), "features"},
+            {"🔒", t("এখনই Lock করুন", "Lock now"), t("Password দিয়ে বন্ধ করুন", "Lock with password"), "lock"},
+        };
+        for (String[] it : items) {
+            LinearLayout line = row();
+            LinearLayout.LayoutParams lp2 = lpW(); lp2.bottomMargin = dp(6);
+            line.setLayoutParams(lp2);
+            line.setBackground(roundBg(CARD, BORDER, 14));
+            pad(line, 11, 9, 11, 9);
+            TextView ic = tv(it[0], 16, false, TEXT); ic.setGravity(Gravity.CENTER);
+            ic.setBackground(roundBg(iconBg(), 0, 12));
+            ic.setLayoutParams(lp(dp(38), dp(38)));
+            line.addView(ic);
+            gapH(line, 10);
+            LinearLayout mid = col();
+            boolean active = it[3].equals(screen);
+            mid.addView(tv(it[1], 14, true, active ? ACCENT2 : TEXT));
+            mid.addView(tv(it[2], 11, false, MUTED));
+            line.addView(mid, lpWeight());
+            if (it[3].equals("notifs")) {
+                int unread = 0;
+                try { unread = db().unreadNotifs(); } catch (Exception ignored) {}
+                if (unread > 0) line.addView(pill(bnNum(String.valueOf(unread))));
+            }
+            final String dest = it[3];
+            line.setOnClickListener(v -> {
+                drawerOpen = false;
+                if (dest.equals("lock")) lockNow();
+                else if (dest.equals("add")) openAdd("expense", 0);
+                else if (dest.equals("home") || dest.equals("history")
+                        || dest.equals("profile") || dest.equals("settings")) goRoot(dest);
+                else go(dest);
+            });
+            panel.addView(line);
+        }
+        gap(panel, 6);
+        TextView foot = tv("My Expense v" + appVersion() + " • "
+                + t("হিসাব রাখুন সহজে", "Track easily, spend wisely"), 10.5f, false, MUTED);
+        foot.setGravity(Gravity.CENTER);
+        panel.addView(foot);
+        return outer;
+    }
+    View bottomNav() {
+        FrameLayout outer = new FrameLayout(this);
+        outer.setClipChildren(false);
+        outer.setClipToPadding(false);
+        LinearLayout nav = row();
+        nav.setBackground(roundBg(CARD, BORDER, 999));
+        nav.setClipChildren(false);
+        nav.setClipToPadding(false);
+        pad(nav, 6, 6, 6, 6);
+        nav.addView(navItem("🏠", "Home", screen.equals("home"), () -> goRoot("home")));
+        nav.addView(navItem("📅", "History", screen.equals("history"), () -> goRoot("history")));
+        View spacer = new View(this);
+        spacer.setLayoutParams(lp(dp(56), dp(1)));
+        nav.addView(spacer);
+        nav.addView(navItem("👤", "Profile", screen.equals("profile"), () -> goRoot("profile")));
+        nav.addView(navItem("⚙️", "Settings", screen.equals("settings"), () -> goRoot("settings")));
+        FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(-1, -2);
+        np.leftMargin = dp(10); np.rightMargin = dp(10);
+        np.topMargin = dp(20); np.bottomMargin = dp(10);
+        outer.addView(nav, np);
+        TextView centre = tv("➕", 22, true, ONACCENT);
+        centre.setGravity(Gravity.CENTER);
+        centre.setIncludeFontPadding(false);
+        centre.setSingleLine(true);
+        centre.setBackground(roundBg(ACCENT, ACCENT, 999));
+        centre.setElevation(dp(6));
+        centre.setContentDescription(t("নতুন হিসাব যোগ করুন", "Add entry"));
+        centre.setOnClickListener(v -> openAdd("expense", 0));
+        FrameLayout.LayoutParams cp = new FrameLayout.LayoutParams(dp(56), dp(56));
+        cp.gravity = Gravity.TOP | Gravity.CENTER_HORIZONTAL;
+        outer.addView(centre, cp);
+        return outer;
+    }
+    View navItem(String icon, String label, boolean active, Runnable onClick) {
+        LinearLayout l = col();
+        l.setGravity(Gravity.CENTER);
+        l.setLayoutParams(lpWeight());
+        TextView i = tv(icon, 19, false, active ? ACCENT2 : MUTED);
+        i.setGravity(Gravity.CENTER);
+        TextView tx = tv(label, 11.5f, active, active ? ACCENT2 : MUTED);
+        tx.setGravity(Gravity.CENTER);
+        l.addView(i); l.addView(tx);
+        if (active) {
+            l.setBackground(roundBg(iconBg(), 0, 999));
+            if (animOn()) {
+                l.setScaleX(0.85f); l.setScaleY(0.85f);
+                l.animate().scaleX(1f).scaleY(1f).setDuration(280).start();
+            }
+        }
+        pad(l, 2, 4, 2, 4);
+        l.setOnClickListener(v -> onClick.run());
+        return l;
+    }
+
+    // ---------- lookups ----------
+    Db.Account accountById(long id) {
+        return id <= 0 ? null : db().getAccount(id);
+    }
+    String accountName(long id) {
+        Db.Account a = accountById(id);
+        return a == null ? t("(মুছে ফেলা খাতা)", "(deleted account)") : a.name;
+    }
+    Db.Category categoryById(long id) {
+        return id <= 0 ? null : db().getCategory(id);
+    }
+    String categoryName(long id) {
+        Db.Category c = categoryById(id);
+        return c == null ? t("অন্যান্য", "Other") : c.name;
+    }
+    String categoryIcon(long id) {
+        Db.Category c = categoryById(id);
+        return c == null || c.icon == null || c.icon.isEmpty() ? "🏷️" : c.icon;
+    }
+    int categoryColor(long id, int fallback) {
+        Db.Category c = categoryById(id);
+        return c != null && c.color != 0 ? c.color : fallback;
+    }
+    double txnBdt(Db.Txn tx) { return Db.bdtValue(tx); }
+    String accountTypeLabel(String type) {
+        if (type == null) return t("অন্যান্য", "Other");
+        switch (type) {
+            case "cash": return t("নগদ (Cash)", "Cash");
+            case "bank": return t("ব্যাংক (Bank)", "Bank");
+            case "mobile": return t("মোবাইল ব্যাংকিং", "Mobile Banking");
+            case "card": return t("কার্ড (Card)", "Card");
+            case "wallet": return t("ওয়ালেট (Wallet)", "Wallet");
+            default: return t("অন্যান্য", "Other");
+        }
+    }
+    String accountTypeIcon(String type) {
+        if (type == null) return "👛";
+        switch (type) {
+            case "cash": return "💵";
+            case "bank": return "🏦";
+            case "mobile": return "📱";
+            case "card": return "💳";
+            case "wallet": return "👛";
+            default: return "🧾";
+        }
+    }
+    double totalBalanceBdt() {
+        double sum = 0;
+        for (Db.Account a : db().listAccounts()) {
+            double bal = db().accountBalance(a.id);
+            String cur = a.currency == null ? "BDT" : a.currency;
+            if ("BDT".equals(cur)) sum += bal;
+            else {
+                double r = rateFor(cur);
+                if (r > 0) sum += bal * r;
+            }
+        }
+        return sum;
+    }
+    boolean hasUnratedForeignAccount() {
+        for (Db.Account a : db().listAccounts()) {
+            String cur = a.currency == null ? "BDT" : a.currency;
+            if (!"BDT".equals(cur) && rateFor(cur) <= 0) return true;
+        }
+        return false;
+    }
+    List<Db.Txn> sortedTxns(List<Db.Txn> in) {
+        List<Db.Txn> list = new ArrayList<>(in);
+        Collections.sort(list, (a, b) -> {
+            int c = Long.compare(b.date, a.date);
+            return c != 0 ? c : Long.compare(b.id, a.id);
+        });
+        return list;
+    }
+    /** One transaction row (tap = details with edit/delete/receipt). */
+    void txnRow(LinearLayout parent, Db.Txn tx, boolean showDate) {
+        LinearLayout line = row();
+        LinearLayout.LayoutParams p = lpW(); p.topMargin = dp(6); p.bottomMargin = dp(6);
+        line.setLayoutParams(p);
+        String icon = "transfer".equals(tx.type) ? "🔁" : categoryIcon(tx.categoryId);
+        TextView ic = tv(icon, 17, false, TEXT); ic.setGravity(Gravity.CENTER);
+        int tint = "income".equals(tx.type) ? ACCENT
+                : "transfer".equals(tx.type) ? GOLD : categoryColor(tx.categoryId, RED);
+        ic.setBackground(roundBg(iconBg(), tint, 12));
+        ic.setLayoutParams(lp(dp(42), dp(42)));
+        line.addView(ic);
+        gapH(line, 11);
+        LinearLayout mid = col();
+        String title;
+        if ("transfer".equals(tx.type))
+            title = accountName(tx.accountId) + " → " + accountName(tx.toAccountId);
+        else title = categoryName(tx.categoryId);
+        if (tx.note != null && !tx.note.isEmpty()) title = tx.note;
+        TextView ti = tv(title, 14.5f, true, TEXT);
+        ti.setSingleLine(true);
+        ti.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mid.addView(ti);
+        StringBuilder sub = new StringBuilder();
+        if (showDate) sub.append(dateShort(iso(tx.date))).append(" • ");
+        sub.append(accountName(tx.accountId));
+        if (!"transfer".equals(tx.type) && tx.note != null && !tx.note.isEmpty())
+            sub.append(" • ").append(categoryName(tx.categoryId));
+        if (tx.member != null && !tx.member.isEmpty()) sub.append(" • 👨‍👩‍👧 ").append(tx.member);
+        if (tx.receipt != null && !tx.receipt.isEmpty()) sub.append(" • 🧾");
+        TextView su = tv(sub.toString(), 11.5f, false, MUTED);
+        su.setSingleLine(true);
+        su.setEllipsize(android.text.TextUtils.TruncateAt.END);
+        mid.addView(su);
+        line.addView(mid, lpWeight());
+        LinearLayout amt = col();
+        amt.setGravity(Gravity.END);
+        int col = "income".equals(tx.type) ? ACCENT2
+                : "expense".equals(tx.type) ? RED : GOLD;
+        TextView av = tv(moneySigned(txnBdt(tx), tx.type), 14.5f, true, col);
+        av.setGravity(Gravity.END);
+        amt.addView(av);
+        if (tx.currency != null && !"BDT".equals(tx.currency)) {
+            TextView cv = tv(moneyCur(tx.amount, tx.currency), 10.5f, false, MUTED);
+            cv.setGravity(Gravity.END);
+            amt.addView(cv);
+        }
+        line.addView(amt);
+        line.setOnClickListener(v -> txnDetailDialog(tx));
+        parent.addView(line);
+    }
+    void txnDetailDialog(Db.Txn tx) {
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        String typeLabel = "income".equals(tx.type) ? t("💚 আয় (Income)", "💚 Income")
+                : "expense".equals(tx.type) ? t("🔴 খরচ (Expense)", "🔴 Expense")
+                : t("🔁 Transfer", "🔁 Transfer");
+        box.addView(tv(typeLabel + "  •  " + moneyCur(tx.amount,
+                tx.currency == null ? "BDT" : tx.currency), 17, true, TEXT));
+        gap(box, 8);
+        if (tx.currency != null && !"BDT".equals(tx.currency))
+            box.addView(tv(t("টাকায়: ", "In BDT: ") + money(txnBdt(tx))
+                    + "  (Rate: " + num(tx.rate) + ")", 13, false, MUTED));
+        box.addView(tv(t("তারিখ: ", "Date: ") + dateLabel(iso(tx.date)), 13, false, TEXT));
+        box.addView(tv(t("খাতা: ", "Account: ") + accountName(tx.accountId)
+                + ("transfer".equals(tx.type) ? " → " + accountName(tx.toAccountId) : ""),
+                13, false, TEXT));
+        if (!"transfer".equals(tx.type))
+            box.addView(tv(t("খাত: ", "Category: ") + categoryIcon(tx.categoryId)
+                    + " " + categoryName(tx.categoryId), 13, false, TEXT));
+        if (tx.note != null && !tx.note.isEmpty())
+            box.addView(tv(t("নোট: ", "Note: ") + tx.note, 13, false, TEXT));
+        if (tx.member != null && !tx.member.isEmpty())
+            box.addView(tv(t("কার জন্য: ", "For: ") + tx.member, 13, false, TEXT));
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("হিসাবের বিবরণ", "Entry details")).setView(box)
+                .setPositiveButton(t("✏️ বদলান (Edit)", "✏️ Edit"), (d, w) -> openAdd(tx.type, tx.id))
+                .setNegativeButton(t("বন্ধ করুন", "Close"), null);
+        if (tx.receipt != null && !tx.receipt.isEmpty())
+            b.setNeutralButton(t("🧾 রসিদ দেখুন", "🧾 Receipt"), (d, w) -> showReceipt(tx.receipt));
+        AlertDialog dlg = b.show();
+        // Delete lives below the details so it is never tapped by accident.
+        Button del = btn(t("🗑️ এই হিসাব মুছে ফেলুন", "🗑️ Delete this entry"), false);
+        del.setTextColor(RED);
+        del.setOnClickListener(v -> {
+            dlg.dismiss();
+            confirmDialog(t("মুছে ফেলবেন?", "Delete this entry?"),
+                    t("এই হিসাবটা মুছে যাবে। ফিরিয়ে আনা যাবে না।",
+                            "This entry will be deleted and cannot be restored."),
+                    () -> {
+                        db().deleteTxn(tx.id);
+                        toast(t("মুছে ফেলা হয়েছে।", "Deleted."));
+                        render();
+                    });
+        });
+        gap(box, 12);
+        box.addView(del, lpW());
+    }
+    void showReceipt(String receipt) {
+        try {
+            Bitmap bmp = null;
+            if (receipt.startsWith("content://") || receipt.startsWith("file://")) {
+                InputStream is = getContentResolver().openInputStream(Uri.parse(receipt));
+                if (is != null) { bmp = BitmapFactory.decodeStream(is); is.close(); }
+            } else {
+                bmp = BitmapFactory.decodeFile(receipt);
+            }
+            if (bmp == null) {
+                toast(t("রসিদের ছবি পাওয়া যায়নি।", "Receipt photo not found."));
+                return;
+            }
+            ImageView iv = new ImageView(this);
+            iv.setImageBitmap(bmp);
+            iv.setAdjustViewBounds(true);
+            iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
+            ScrollView sv = new ScrollView(this);
+            sv.addView(iv);
+            new AlertDialog.Builder(this, dialogStyle())
+                    .setTitle(t("🧾 রসিদ", "🧾 Receipt")).setView(sv)
+                    .setPositiveButton(t("বন্ধ করুন", "Close"), null).show();
+        } catch (Exception e) {
+            toast(t("রসিদের ছবি খোলা যায়নি।", "Could not open receipt photo."));
+        }
+    }
+    Bitmap decodeUriBitmap(Uri uri, int maxDim) {
+        try {
+            InputStream is = getContentResolver().openInputStream(uri);
+            if (is == null) return null;
+            BitmapFactory.Options o = new BitmapFactory.Options();
+            o.inJustDecodeBounds = true;
+            BitmapFactory.decodeStream(is, null, o);
+            is.close();
+            int sample = 1;
+            while (Math.max(o.outWidth, o.outHeight) / (sample * 2) >= maxDim) sample *= 2;
+            InputStream is2 = getContentResolver().openInputStream(uri);
+            BitmapFactory.Options o2 = new BitmapFactory.Options();
+            o2.inSampleSize = sample;
+            Bitmap bmp = BitmapFactory.decodeStream(is2, null, o2);
+            if (is2 != null) is2.close();
+            return bmp;
+        } catch (Exception e) { return null; }
+    }
+
+    // ---------- HOME ----------
+    void screenHome(LinearLayout root) {
+        String month = thisMonth();
+        double income = db().sumBdt("income", monthStart(month), monthEnd(month));
+        double expense = db().sumBdt("expense", monthStart(month), monthEnd(month));
+        double savings = income - expense;
+        List<Db.Account> accounts = db().listAccounts();
+
+        TextView greet = tv(greeting(), 19, true, TEXT);
+        root.addView(greet);
+        root.addView(tv(dateLabel(today()), 12.5f, false, MUTED));
+        gap(root, 10);
+
+        if (accounts.isEmpty()) {
+            emptyState(root, "👛",
+                    t("প্রথমে একটি হিসাবের খাতা বানান", "First, create an account"),
+                    t("নগদ, ব্যাংক বা বিকাশ — যেখানে আপনার টাকা থাকে, সেই খাতা বানালেই হিসাব শুরু করা যাবে। কিছুই আগে থেকে বসানো নেই।",
+                            "Cash, bank or mobile banking — create the account where your money lives to start. Nothing is pre-filled."),
+                    t("➕ খাতা বানান (Add Account)", "➕ Add Account"),
+                    () -> accountDialog(null));
+            LinearLayout qc = card(root);
+            qc.addView(tv(t("এই অ্যাপে যা যা আছে", "What this app can do"), 15, true, TEXT));
+            gap(qc, 6);
+            qc.addView(tv(t("আয়-খরচের হিসাব, Budget, বিলের Reminder, সঞ্চয়ের লক্ষ্য, পাওনা-দেনা, যাকাত হিসাব আর রিপোর্ট — সব অফলাইনে, Password দিয়ে সুরক্ষিত।",
+                    "Income & expense tracking, budgets, bill reminders, savings goals, debts, zakat and reports — fully offline, password protected."),
+                    12.5f, false, MUTED));
+            gap(qc, 10);
+            Button feat = btn(t("🌟 সব Feature দেখুন", "🌟 See all features"), false);
+            feat.setOnClickListener(v -> go("features"));
+            qc.addView(feat, lpW());
+            return;
+        }
+
+        // total balance
+        LinearLayout bal = card(root);
+        LinearLayout balTop = row();
+        balTop.addView(tv(t("💰 মোট ব্যালেন্স (Total Balance)", "💰 Total Balance"),
+                13, true, MUTED), lpWeight());
+        balTop.addView(pill(monthLabel(month)));
+        bal.addView(balTop);
+        gap(bal, 4);
+        bal.addView(tv(money(totalBalanceBdt()), 32, true, TEXT));
+        if (hasUnratedForeignAccount()) {
+            gap(bal, 3);
+            bal.addView(tv(t("⚠️ USD/USDT খাতার Rate বসানো নেই বলে সেগুলো মোটে যোগ হয়নি। Settings থেকে Rate বসান।",
+                    "⚠️ USD/USDT accounts are not included — set their rate in Settings."),
+                    11.5f, false, AMBER));
+        }
+        gap(bal, 12);
+        LinearLayout trio = row();
+        trio.addView(statBox(t("💚 এ মাসে আয়", "💚 Income"), money(income), ACCENT2), lpWeight());
+        gapH(trio, 8);
+        trio.addView(statBox(t("🔴 এ মাসে খরচ", "🔴 Expense"), money(expense), RED), lpWeight());
+        gapH(trio, 8);
+        trio.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(savings),
+                savings >= 0 ? ACCENT2 : RED), lpWeight());
+        bal.addView(trio, lpW());
+        gap(bal, 12);
+        // safe to spend per day
+        int daysLeft = Math.max(1, daysInMonth(month) - dayOfMonth(today()) + 1);
+        double totalBudget = budgetAmountFor(0, month);
+        double safeBase = totalBudget > 0 ? totalBudget - expense : savings;
+        double safePerDay = safeBase / daysLeft;
+        LinearLayout safe = row();
+        safe.setBackground(roundBg(iconBg(), BORDER, 14));
+        pad(safe, 12, 10, 12, 10);
+        LinearLayout safeMid = col();
+        safeMid.addView(tv(t("🛟 প্রতিদিন নিরাপদে খরচ করা যাবে", "🛟 Safe to spend per day"),
+                12.5f, true, TEXT));
+        safeMid.addView(tv(totalBudget > 0
+                ? t("Budget বাকি ", "Budget left ") + money(Math.max(0, totalBudget - expense))
+                        + t(" • বাকি ", " • ") + bnNum(String.valueOf(daysLeft)) + t(" দিন", " days left")
+                : t("এ মাসের সঞ্চয় থেকে • বাকি ", "From this month's savings • ")
+                        + bnNum(String.valueOf(daysLeft)) + t(" দিন", " days left"),
+                11, false, MUTED));
+        safe.addView(safeMid, lpWeight());
+        safe.addView(tv(money(Math.max(0, safePerDay)), 17, true,
+                safePerDay >= 0 ? ACCENT2 : RED));
+        bal.addView(safe, lpW());
+
+        // quick add
+        LinearLayout quick = row();
+        Button qExp = btn(t("➕ খরচ", "➕ Expense"), true);
+        qExp.setOnClickListener(v -> openAdd("expense", 0));
+        quick.addView(qExp, lpWeight());
+        gapH(quick, 8);
+        Button qInc = btn(t("💚 আয়", "💚 Income"), false);
+        qInc.setOnClickListener(v -> openAdd("income", 0));
+        quick.addView(qInc, lpWeight());
+        gapH(quick, 8);
+        Button qTr = btn("🔁 Transfer", false);
+        qTr.setOnClickListener(v -> openAdd("transfer", 0));
+        quick.addView(qTr, lpWeight());
+        root.addView(quick, lpW());
+        gap(root, 11);
+
+        // alerts: budget warnings, due bills, unusual spending
+        homeAlerts(root, month, expense);
+
+        // budget progress (top warnings first)
+        List<Db.Budget> budgets = db().listBudgets(month);
+        if (!budgets.isEmpty()) {
+            LinearLayout bc = card(root);
+            LinearLayout bh = row();
+            bh.addView(tv("🎯 Budget — " + monthLabel(month), 15, true, TEXT), lpWeight());
+            TextView all = tv(t("সব দেখুন ›", "See all ›"), 12.5f, true, ACCENT2);
+            all.setPadding(dp(6), dp(6), dp(6), dp(6));
+            all.setOnClickListener(v -> go("budgets"));
+            bh.addView(all);
+            bc.addView(bh);
+            int shown = 0;
+            for (Db.Budget b : budgets) {
+                if (shown >= 4) break;
+                double spent = b.categoryId == 0 ? expense
+                        : db().sumCategoryBdt(b.categoryId, monthStart(month), monthEnd(month));
+                budgetProgressRow(bc, b, spent);
+                shown++;
+            }
+        }
+
+        // explore cards (Analysis etc. live here + drawer; bottom nav is
+        // Home / History / + / Profile / Settings)
+        LinearLayout explore = card(root);
+        explore.addView(tv(t("🧭 আরও দেখুন", "🧭 Explore"), 15, true, TEXT));
+        settingRow(explore, "📊", t("বিশ্লেষণ (Analysis)", "Analysis"),
+                t("Chart, ক্যালেন্ডার, পূর্বাভাস", "Charts, calendar, forecast"),
+                "", () -> go("analysis"));
+        settingRow(explore, "🎯", "Budget", t("মাসের খরচের সীমা", "Monthly spending limits"),
+                "", () -> go("budgets"));
+        settingRow(explore, "🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"),
+                t("ভাড়া, বিলের Reminder", "Rent & bill reminders"), "", () -> go("recurring"));
+        settingRow(explore, "🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"),
+                t("ঈদ, ভ্রমণ, জরুরি তহবিল", "Eid, travel, emergency fund"), "", () -> go("goals"));
+        settingRow(explore, "🤝", t("পাওনা-দেনা", "Debts & Loans"),
+                t("ধার, Loan আর EMI", "Loans & EMI"), "", () -> go("debts"));
+        settingRow(explore, "💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"),
+                t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices"),
+                "", () -> go("currencies"));
+        settingRow(explore, "🕌", t("যাকাত হিসাব", "Zakat Calculator"),
+                t("সম্পদের ২.৫% হিসাব", "2.5% of eligible wealth"), "", () -> go("zakat"));
+        settingRow(explore, "📄", t("রিপোর্ট (Reports)", "Reports"),
+                t("CSV, ছবি, PDF শেয়ার", "Share CSV, image, PDF"), "", () -> go("reports"));
+
+        // accounts
+        LinearLayout ac = card(root);
+        LinearLayout ah = row();
+        ah.addView(tv(t("👛 আমার খাতাগুলো", "👛 My Accounts"), 15, true, TEXT), lpWeight());
+        TextView manage = tv(t("সাজান ›", "Manage ›"), 12.5f, true, ACCENT2);
+        manage.setPadding(dp(6), dp(6), dp(6), dp(6));
+        manage.setOnClickListener(v -> go("accounts"));
+        ah.addView(manage);
+        ac.addView(ah);
+        for (Db.Account a : accounts) accountRow(ac, a, false);
+
+        // recent transactions
+        LinearLayout rc = card(root);
+        LinearLayout rh = row();
+        rh.addView(tv(t("🕐 সাম্প্রতিক হিসাব", "🕐 Recent Entries"), 15, true, TEXT), lpWeight());
+        TextView hist = tv("History ›", 12.5f, true, ACCENT2);
+        hist.setPadding(dp(6), dp(6), dp(6), dp(6));
+        hist.setOnClickListener(v -> goRoot("history"));
+        rh.addView(hist);
+        rc.addView(rh);
+        List<Db.Txn> recent = sortedTxns(db().listTxns(addDays(today(), -90), today()));
+        if (recent.isEmpty()) {
+            gap(rc, 6);
+            rc.addView(tv(t("এখনো কোনো হিসাব যোগ হয়নি। উপরের ➕ খরচ বাটনে প্রথম হিসাব যোগ করুন।",
+                    "No entries yet. Tap ➕ Expense above to add your first one."),
+                    12.5f, false, MUTED));
+        } else {
+            int n = Math.min(8, recent.size());
+            for (int i = 0; i < n; i++) {
+                if (i > 0) divider(rc);
+                txnRow(rc, recent.get(i), true);
+            }
+        }
+    }
+    View statBox(String label, String value, int valueColor) {
+        LinearLayout box = col();
+        box.setBackground(roundBg(BG, BORDER, 14));
+        pad(box, 10, 9, 10, 9);
+        box.addView(tv(label, 11, true, MUTED));
+        gap(box, 2);
+        TextView v = tv(value, 15, true, valueColor);
+        v.setSingleLine(true);
+        box.addView(v);
+        return box;
+    }
+    double budgetAmountFor(long categoryId, String month) {
+        for (Db.Budget b : db().listBudgets(month))
+            if (b.categoryId == categoryId) return b.amount;
+        return 0;
+    }
+    void budgetProgressRow(LinearLayout parent, Db.Budget b, double spent) {
+        gap(parent, 10);
+        LinearLayout line = row();
+        String label = b.categoryId == 0 ? t("💰 মোট Budget", "💰 Total Budget")
+                : categoryIcon(b.categoryId) + " " + categoryName(b.categoryId);
+        line.addView(tv(label, 13.5f, true, TEXT), lpWeight());
+        double frac = b.amount > 0 ? spent / b.amount : 0;
+        int col = frac >= 1 ? RED : frac >= 0.8 ? AMBER : ACCENT2;
+        line.addView(tv(money(spent) + " / " + money(b.amount), 12.5f, true, col));
+        parent.addView(line);
+        gap(parent, 5);
+        progressBar(parent, frac);
+        if (frac >= 1)
+            parent.addView(tv(t("🚨 Budget শেষ! সীমা ছাড়িয়ে গেছে ", "🚨 Budget exceeded by ")
+                    + money(spent - b.amount), 11.5f, true, RED));
+        else if (frac >= 0.8)
+            parent.addView(tv(t("⚠️ Budget-এর ", "⚠️ ") + bnNum(String.valueOf(Math.round(frac * 100)))
+                    + t("% শেষ — সাবধানে খরচ করুন।", "% of budget used — spend carefully."),
+                    11.5f, true, AMBER));
+    }
+    void homeAlerts(LinearLayout root, String month, double monthExpense) {
+        // due / overdue recurring bills within 3 days
+        List<Db.Recurring> due = new ArrayList<>();
+        for (Db.Recurring r : RecurringEngine.upcoming(this, 3)) due.add(r);
+        if (!due.isEmpty()) {
+            LinearLayout c = card(root);
+            c.addView(tv(t("⏰ বিলের সময় হয়ে এসেছে", "⏰ Bills coming up"), 15, true, TEXT));
+            for (Db.Recurring r : due) {
+                gap(c, 8);
+                LinearLayout line = row();
+                LinearLayout mid = col();
+                long d = daysBetween(today(), iso(r.nextDate));
+                mid.addView(tv((r.note == null || r.note.isEmpty()
+                        ? categoryName(r.categoryId) : r.note) + " • " + money(r.amount),
+                        13.5f, true, TEXT));
+                mid.addView(tv(d < 0 ? t("🚨 মেয়াদ পেরিয়ে গেছে (", "🚨 Overdue (")
+                                + dateShort(iso(r.nextDate)) + ")"
+                        : d == 0 ? t("আজই দিতে হবে", "Due today")
+                        : t("বাকি ", "In ") + bnNum(String.valueOf(d)) + t(" দিন (", " days (")
+                                + dateShort(iso(r.nextDate)) + ")",
+                        11.5f, false, d < 0 ? RED : AMBER));
+                line.addView(mid, lpWeight());
+                Button pay = btn(t("যোগ করুন", "Add"), true);
+                pay.setTextSize(ts(12.5f));
+                pay.setOnClickListener(v -> postRecurring(r));
+                line.addView(pay);
+                c.addView(line, lpW());
+            }
+            gap(c, 8);
+            TextView all = tv(t("সব নিয়মিত বিল দেখুন ›", "See all recurring ›"), 12.5f, true, ACCENT2);
+            all.setPadding(dp(4), dp(6), dp(4), dp(6));
+            all.setOnClickListener(v -> go("recurring"));
+            c.addView(all);
+        }
+        // unusual spending today vs last-30-day average
+        String msg = unusualSpendingMsg();
+        if (msg != null) {
+            LinearLayout c = card(root);
+            LinearLayout line = row();
+            line.addView(tv("👀", 20, false, TEXT));
+            gapH(line, 10);
+            LinearLayout mid = col();
+            mid.addView(tv(t("অস্বাভাবিক খরচ", "Unusual spending"), 14.5f, true, TEXT));
+            mid.addView(tv(msg, 12.5f, false, MUTED));
+            line.addView(mid, lpWeight());
+            c.addView(line, lpW());
+            gap(c, 8);
+            Button see = btn(t("📊 Analysis দেখুন", "📊 See Analysis"), false);
+            see.setOnClickListener(v -> go("analysis"));
+            c.addView(see, lpW());
+        }
+    }
+    String unusualSpendingMsg() {
+        double todayExp = db().sumBdt("expense", today(), today());
+        if (todayExp <= 0) return null;
+        double last30 = db().sumBdt("expense", addDays(today(), -30), addDays(today(), -1));
+        double avg = last30 / 30.0;
+        if (avg > 0 && todayExp > avg * 2 && todayExp - avg >= 200)
+            return t("আজ খরচ ", "Today you spent ") + money(todayExp)
+                    + t(", যা গত ৩০ দিনের গড় দৈনিক খরচের (", ", more than double your 30-day daily average (")
+                    + money(avg) + t(") দ্বিগুণেরও বেশি।", ").");
+        return null;
+    }
+    void postRecurring(Db.Recurring r) {
+        Db.Txn tx = new Db.Txn();
+        tx.type = r.type == null ? "expense" : r.type;
+        tx.amount = r.amount;
+        Db.Account acc = accountById(r.accountId);
+        tx.currency = acc == null || acc.currency == null ? "BDT" : acc.currency;
+        double liveRate = CurrencyRates.rateBdt(this, tx.currency);
+        tx.rate = liveRate > 0 ? liveRate : 1;
+        tx.accountId = r.accountId;
+        tx.categoryId = r.categoryId;
+        tx.date = Db.parseDay(today());
+        tx.note = r.note == null ? "" : r.note;
+        tx.member = "";
+        tx.receipt = "";
+        db().addTxn(tx);
+        r.nextDate = Db.parseDay(addDays(r.nextDate <= 0 ? today() : iso(r.nextDate),
+                Math.max(1, r.periodDays)));
+        db().updateRecurring(r);
+        try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
+        toast(t("✅ হিসাব যোগ হয়েছে। পরের তারিখ: ", "✅ Entry added. Next date: ")
+                + dateShort(iso(r.nextDate)));
+        render();
+    }
+
+    // ---------- ADD / EDIT TRANSACTION ----------
+    void openAdd(String type, long txnId) {
+        editTxnId = txnId;
+        fLoaded = false;
+        if (txnId > 0) {
+            Db.Txn found = db().getTxn(txnId);
+            if (found != null) {
+                fType = found.type == null ? "expense" : found.type;
+                fExpr = trimNum(found.amount);
+                fCategoryId = found.categoryId;
+                fAccountId = found.accountId;
+                fToAccountId = found.toAccountId;
+                fDate = found.date <= 0 ? today() : iso(found.date);
+                fNote = found.note == null ? "" : found.note;
+                fMember = found.member == null ? "" : found.member;
+                fCurrency = found.currency == null ? "BDT" : found.currency;
+                fRate = found.rate > 0 && !"BDT".equals(fCurrency) ? trimNum(found.rate) : "";
+                fReceipt = found.receipt == null ? "" : found.receipt;
+                fLoaded = true;
+            }
+        }
+        if (!fLoaded) {
+            fType = type == null ? "expense" : type;
+            fExpr = ""; fCategoryId = 0; fToAccountId = 0;
+            fDate = today(); fNote = ""; fMember = "";
+            fCurrency = "BDT"; fRate = ""; fReceipt = "";
+            List<Db.Account> accs = db().listAccounts();
+            fAccountId = accs.isEmpty() ? 0 : accs.get(0).id;
+            fLoaded = true;
+        }
+        go("add");
+    }
+    String trimNum(double v) {
+        if (v == Math.floor(v)) return String.valueOf((long) v);
+        return String.valueOf(v);
+    }
+    /** Calculator expression evaluator: + - × ÷ ( ) % decimals. NaN on error. */
+    double evalExpr(String expr) {
+        if (expr == null) return Double.NaN;
+        String s = expr.replace("×", "*").replace("÷", "/").replace(",", "")
+                .replace(" ", "");
+        if (s.isEmpty()) return Double.NaN;
+        try {
+            int[] pos = {0};
+            double v = parseSum(s, pos);
+            if (pos[0] != s.length()) return Double.NaN;
+            return v;
+        } catch (Exception e) { return Double.NaN; }
+    }
+    double parseSum(String s, int[] pos) {
+        double v = parseProduct(s, pos);
+        while (pos[0] < s.length() && (s.charAt(pos[0]) == '+' || s.charAt(pos[0]) == '-')) {
+            char op = s.charAt(pos[0]++);
+            double r = parseProduct(s, pos);
+            v = op == '+' ? v + r : v - r;
+        }
+        return v;
+    }
+    double parseProduct(String s, int[] pos) {
+        double v = parseAtom(s, pos);
+        while (pos[0] < s.length() && (s.charAt(pos[0]) == '*' || s.charAt(pos[0]) == '/')) {
+            char op = s.charAt(pos[0]++);
+            double r = parseAtom(s, pos);
+            v = op == '*' ? v * r : v / r;
+        }
+        return v;
+    }
+    double parseAtom(String s, int[] pos) {
+        if (pos[0] >= s.length()) throw new IllegalArgumentException("end");
+        char c = s.charAt(pos[0]);
+        double v;
+        if (c == '(') {
+            pos[0]++;
+            v = parseSum(s, pos);
+            if (pos[0] >= s.length() || s.charAt(pos[0]) != ')')
+                throw new IllegalArgumentException("paren");
+            pos[0]++;
+        } else if (c == '-') {
+            pos[0]++;
+            v = -parseAtom(s, pos);
+        } else if (c == '+') {
+            pos[0]++;
+            v = parseAtom(s, pos);
+        } else {
+            int start = pos[0];
+            boolean dot = false;
+            while (pos[0] < s.length()) {
+                char d = s.charAt(pos[0]);
+                if (d >= '0' && d <= '9') pos[0]++;
+                else if (d == '.' && !dot) { dot = true; pos[0]++; }
+                else break;
+            }
+            if (start == pos[0]) throw new IllegalArgumentException("num");
+            v = Double.parseDouble(s.substring(start, pos[0]));
+        }
+        if (pos[0] < s.length() && s.charAt(pos[0]) == '%') { pos[0]++; v = v / 100.0; }
+        return v;
+    }
+
+    void screenAdd(LinearLayout root) {
+        List<Db.Account> accounts = db().listAccounts();
+        if (accounts.isEmpty()) {
+            emptyState(root, "👛",
+                    t("আগে একটি খাতা বানান", "Create an account first"),
+                    t("হিসাব যোগ করতে আগে নগদ/ব্যাংক/বিকাশ — একটি খাতা লাগবে।",
+                            "You need one account (cash/bank/mobile banking) before adding entries."),
+                    t("➕ খাতা বানান", "➕ Add Account"), () -> accountDialog(null));
+            return;
+        }
+        if (fAccountId == 0 || accountById(fAccountId) == null)
+            fAccountId = accounts.get(0).id;
+
+        // type tabs
+        LinearLayout tabs = row();
+        String[][] tabDef = {
+            {"expense", t("🔴 খরচ", "🔴 Expense")},
+            {"income", t("💚 আয়", "💚 Income")},
+            {"transfer", "🔁 Transfer"},
+        };
+        for (String[] td : tabDef) {
+            Button b = btn(td[1], td[0].equals(fType));
+            final String ty = td[0];
+            b.setOnClickListener(v -> {
+                fType = ty;
+                if (!ty.equals("transfer")) {
+                    // category must belong to the chosen type
+                    Db.Category c = categoryById(fCategoryId);
+                    if (c == null || !ty.equals(c.type)) fCategoryId = 0;
+                }
+                render();
+            });
+            tabs.addView(b, lpWeight());
+            if (!td[0].equals("transfer")) gapH(tabs, 7);
+        }
+        root.addView(tabs, lpW());
+        gap(root, 11);
+
+        // amount display + calculator keypad
+        LinearLayout calc = card(root);
+        LinearLayout dispRow = row();
+        LinearLayout dispMid = col();
+        dispMid.addView(tv(t("পরিমাণ (Amount)", "Amount") + " • " + fCurrency,
+                12, true, MUTED));
+        TextView exprView = tv(fExpr.isEmpty() ? "0" : bnNum(fExpr), 30, true, TEXT);
+        exprView.setSingleLine(true);
+        dispMid.addView(exprView);
+        double evaluated = evalExpr(fExpr);
+        TextView evalView = tv(!fExpr.isEmpty() && !Double.isNaN(evaluated)
+                && (fExpr.contains("+") || fExpr.contains("-") || fExpr.contains("×")
+                    || fExpr.contains("÷") || fExpr.contains("%") || fExpr.contains("("))
+                ? "= " + moneyCur(evaluated, fCurrency)
+                : t("Calculator দিয়ে যোগ-বিয়োগ করেই বসাতে পারবেন",
+                        "You can calculate right here"), 12, false, MUTED);
+        dispMid.addView(evalView);
+        dispRow.addView(dispMid, lpWeight());
+        Button voice = btn(t("🎙️ বলুন", "🎙️ Voice"), false);
+        voice.setOnClickListener(v -> startVoiceEntry());
+        dispRow.addView(voice);
+        calc.addView(dispRow, lpW());
+        gap(calc, 10);
+        String[][] keys = {
+            {"7", "8", "9", "÷"},
+            {"4", "5", "6", "×"},
+            {"1", "2", "3", "-"},
+            {".", "0", "%", "+"},
+            {"(", ")", "⌫", "C"},
+        };
+        for (String[] rowKeys : keys) {
+            LinearLayout kr = row();
+            for (String k : rowKeys) {
+                Button kb = btn(bnNum(k), false);
+                kb.setTextSize(ts(17));
+                kb.setMinimumHeight(dp(50));
+                final String key = k;
+                kb.setOnClickListener(v -> {
+                    if (key.equals("C")) fExpr = "";
+                    else if (key.equals("⌫")) {
+                        if (!fExpr.isEmpty()) fExpr = fExpr.substring(0, fExpr.length() - 1);
+                    } else fExpr = fExpr + key;
+                    render();
+                });
+                kr.addView(kb, lpWeight());
+                if (!k.equals(rowKeys[3])) gapH(kr, 7);
+            }
+            calc.addView(kr, lpW());
+            gap(calc, 7);
+        }
+        // currency chips (user currencies) + live rate
+        List<String> curSymbols = CurrencyRates.symbols(this);
+        if (!curSymbols.contains(fCurrency)) curSymbols.add(fCurrency);
+        LinearLayout chipRow = null;
+        for (int i = 0; i < curSymbols.size(); i++) {
+            if (i % 4 == 0) {
+                chipRow = row();
+                LinearLayout.LayoutParams cp = lpW(); cp.bottomMargin = dp(7);
+                chipRow.setLayoutParams(cp);
+                calc.addView(chipRow);
+            }
+            final String cc = curSymbols.get(i);
+            Button cb = btn(cc, cc.equals(fCurrency));
+            cb.setTextSize(ts(13));
+            cb.setOnClickListener(v -> {
+                fCurrency = cc;
+                double live = CurrencyRates.rateBdt(this, cc);
+                fRate = live > 0 && !"BDT".equals(cc) ? trimNum(live) : "";
+                render();
+            });
+            chipRow.addView(cb, lpWeight());
+            if (i % 4 != 3 && i != curSymbols.size() - 1) gapH(chipRow, 7);
+        }
+        LinearLayout curLinks = row();
+        TextView manageCur = tv(t("💱 মুদ্রা যোগ/সাজান ›", "💱 Add/manage currencies ›"),
+                12, true, ACCENT2);
+        manageCur.setPadding(dp(4), dp(6), dp(10), dp(6));
+        manageCur.setOnClickListener(v -> go("currencies"));
+        curLinks.addView(manageCur);
+        if (!"BDT".equals(fCurrency)) {
+            TextView refreshCur = tv(t("🔄 লাইভ দাম আনুন", "🔄 Refresh live price"),
+                    12, true, ACCENT2);
+            refreshCur.setPadding(dp(4), dp(6), dp(4), dp(6));
+            refreshCur.setOnClickListener(v -> refreshRates(true));
+            curLinks.addView(refreshCur);
+        }
+        calc.addView(curLinks, lpW());
+        if (!"BDT".equals(fCurrency)) {
+            double live = CurrencyRates.rateBdt(this, fCurrency);
+            if (fRate.isEmpty() && live > 0) fRate = trimNum(live);
+            gap(calc, 6);
+            fieldLabel(calc, t("Rate (1 " + fCurrency + " = কত টাকা) — লাইভ দাম নিজে আসে",
+                    "Rate (1 " + fCurrency + " = BDT) — fetched live"));
+            EditText rateEt = input(live > 0 ? trimNum(live)
+                    : t("দাম আনা হয়নি — Refresh করুন বা হাতে বসান",
+                            "No price yet — refresh or type manually"), fRate, true);
+            rateEt.addTextChangedListener(simpleWatcher(s2 -> fRate = s2));
+            calc.addView(rateEt, lpW());
+            calc.addView(tv(live > 0
+                    ? "1 " + fCurrency + " = " + money(live) + "  •  "
+                            + rateTimeLabel(fCurrency)
+                    : t("⚠️ এই মুদ্রার লাইভ দাম এখনো আনা হয়নি। Refresh করুন, অথবা দাম হাতে বসান (Manual)।",
+                            "⚠️ No live price yet for this currency. Refresh, or type the price manually."),
+                    11.5f, false, live > 0 ? MUTED : AMBER));
+            double amt = evalExpr(fExpr);
+            double rate = parseD(fRate);
+            if (!Double.isNaN(amt) && rate > 0) {
+                gap(calc, 5);
+                calc.addView(tv(t("টাকায় হবে: ", "Equals: ") + money(amt * rate),
+                        12.5f, true, ACCENT2));
+            }
+        }
+
+        // category grid (not for transfer)
+        if (!fType.equals("transfer")) {
+            LinearLayout cc = card(root);
+            LinearLayout ch = row();
+            ch.addView(tv(t("🏷️ খাত বেছে নিন (Category)", "🏷️ Choose category"),
+                    15, true, TEXT), lpWeight());
+            TextView addCat = tv(t("➕ নতুন খাত", "➕ New"), 12.5f, true, ACCENT2);
+            addCat.setPadding(dp(6), dp(6), dp(6), dp(6));
+            addCat.setOnClickListener(v -> categoryDialog(null, fType));
+            ch.addView(addCat);
+            cc.addView(ch);
+            gap(cc, 10);
+            List<Db.Category> cats = db().listCategories(fType);
+            if (cats.isEmpty()) {
+                cc.addView(tv(t("এই ধরনের কোনো খাত নেই। ➕ নতুন খাত বানান।",
+                        "No categories of this type yet. Add one with ➕ New."),
+                        12.5f, false, MUTED));
+            } else {
+                LinearLayout gridRow = null;
+                for (int i = 0; i < cats.size(); i++) {
+                    if (i % 4 == 0) {
+                        gridRow = row();
+                        LinearLayout.LayoutParams gp = lpW(); gp.bottomMargin = dp(7);
+                        gridRow.setLayoutParams(gp);
+                        cc.addView(gridRow);
+                    }
+                    Db.Category cat = cats.get(i);
+                    boolean sel = cat.id == fCategoryId;
+                    LinearLayout cell = col();
+                    cell.setGravity(Gravity.CENTER);
+                    cell.setBackground(roundBg(sel ? iconBg() : BG,
+                            sel ? ACCENT : BORDER, 14));
+                    pad(cell, 4, 9, 4, 9);
+                    TextView ic = tv(cat.icon == null || cat.icon.isEmpty() ? "🏷️" : cat.icon,
+                            19, false, TEXT);
+                    ic.setGravity(Gravity.CENTER);
+                    cell.addView(ic);
+                    TextView nm = tv(cat.name, 11, sel, sel ? ACCENT2 : TEXT);
+                    nm.setGravity(Gravity.CENTER);
+                    nm.setSingleLine(true);
+                    nm.setEllipsize(android.text.TextUtils.TruncateAt.END);
+                    cell.addView(nm);
+                    cell.setOnClickListener(v -> { fCategoryId = cat.id; render(); });
+                    gridRow.addView(cell, lpWeight());
+                    if (i % 4 != 3 && i != cats.size() - 1) gapH(gridRow, 7);
+                }
+            }
+        }
+
+        // account / date / note / member / receipt
+        LinearLayout fc = card(root);
+        fieldLabel(fc, fType.equals("transfer")
+                ? t("কোন খাতা থেকে (From Account)", "From account")
+                : t("কোন খাতায় (Account)", "Account"));
+        Button accBtn = btn(accountTypeIcon(accountById(fAccountId) == null ? ""
+                : accountById(fAccountId).type) + "  " + accountName(fAccountId) + "  ▾", false);
+        accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
+                id -> { fAccountId = id; render(); }));
+        fc.addView(accBtn, lpW());
+        if (fType.equals("transfer")) {
+            gap(fc, 12);
+            fieldLabel(fc, t("কোন খাতায় যাবে (To Account)", "To account"));
+            Button toBtn = btn(fToAccountId == 0
+                    ? t("খাতা বেছে নিন ▾", "Choose account ▾")
+                    : accountName(fToAccountId) + "  ▾", false);
+            toBtn.setOnClickListener(v -> pickAccount(t("কোন খাতায় যাবে", "To account"),
+                    id -> { fToAccountId = id; render(); }));
+            fc.addView(toBtn, lpW());
+        }
+        gap(fc, 12);
+        fieldLabel(fc, t("তারিখ (Date)", "Date"));
+        Button dateBtn = btn("📅  " + dateLabel(fDate) + "  ▾", false);
+        dateBtn.setOnClickListener(v -> pickDate(fDate, iso -> { fDate = iso; render(); }));
+        fc.addView(dateBtn, lpW());
+        gap(fc, 12);
+        fieldLabel(fc, t("নোট (Note) — ইচ্ছা হলে", "Note (optional)"));
+        EditText noteEt = input(t("যেমন: বাজারের খরচ", "e.g. Grocery shopping"), fNote, false);
+        noteEt.addTextChangedListener(simpleWatcher(s -> fNote = s));
+        fc.addView(noteEt, lpW());
+        gap(fc, 12);
+        fieldLabel(fc, t("কার জন্য (পরিবারের সদস্য) — ইচ্ছা হলে",
+                "For whom (family member, optional)"));
+        EditText memberEt = input(t("যেমন: মা, বাবা, নিজে", "e.g. Mother, Father, Myself"),
+                fMember, false);
+        memberEt.addTextChangedListener(simpleWatcher(s -> fMember = s));
+        fc.addView(memberEt, lpW());
+        gap(fc, 12);
+        fieldLabel(fc, t("রসিদের ছবি (Receipt) — ইচ্ছা হলে", "Receipt photo (optional)"));
+        LinearLayout recRow = row();
+        Button recBtn = btn(fReceipt.isEmpty()
+                ? t("🧾 রসিদের ছবি দিন", "🧾 Add receipt photo")
+                : t("🧾 রসিদ বদলান", "🧾 Change receipt"), false);
+        recBtn.setOnClickListener(v -> pickReceiptPhoto());
+        recRow.addView(recBtn, lpWeight());
+        if (!fReceipt.isEmpty()) {
+            gapH(recRow, 8);
+            Button viewRec = btn(t("দেখুন", "View"), false);
+            viewRec.setOnClickListener(v -> showReceipt(fReceipt));
+            recRow.addView(viewRec);
+            gapH(recRow, 8);
+            Button rmRec = btn(t("সরান", "Remove"), false);
+            rmRec.setOnClickListener(v -> { fReceipt = ""; render(); });
+            recRow.addView(rmRec);
+        }
+        fc.addView(recRow, lpW());
+
+        Button save = btn(editTxnId > 0
+                ? t("✅ বদল Save করুন", "✅ Save changes")
+                : t("✅ হিসাব যোগ করুন", "✅ Add entry"), true);
+        save.setMinimumHeight(dp(54));
+        save.setOnClickListener(v -> saveTxn());
+        root.addView(save, lpW());
+        if (editTxnId > 0) {
+            gap(root, 9);
+            Button del = btn(t("🗑️ এই হিসাব মুছে ফেলুন", "🗑️ Delete this entry"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> confirmDialog(
+                    t("মুছে ফেলবেন?", "Delete this entry?"),
+                    t("এই হিসাবটা মুছে যাবে। ফিরিয়ে আনা যাবে না।",
+                            "This entry will be deleted and cannot be restored."),
+                    () -> {
+                        db().deleteTxn(editTxnId);
+                        editTxnId = 0;
+                        toast(t("মুছে ফেলা হয়েছে।", "Deleted."));
+                        onBackPressed();
+                    }));
+            root.addView(del, lpW());
+        }
+    }
+    android.text.TextWatcher simpleWatcher(InputCb cb) {
+        return new android.text.TextWatcher() {
+            public void beforeTextChanged(CharSequence s, int a, int b, int c) {}
+            public void onTextChanged(CharSequence s, int a, int b, int c) { cb.done(s.toString()); }
+            public void afterTextChanged(android.text.Editable s) {}
+        };
+    }
+    interface IdCb { void picked(long id); }
+    void pickAccount(String title, IdCb cb) {
+        List<Db.Account> accs = db().listAccounts();
+        if (accs.isEmpty()) {
+            toast(t("আগে একটি খাতা বানান।", "Create an account first."));
+            return;
+        }
+        String[] items = new String[accs.size()];
+        for (int i = 0; i < accs.size(); i++) {
+            Db.Account a = accs.get(i);
+            items[i] = accountTypeIcon(a.type) + " " + a.name + "  •  "
+                    + moneyCur(db().accountBalance(a.id), a.currency == null ? "BDT" : a.currency);
+        }
+        showPicker(title, items, -1, idx -> cb.picked(accs.get(idx).id));
+    }
+    void pickDate(String current, InputCb cb) {
+        Calendar c = calOf(current == null || current.isEmpty() ? today() : current);
+        DatePickerDialog dlg = new DatePickerDialog(this, dialogStyle(),
+                (view, y, m, d) -> {
+                    Calendar picked = Calendar.getInstance();
+                    picked.set(y, m, d);
+                    cb.done(fmtDate(picked));
+                },
+                c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH));
+        dlg.show();
+    }
+    void saveTxn() {
+        double amount = evalExpr(fExpr);
+        if (Double.isNaN(amount) || amount <= 0) {
+            toastLong(t("পরিমাণ ঠিকমতো বসান (০-এর বেশি)।",
+                    "Enter a valid amount (more than 0)."));
+            return;
+        }
+        if (fAccountId == 0) {
+            toastLong(t("খাতা বেছে নিন।", "Choose an account."));
+            return;
+        }
+        if (!fType.equals("transfer") && fCategoryId == 0) {
+            toastLong(t("খাত (Category) বেছে নিন।", "Choose a category."));
+            return;
+        }
+        if (fType.equals("transfer")) {
+            if (fToAccountId == 0) {
+                toastLong(t("কোন খাতায় যাবে, তা বেছে নিন।", "Choose the destination account."));
+                return;
+            }
+            if (fToAccountId == fAccountId) {
+                toastLong(t("একই খাতায় Transfer হয় না — অন্য খাতা বেছে নিন।",
+                        "Cannot transfer to the same account."));
+                return;
+            }
+        }
+        double rate = 1;
+        if (!"BDT".equals(fCurrency)) {
+            rate = parseD(fRate);
+            if (rate <= 0) {
+                toastLong(t("লাইভ দাম আনা হয়নি — 🔄 Refresh করুন, অথবা Rate হাতে বসান।",
+                        "No live price yet — tap Refresh, or type the rate manually."));
+                return;
+            }
+        }
+        Db.Txn tx = new Db.Txn();
+        tx.id = editTxnId;
+        tx.type = fType;
+        tx.amount = Math.round(amount * 100.0) / 100.0;
+        tx.rate = rate;
+        tx.currency = fCurrency;
+        tx.accountId = fAccountId;
+        tx.toAccountId = fType.equals("transfer") ? fToAccountId : 0;
+        tx.categoryId = fType.equals("transfer") ? 0 : fCategoryId;
+        tx.date = Db.parseDay(fDate == null || fDate.isEmpty() ? today() : fDate);
+        tx.note = fNote == null ? "" : fNote.trim();
+        tx.member = fMember == null ? "" : fMember.trim();
+        tx.receipt = fReceipt == null ? "" : fReceipt;
+        if (editTxnId > 0) db().updateTxn(tx); else db().addTxn(tx);
+        try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
+        // Budget warning right after saving an expense.
+        String warn = "";
+        if ("expense".equals(fType) && monthOf(iso(tx.date)).equals(thisMonth())) {
+            double totalBudget = budgetAmountFor(0, thisMonth());
+            double spent = db().sumBdt("expense", monthStart(thisMonth()), monthEnd(thisMonth()));
+            if (totalBudget > 0 && spent >= totalBudget)
+                warn = t(" 🚨 এ মাসের Budget শেষ!", " 🚨 Monthly budget exceeded!");
+            else if (totalBudget > 0 && spent >= totalBudget * 0.8)
+                warn = t(" ⚠️ Budget-এর ৮০% শেষ!", " ⚠️ 80% of budget used!");
+        }
+        toastLong(t("✅ হিসাব যোগ হয়েছে।", "✅ Entry saved.") + warn);
+        editTxnId = 0;
+        onBackPressed();
+    }
+
+    // ---------- voice entry ----------
+    static final int REQ_VOICE = 61, REQ_RECEIPT = 62, REQ_EXPORT = 63,
+            REQ_IMPORT = 64, REQ_AUTO_FOLDER = 65;
+    void startVoiceEntry() {
+        Intent i = new Intent(RecognizerIntent.ACTION_RECOGNIZE_SPEECH);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE_MODEL,
+                RecognizerIntent.LANGUAGE_MODEL_FREE_FORM);
+        i.putExtra(RecognizerIntent.EXTRA_LANGUAGE, bn() ? "bn-BD" : "en-US");
+        i.putExtra(RecognizerIntent.EXTRA_PROMPT,
+                t("পরিমাণ বলুন, যেমন: পাঁচশো টাকা বাজার", "Say the amount, e.g. five hundred"));
+        externalIntent = true;
+        try { startActivityForResult(i, REQ_VOICE); }
+        catch (Exception e) {
+            externalIntent = false;
+            toastLong(t("এই ফোনে Voice সুবিধা পাওয়া যায়নি।",
+                    "Voice input is not available on this phone."));
+        }
+    }
+    /** Parse an amount from spoken text (Bangla/English digits, হাজার/লাখ). */
+    double parseSpokenAmount(String text) {
+        if (text == null) return Double.NaN;
+        String s = text;
+        String bnDigits = "০১২৩৪৫৬৭৮৯";
+        StringBuilder sb = new StringBuilder();
+        for (char c : s.toCharArray()) {
+            int idx = bnDigits.indexOf(c);
+            sb.append(idx >= 0 ? (char) ('0' + idx) : c);
+        }
+        s = sb.toString().replace(",", "");
+        Matcher m = Pattern.compile("(\\d+(?:\\.\\d+)?)\\s*(হাজার|লাখ|কোটি|thousand|lakh|lac|crore|k)?",
+                Pattern.CASE_INSENSITIVE).matcher(s);
+        if (m.find()) {
+            double v = parseD(m.group(1));
+            String unit = m.group(2);
+            if (unit != null) {
+                String u = unit.toLowerCase(Locale.US);
+                if (u.equals("হাজার") || u.equals("thousand") || u.equals("k")) v *= 1000;
+                else if (u.equals("লাখ") || u.equals("lakh") || u.equals("lac")) v *= 100000;
+                else if (u.equals("কোটি") || u.equals("crore")) v *= 10000000;
+            }
+            return v;
+        }
+        // Bangla number words (common ones)
+        String[][] words = {
+            {"এক", "1"}, {"দুই", "2"}, {"তিন", "3"}, {"চার", "4"}, {"পাঁচ", "5"},
+            {"ছয়", "6"}, {"সাত", "7"}, {"আট", "8"}, {"নয়", "9"}, {"দশ", "10"},
+            {"বিশ", "20"}, {"পঞ্চাশ", "50"}, {"একশো", "100"}, {"দুইশো", "200"},
+            {"তিনশো", "300"}, {"চারশো", "400"}, {"পাঁচশো", "500"}, {"হাজার", "1000"},
+        };
+        for (String[] w : words)
+            if (s.contains(w[0])) return parseD(w[1]);
+        return Double.NaN;
+    }
+    void pickReceiptPhoto() {
+        Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+        i.setType("image/*");
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        externalIntent = true;
+        try { startActivityForResult(Intent.createChooser(i,
+                t("রসিদের ছবি বেছে নিন", "Choose receipt photo")), REQ_RECEIPT); }
+        catch (Exception e) {
+            externalIntent = false;
+            toast(t("ছবি বেছে নেওয়া যাচ্ছে না।", "Cannot pick a photo."));
+        }
+    }
+    String copyReceiptToPrivate(Uri uri) {
+        try {
+            File dir = new File(getFilesDir(), "receipts");
+            if (!dir.exists()) dir.mkdirs();
+            File out = new File(dir, "receipt-" + System.currentTimeMillis() + ".jpg");
+            Bitmap bmp = decodeUriBitmap(uri, 1600);
+            if (bmp != null) {
+                FileOutputStream fos = new FileOutputStream(out);
+                bmp.compress(Bitmap.CompressFormat.JPEG, 85, fos);
+                fos.close();
+                return out.getAbsolutePath();
+            }
+            InputStream is = getContentResolver().openInputStream(uri);
+            if (is == null) return "";
+            FileOutputStream fos = new FileOutputStream(out);
+            byte[] buf = new byte[8192];
+            int n;
+            while ((n = is.read(buf)) > 0) fos.write(buf, 0, n);
+            fos.close(); is.close();
+            return out.getAbsolutePath();
+        } catch (Exception e) { return ""; }
+    }
+
+    // ---------- HISTORY ----------
+    void screenHistory(LinearLayout root) {
+        LinearLayout sc = card(root);
+        LinearLayout searchRow = row();
+        EditText searchEt = input(t("🔍 খুঁজুন — নোট, খাত, সদস্য…",
+                "🔍 Search note, category, member…"), histQuery, false);
+        searchEt.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchRow.addView(searchEt, lpWeight());
+        gapH(searchRow, 8);
+        Button searchBtn = btn(t("খুঁজুন", "Search"), true);
+        Runnable doSearch = () -> { histQuery = searchEt.getText().toString().trim(); render(); };
+        searchBtn.setOnClickListener(v -> doSearch.run());
+        searchEt.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) { doSearch.run(); return true; }
+            return false;
+        });
+        searchRow.addView(searchBtn);
+        sc.addView(searchRow, lpW());
+        gap(sc, 10);
+        LinearLayout chips = row();
+        String[][] chipDef = {
+            {"all", t("সব", "All")}, {"expense", t("🔴 খরচ", "🔴 Expense")},
+            {"income", t("💚 আয়", "💚 Income")}, {"transfer", "🔁 Transfer"},
+        };
+        for (String[] cd : chipDef) {
+            Button b = btn(cd[1], cd[0].equals(histFilter));
+            b.setTextSize(ts(12.5f));
+            final String f = cd[0];
+            b.setOnClickListener(v -> { histFilter = f; render(); });
+            chips.addView(b, lpWeight());
+            if (!cd[0].equals("transfer")) gapH(chips, 6);
+        }
+        sc.addView(chips, lpW());
+        gap(sc, 10);
+        LinearLayout monthRow = row();
+        Button allMonths = btn(t("সব মাস", "All months"), histMonth.isEmpty());
+        allMonths.setTextSize(ts(12.5f));
+        allMonths.setOnClickListener(v -> { histMonth = ""; render(); });
+        monthRow.addView(allMonths, lpWeight());
+        gapH(monthRow, 6);
+        String shownMonth = histMonth.isEmpty() ? thisMonth() : histMonth;
+        Button prev = btn("‹", false);
+        prev.setOnClickListener(v -> { histMonth = shiftMonth(shownMonth, -1); render(); });
+        monthRow.addView(prev);
+        gapH(monthRow, 6);
+        Button thisM = btn(monthLabel(shownMonth), !histMonth.isEmpty());
+        thisM.setTextSize(ts(12.5f));
+        thisM.setOnClickListener(v -> { histMonth = shownMonth; render(); });
+        monthRow.addView(thisM, lpWeight());
+        gapH(monthRow, 6);
+        Button next = btn("›", false);
+        next.setOnClickListener(v -> { histMonth = shiftMonth(shownMonth, 1); render(); });
+        monthRow.addView(next);
+        sc.addView(monthRow, lpW());
+
+        List<Db.Txn> txns;
+        if (!histQuery.isEmpty()) txns = sortedTxns(db().searchTxns(histQuery));
+        else if (!histMonth.isEmpty())
+            txns = sortedTxns(db().listTxns(monthStart(histMonth), monthEnd(histMonth)));
+        else txns = sortedTxns(db().listTxns("2000-01-01", "2100-12-31"));
+        List<Db.Txn> filtered = new ArrayList<>();
+        double sumIn = 0, sumOut = 0;
+        for (Db.Txn tx : txns) {
+            if (!histFilter.equals("all") && !histFilter.equals(tx.type)) continue;
+            if (!histMonth.isEmpty() && !monthOf(iso(tx.date)).equals(histMonth)) continue;
+            filtered.add(tx);
+            if ("income".equals(tx.type)) sumIn += txnBdt(tx);
+            if ("expense".equals(tx.type)) sumOut += txnBdt(tx);
+        }
+        LinearLayout sum = card(root);
+        LinearLayout sumRow = row();
+        sumRow.addView(statBox(t("💚 মোট আয়", "💚 Income"), money(sumIn), ACCENT2), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🔴 মোট খরচ", "🔴 Expense"), money(sumOut), RED), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🧾 হিসাব সংখ্যা", "🧾 Entries"),
+                bnNum(String.valueOf(filtered.size())), TEXT), lpWeight());
+        sum.addView(sumRow, lpW());
+
+        if (filtered.isEmpty()) {
+            emptyState(root, "🧾",
+                    t("কোনো হিসাব পাওয়া যায়নি", "No entries found"),
+                    db().listAccounts().isEmpty()
+                            ? t("আগে একটি খাতা বানান, তারপর হিসাব যোগ করুন।",
+                                    "Create an account first, then add entries.")
+                            : t("খোঁজা/ছাঁকনি বদলে দেখুন, অথবা নতুন হিসাব যোগ করুন।",
+                                    "Try a different search/filter, or add a new entry."),
+                    t("➕ নতুন হিসাব", "➕ Add Entry"), () -> openAdd("expense", 0));
+            return;
+        }
+        String lastDate = "";
+        LinearLayout dayCard = null;
+        int shown = 0;
+        for (Db.Txn tx : filtered) {
+            if (shown >= 300) break;
+            if (!iso(tx.date).equals(lastDate)) {
+                lastDate = iso(tx.date);
+                dayCard = card(root);
+                LinearLayout dh = row();
+                dh.addView(tv(dateLabel(iso(tx.date)), 13.5f, true, TEXT), lpWeight());
+                double dayOut = 0, dayIn = 0;
+                for (Db.Txn d : filtered) {
+                    if (!iso(d.date).equals(lastDate)) continue;
+                    if ("expense".equals(d.type)) dayOut += txnBdt(d);
+                    if ("income".equals(d.type)) dayIn += txnBdt(d);
+                }
+                String daySum = (dayIn > 0 ? "+৳" + num(dayIn) + "  " : "")
+                        + (dayOut > 0 ? "-৳" + num(dayOut) : "");
+                dh.addView(tv(daySum.trim(), 12.5f, true, MUTED));
+                dayCard.addView(dh);
+            } else if (dayCard != null) {
+                divider(dayCard);
+            }
+            txnRow(dayCard, tx, false);
+            shown++;
+        }
+        if (filtered.size() > shown) {
+            TextView more = tv(t("আরও ", "And ") + bnNum(String.valueOf(filtered.size() - shown))
+                    + t("টি হিসাব আছে — মাস বা খোঁজা দিয়ে ছোট করে দেখুন।",
+                            " more entries — narrow by month or search."),
+                    12, false, MUTED);
+            more.setGravity(Gravity.CENTER);
+            root.addView(more);
+        }
+    }
+    void screenDayTxns(LinearLayout root, String date) {
+        List<Db.Txn> txns = sortedTxns(db().listTxns(date, date));
+        double sumIn = 0, sumOut = 0;
+        for (Db.Txn tx : txns) {
+            if ("income".equals(tx.type)) sumIn += txnBdt(tx);
+            if ("expense".equals(tx.type)) sumOut += txnBdt(tx);
+        }
+        LinearLayout sum = card(root);
+        sum.addView(tv(dateLabel(date), 16, true, TEXT));
+        gap(sum, 8);
+        LinearLayout sumRow = row();
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(sumIn), ACCENT2), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(sumOut), RED), lpWeight());
+        sum.addView(sumRow, lpW());
+        if (txns.isEmpty()) {
+            emptyState(root, "🧾", t("এই দিনে কোনো হিসাব নেই", "No entries this day"),
+                    t("নতুন হিসাব যোগ করতে নিচের ➕ বাটন চাপুন।",
+                            "Tap the ➕ button below to add an entry."),
+                    t("➕ নতুন হিসাব", "➕ Add Entry"), () -> {
+                        openAdd("expense", 0);
+                        fDate = date;
+                        render();
+                    });
+            return;
+        }
+        LinearLayout c = card(root);
+        for (int i = 0; i < txns.size(); i++) {
+            if (i > 0) divider(c);
+            txnRow(c, txns.get(i), false);
+        }
+    }
+
+    // ---------- ACCOUNTS ----------
+    void accountRow(LinearLayout parent, Db.Account a, boolean manage) {
+        gap(parent, 8);
+        LinearLayout line = row();
+        TextView ic = tv(accountTypeIcon(a.type), 18, false, TEXT);
+        ic.setGravity(Gravity.CENTER);
+        ic.setBackground(roundBg(iconBg(), 0, 12));
+        ic.setLayoutParams(lp(dp(42), dp(42)));
+        line.addView(ic);
+        gapH(line, 11);
+        LinearLayout mid = col();
+        mid.addView(tv(a.name, 14.5f, true, TEXT));
+        mid.addView(tv(accountTypeLabel(a.type) + " • "
+                + (a.currency == null ? "BDT" : a.currency), 11.5f, false, MUTED));
+        line.addView(mid, lpWeight());
+        double bal = db().accountBalance(a.id);
+        TextView bv = tv(moneyCur(bal, a.currency == null ? "BDT" : a.currency),
+                14.5f, true, bal < 0 ? RED : TEXT);
+        bv.setGravity(Gravity.END);
+        line.addView(bv);
+        if (manage) {
+            gapH(line, 6);
+            line.addView(tv("›", 20, true, MUTED));
+            line.setOnClickListener(v -> accountDialog(a));
+        } else {
+            line.setOnClickListener(v -> go("accounts"));
+        }
+        parent.addView(line, lpW());
+    }
+    void screenAccounts(LinearLayout root) {
+        List<Db.Account> accounts = db().listAccounts();
+        LinearLayout head = card(root);
+        head.addView(tv(t("💰 মোট ব্যালেন্স: ", "💰 Total balance: ")
+                + money(totalBalanceBdt()), 17, true, TEXT));
+        gap(head, 4);
+        head.addView(tv(t("প্রতিটি খাতায় টাকা যোগ-বিয়োগ হিসাব থেকে নিজে নিজেই হয়। খাতা বদলাতে বা মুছতে খাতায় চাপ দিন।",
+                "Balances update automatically from your entries. Tap an account to edit or delete it."),
+                12, false, MUTED));
+        gap(head, 10);
+        LinearLayout btnRow = row();
+        Button add = btn(t("➕ নতুন খাতা", "➕ New Account"), true);
+        add.setOnClickListener(v -> accountDialog(null));
+        btnRow.addView(add, lpWeight());
+        gapH(btnRow, 8);
+        Button transfer = btn("🔁 Transfer", false);
+        transfer.setOnClickListener(v -> openAdd("transfer", 0));
+        btnRow.addView(transfer, lpWeight());
+        head.addView(btnRow, lpW());
+        if (accounts.isEmpty()) {
+            emptyState(root, "👛", t("এখনো কোনো খাতা নেই", "No accounts yet"),
+                    t("নগদ, ব্যাংক বা বিকাশ — প্রথম খাতাটা বানান। শুরুর ব্যালেন্স থাকলে বসাতে পারবেন, না থাকলে ০ রাখুন।",
+                            "Cash, bank or mobile banking — create your first account. Add an opening balance if you have one, or keep 0."),
+                    t("➕ খাতা বানান", "➕ Add Account"), () -> accountDialog(null));
+            return;
+        }
+        LinearLayout c = card(root);
+        c.addView(tv(t("👛 সব খাতা", "👛 All Accounts"), 15, true, TEXT));
+        for (Db.Account a : accounts) accountRow(c, a, true);
+    }
+    void accountDialog(Db.Account existing) {
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        fieldLabel(box, t("খাতার নাম", "Account name"));
+        EditText nameEt = input(t("যেমন: নগদ, বিকাশ, ব্যাংক", "e.g. Cash, bKash, Bank"),
+                existing == null ? "" : existing.name, false);
+        box.addView(nameEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("ধরন (Type)", "Type"));
+        String[] typeKeys = {"cash", "bank", "mobile", "card", "wallet", "other"};
+        String[] typeLabels = new String[typeKeys.length];
+        for (int i = 0; i < typeKeys.length; i++)
+            typeLabels[i] = accountTypeIcon(typeKeys[i]) + " " + accountTypeLabel(typeKeys[i]);
+        final int[] typeSel = {0};
+        if (existing != null)
+            for (int i = 0; i < typeKeys.length; i++)
+                if (typeKeys[i].equals(existing.type)) typeSel[0] = i;
+        Button typeBtn = btn(typeLabels[typeSel[0]] + "  ▾", false);
+        typeBtn.setOnClickListener(v -> showPicker(t("ধরন বেছে নিন", "Choose type"),
+                typeLabels, typeSel[0], idx -> {
+                    typeSel[0] = idx;
+                    typeBtn.setText(typeLabels[idx] + "  ▾");
+                }));
+        box.addView(typeBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("মুদ্রা (Currency)", "Currency"));
+        List<String> curList = CurrencyRates.symbols(this);
+        if (existing != null && existing.currency != null
+                && !curList.contains(existing.currency)) curList.add(existing.currency);
+        String[] curs = curList.toArray(new String[0]);
+        final int[] curSel = {0};
+        if (existing != null)
+            for (int i = 0; i < curs.length; i++)
+                if (curs[i].equals(existing.currency)) curSel[0] = i;
+        Button curBtn = btn(curs[curSel[0]] + "  ▾", false);
+        curBtn.setOnClickListener(v -> showPicker(t("মুদ্রা বেছে নিন", "Choose currency"),
+                curs, curSel[0], idx -> {
+                    curSel[0] = idx;
+                    curBtn.setText(curs[idx] + "  ▾");
+                }));
+        box.addView(curBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("শুরুর ব্যালেন্স (Opening Balance)", "Opening balance"));
+        EditText openEt = input("0", existing == null ? ""
+                : trimNum(existing.opening), true);
+        box.addView(openEt, lpW());
+        box.addView(tv(t("খাতায় আগে থেকে থাকা টাকা। না থাকলে খালি/০ রাখুন।",
+                "Money already in this account. Leave empty/0 if none."), 11, false, MUTED));
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("➕ নতুন খাতা", "➕ New Account")
+                        : t("✏️ খাতা বদলান", "✏️ Edit Account"))
+                .setView(box)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+                    String name = nameEt.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        toastLong(t("খাতার নাম লিখুন।", "Enter an account name."));
+                        return;
+                    }
+                    Db.Account a = existing == null ? new Db.Account() : existing;
+                    a.name = name;
+                    a.type = typeKeys[typeSel[0]];
+                    a.currency = curs[curSel[0]];
+                    a.opening = parseD(openEt.getText().toString());
+                    if (existing == null) db().addAccount(a); else db().updateAccount(a);
+                    toast(t("✅ খাতা Save হয়েছে।", "✅ Account saved."));
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null);
+        AlertDialog dlg = b.show();
+        if (existing != null) {
+            gap(box, 14);
+            Button del = btn(t("🗑️ এই খাতা মুছে ফেলুন", "🗑️ Delete this account"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> {
+                dlg.dismiss();
+                confirmDialog(t("খাতা মুছে ফেলবেন?", "Delete this account?"),
+                        t("খাতাটা মুছে যাবে। এই খাতার হিসাবগুলো History-তে থেকে যাবে, কিন্তু ব্যালেন্সে আর যোগ হবে না।",
+                                "The account will be deleted. Its entries stay in History but no longer count in balances."),
+                        () -> {
+                            db().deleteAccount(existing.id);
+                            toast(t("খাতা মুছে ফেলা হয়েছে।", "Account deleted."));
+                            render();
+                        });
+            });
+            box.addView(del, lpW());
+        }
+    }
+
+    // ---------- CATEGORIES ----------
+    static final String[] CAT_ICONS = {"🍚", "🛒", "🚌", "🏠", "💡", "📱", "🏥", "🎓",
+            "👕", "🎁", "🍔", "☕", "⛽", "🧾", "💼", "🏦", "📈", "🎮", "✈️", "🕌",
+            "👨‍👩‍👧", "🐄", "🌾", "🔧", "💊", "📚", "🎬", "🏋️", "💇", "🧴", "🏷️", "💰"};
+    static final String[] CAT_COLOR_HEX = {"#22C55E", "#0EA5E9", "#F59E0B", "#EF4444",
+            "#8B5CF6", "#EC4899", "#14B8A6", "#F97316", "#EAB308", "#64748B"};
+    static final String[] CAT_COLORS = CAT_COLOR_HEX;
+    String catTab = "expense";
+    void screenCategories(LinearLayout root) {
+        LinearLayout tabs = row();
+        Button expTab = btn(t("🔴 খরচের খাত", "🔴 Expense"), catTab.equals("expense"));
+        expTab.setOnClickListener(v -> { catTab = "expense"; render(); });
+        tabs.addView(expTab, lpWeight());
+        gapH(tabs, 8);
+        Button incTab = btn(t("💚 আয়ের খাত", "💚 Income"), catTab.equals("income"));
+        incTab.setOnClickListener(v -> { catTab = "income"; render(); });
+        tabs.addView(incTab, lpWeight());
+        root.addView(tabs, lpW());
+        gap(root, 11);
+        String month = thisMonth();
+        List<Db.Category> cats = db().listCategories(catTab);
+        LinearLayout c = card(root);
+        LinearLayout ch = row();
+        ch.addView(tv(catTab.equals("expense")
+                ? t("🏷️ খরচের খাতগুলো", "🏷️ Expense Categories")
+                : t("🏷️ আয়ের খাতগুলো", "🏷️ Income Categories"), 15, true, TEXT), lpWeight());
+        TextView add = tv(t("➕ নতুন", "➕ New"), 12.5f, true, ACCENT2);
+        add.setPadding(dp(6), dp(6), dp(6), dp(6));
+        add.setOnClickListener(v -> categoryDialog(null, catTab));
+        ch.addView(add);
+        c.addView(ch);
+        c.addView(tv(t("এ মাসে প্রতিটি খাতে কত গেছে/এসেছে। খাত বদলাতে চাপ দিন।",
+                "This month's total per category. Tap to edit."), 11.5f, false, MUTED));
+        if (cats.isEmpty()) {
+            gap(c, 8);
+            c.addView(tv(t("এখনো কোনো খাত নেই। ➕ নতুন দিয়ে বানান।",
+                    "No categories yet. Add one with ➕ New."), 12.5f, false, MUTED));
+        }
+        for (Db.Category cat : cats) {
+            gap(c, 9);
+            LinearLayout line = row();
+            TextView ic = tv(cat.icon == null || cat.icon.isEmpty() ? "🏷️" : cat.icon,
+                    18, false, TEXT);
+            ic.setGravity(Gravity.CENTER);
+            int col = cat.color != 0 ? cat.color : ACCENT;
+            ic.setBackground(roundBg(iconBg(), col, 12));
+            ic.setLayoutParams(lp(dp(42), dp(42)));
+            line.addView(ic);
+            gapH(line, 11);
+            line.addView(tv(cat.name, 14.5f, true, TEXT), lpWeight());
+            double sum = db().sumCategoryBdt(cat.id, monthStart(month), monthEnd(month));
+            line.addView(tv(money(sum), 13.5f, true,
+                    catTab.equals("income") ? ACCENT2 : RED));
+            gapH(line, 6);
+            line.addView(tv("›", 20, true, MUTED));
+            line.setOnClickListener(v -> categoryDialog(cat, catTab));
+            c.addView(line, lpW());
+        }
+        Button addBtn = btn(t("➕ নতুন খাত বানান", "➕ Add Category"), true);
+        addBtn.setOnClickListener(v -> categoryDialog(null, catTab));
+        root.addView(addBtn, lpW());
+    }
+    void categoryDialog(Db.Category existing, String type) {
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        fieldLabel(box, t("খাতের নাম", "Category name"));
+        EditText nameEt = input(t("যেমন: বাজার, যাতায়াত, বেতন", "e.g. Groceries, Transport, Salary"),
+                existing == null ? "" : existing.name, false);
+        box.addView(nameEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("ধরন (Type)", "Type"));
+        final String[] typeSel = {existing == null ? type : existing.type};
+        LinearLayout typeRow = row();
+        Button expB = btn(t("🔴 খরচ", "🔴 Expense"), "expense".equals(typeSel[0]));
+        Button incB = btn(t("💚 আয়", "💚 Income"), "income".equals(typeSel[0]));
+        expB.setOnClickListener(v -> {
+            typeSel[0] = "expense";
+            expB.setBackground(roundBg(ACCENT, ACCENT, 14)); expB.setTextColor(ONACCENT);
+            incB.setBackground(roundBg(CARD, BORDER, 14)); incB.setTextColor(TEXT);
+        });
+        incB.setOnClickListener(v -> {
+            typeSel[0] = "income";
+            incB.setBackground(roundBg(ACCENT, ACCENT, 14)); incB.setTextColor(ONACCENT);
+            expB.setBackground(roundBg(CARD, BORDER, 14)); expB.setTextColor(TEXT);
+        });
+        typeRow.addView(expB, lpWeight());
+        gapH(typeRow, 8);
+        typeRow.addView(incB, lpWeight());
+        box.addView(typeRow, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("আইকন (Icon) বেছে নিন", "Choose an icon"));
+        final String[] iconSel = {existing == null || existing.icon == null
+                || existing.icon.isEmpty() ? "🏷️" : existing.icon};
+        LinearLayout iconGrid = col();
+        box.addView(iconGrid, lpW());
+        Runnable buildIcons = () -> {
+            iconGrid.removeAllViews();
+            LinearLayout gr = null;
+            for (int i = 0; i < CAT_ICONS.length; i++) {
+                if (i % 8 == 0) {
+                    gr = row();
+                    LinearLayout.LayoutParams gp = lpW(); gp.bottomMargin = dp(6);
+                    gr.setLayoutParams(gp);
+                    iconGrid.addView(gr);
+                }
+                String ic = CAT_ICONS[i];
+                TextView cell = tv(ic, 18, false, TEXT);
+                cell.setGravity(Gravity.CENTER);
+                boolean sel = ic.equals(iconSel[0]);
+                cell.setBackground(roundBg(sel ? iconBg() : BG, sel ? ACCENT : BORDER, 10));
+                pad(cell, 2, 7, 2, 7);
+                cell.setOnClickListener(v -> { iconSel[0] = ic; });
+                // re-highlight via dialog rebuild is heavy; mark by background swap:
+                cell.setOnClickListener(v -> {
+                    iconSel[0] = ic;
+                    for (int r = 0; r < iconGrid.getChildCount(); r++) {
+                        LinearLayout rowV = (LinearLayout) iconGrid.getChildAt(r);
+                        for (int k = 0; k < rowV.getChildCount(); k++) {
+                            View child = rowV.getChildAt(k);
+                            if (child instanceof TextView)
+                                child.setBackground(roundBg(BG, BORDER, 10));
+                        }
+                    }
+                    cell.setBackground(roundBg(iconBg(), ACCENT, 10));
+                });
+                gr.addView(cell, lpWeight());
+                if (i % 8 != 7) gapH(gr, 5);
+            }
+        };
+        buildIcons.run();
+        gap(box, 10);
+        fieldLabel(box, t("রং (Color) বেছে নিন", "Choose a colour"));
+        final int[] colorSel = {existing == null || existing.color == 0
+                ? Color.parseColor(CAT_COLORS[0]) : existing.color};
+        LinearLayout colorRow = row();
+        for (String colHex : CAT_COLORS) {
+            View dot = new View(this);
+            int col = Color.parseColor(colHex);
+            boolean sel = col == colorSel[0];
+            dot.setBackground(roundBg(col, sel ? TEXT : col, 999));
+            dot.setLayoutParams(lp(dp(30), dp(30)));
+            dot.setOnClickListener(v -> {
+                colorSel[0] = col;
+                for (int i = 0; i < colorRow.getChildCount(); i++) {
+                    View child = colorRow.getChildAt(i);
+                    if (child != dot && child.getLayoutParams().width == dp(30)) {
+                        // reset ring by re-setting plain bg is lossy; keep simple:
+                    }
+                }
+                dot.setBackground(roundBg(col, TEXT, 999));
+            });
+            colorRow.addView(dot);
+            gapH(colorRow, 7);
+        }
+        box.addView(colorRow, lpW());
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("➕ নতুন খাত", "➕ New Category")
+                        : t("✏️ খাত বদলান", "✏️ Edit Category"))
+                .setView(sv)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+                    String name = nameEt.getText().toString().trim();
+                    if (name.isEmpty()) {
+                        toastLong(t("খাতের নাম লিখুন।", "Enter a category name."));
+                        return;
+                    }
+                    Db.Category cat = existing == null ? new Db.Category() : existing;
+                    cat.name = name;
+                    cat.icon = iconSel[0];
+                    cat.type = typeSel[0];
+                    cat.color = colorSel[0];
+                    if (existing == null) db().addCategory(cat); else db().updateCategory(cat);
+                    catTab = typeSel[0];
+                    toast(t("✅ খাত Save হয়েছে।", "✅ Category saved."));
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null);
+        AlertDialog dlg = b.show();
+        if (existing != null) {
+            gap(box, 14);
+            Button del = btn(t("🗑️ এই খাত মুছে ফেলুন", "🗑️ Delete this category"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> {
+                dlg.dismiss();
+                confirmDialog(t("খাত মুছে ফেলবেন?", "Delete this category?"),
+                        t("খাতটা মুছে যাবে। আগের হিসাবগুলো History-তে থাকবে।",
+                                "The category will be deleted. Past entries stay in History."),
+                        () -> {
+                            db().deleteCategory(existing.id);
+                            toast(t("খাত মুছে ফেলা হয়েছে।", "Category deleted."));
+                            render();
+                        });
+            });
+            box.addView(del, lpW());
+        }
+    }
+
+    // ---------- BUDGETS ----------
+    void screenBudgets(LinearLayout root) {
+        if (budgetMonth.isEmpty()) budgetMonth = thisMonth();
+        LinearLayout nav = row();
+        Button prev = btn("‹", false);
+        prev.setOnClickListener(v -> { budgetMonth = shiftMonth(budgetMonth, -1); render(); });
+        nav.addView(prev);
+        gapH(nav, 8);
+        TextView label = tv(monthLabel(budgetMonth), 16, true, TEXT);
+        label.setGravity(Gravity.CENTER);
+        nav.addView(label, lpWeight());
+        gapH(nav, 8);
+        Button next = btn("›", false);
+        next.setOnClickListener(v -> { budgetMonth = shiftMonth(budgetMonth, 1); render(); });
+        nav.addView(next);
+        root.addView(nav, lpW());
+        gap(root, 11);
+
+        double monthExpense = db().sumBdt("expense",
+                monthStart(budgetMonth), monthEnd(budgetMonth));
+        double monthIncome = db().sumBdt("income",
+                monthStart(budgetMonth), monthEnd(budgetMonth));
+        List<Db.Budget> budgets = db().listBudgets(budgetMonth);
+
+        LinearLayout total = card(root);
+        total.addView(tv(t("💰 মোট মাসিক Budget", "💰 Total Monthly Budget"), 16, true, TEXT));
+        gap(total, 4);
+        total.addView(tv(t("এ মাসে আয় ", "Income this month ") + money(monthIncome)
+                + t(" • খরচ ", " • Expense ") + money(monthExpense), 12.5f, false, MUTED));
+        Db.Budget totalBudget = null;
+        for (Db.Budget b : budgets) if (b.categoryId == 0) totalBudget = b;
+        if (totalBudget == null || totalBudget.amount <= 0) {
+            gap(total, 8);
+            total.addView(tv(t("মোট Budget বসানো হয়নি। বসালে ৮০% ও ১০০%-এ সতর্কবার্তা পাবেন, আর Home-এ প্রতিদিন নিরাপদ খরচের হিসাব আসবে।",
+                    "No total budget set. Set one to get 80%/100% warnings and a safe-to-spend figure on Home."),
+                    12.5f, false, MUTED));
+            gap(total, 10);
+            Button set = btn(t("🎯 মোট Budget বসান", "🎯 Set Total Budget"), true);
+            set.setOnClickListener(v -> budgetDialog(0, budgetMonth, 0));
+            total.addView(set, lpW());
+        } else {
+            budgetProgressRow(total, totalBudget, monthExpense);
+            gap(total, 10);
+            LinearLayout br = row();
+            Button edit = btn(t("✏️ বদলান", "✏️ Edit"), false);
+            final Db.Budget tb = totalBudget;
+            edit.setOnClickListener(v -> budgetDialog(0, budgetMonth, tb.amount));
+            br.addView(edit, lpWeight());
+            gapH(br, 8);
+            Button del = btn(t("🗑️ মুছুন", "🗑️ Delete"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> confirmDialog(
+                    t("Budget মুছে ফেলবেন?", "Delete budget?"),
+                    t("মোট Budget-টা মুছে যাবে।", "The total budget will be deleted."),
+                    () -> { db().deleteBudget(tb.id); render(); }));
+            br.addView(del, lpWeight());
+            total.addView(br, lpW());
+        }
+
+        LinearLayout cc = card(root);
+        cc.addView(tv(t("🏷️ খাত অনুযায়ী Budget", "🏷️ Budget by Category"), 15, true, TEXT));
+        cc.addView(tv(t("প্রতিটি খরচের খাতের জন্য আলাদা সীমা বসাতে পারেন।",
+                "Set a separate limit for each expense category."), 11.5f, false, MUTED));
+        List<Db.Category> cats = db().listCategories("expense");
+        if (cats.isEmpty()) {
+            gap(cc, 8);
+            cc.addView(tv(t("আগে খরচের খাত বানান (Menu → খাত)।",
+                    "Create expense categories first (Menu → Categories)."),
+                    12.5f, false, MUTED));
+            gap(cc, 10);
+            Button goCats = btn(t("🏷️ খাত বানান", "🏷️ Add Categories"), true);
+            goCats.setOnClickListener(v -> go("categories"));
+            cc.addView(goCats, lpW());
+        }
+        for (Db.Category cat : cats) {
+            Db.Budget cb = null;
+            for (Db.Budget b : budgets) if (b.categoryId == cat.id) cb = b;
+            double spent = db().sumCategoryBdt(cat.id,
+                    monthStart(budgetMonth), monthEnd(budgetMonth));
+            if (cb != null && cb.amount > 0) {
+                budgetProgressRow(cc, cb, spent);
+                LinearLayout br = row();
+                TextView edit = tv(t("✏️ বদলান", "✏️ Edit"), 12, true, ACCENT2);
+                edit.setPadding(dp(4), dp(6), dp(10), dp(6));
+                final Db.Budget fcb = cb;
+                edit.setOnClickListener(v -> budgetDialog(cat.id, budgetMonth, fcb.amount));
+                br.addView(edit);
+                TextView del = tv(t("🗑️ মুছুন", "🗑️ Delete"), 12, true, RED);
+                del.setPadding(dp(4), dp(6), dp(4), dp(6));
+                del.setOnClickListener(v -> confirmDialog(
+                        t("Budget মুছে ফেলবেন?", "Delete budget?"),
+                        categoryName(cat.id) + t("-এর Budget মুছে যাবে।",
+                                " budget will be deleted."),
+                        () -> { db().deleteBudget(fcb.id); render(); }));
+                br.addView(del);
+                cc.addView(br);
+            } else {
+                gap(cc, 10);
+                LinearLayout line = row();
+                line.addView(tv((cat.icon == null ? "🏷️" : cat.icon) + " " + cat.name
+                        + "  •  " + t("খরচ ", "spent ") + money(spent),
+                        13.5f, true, TEXT), lpWeight());
+                Button set = btn(t("🎯 Budget বসান", "🎯 Set"), false);
+                set.setTextSize(ts(12.5f));
+                set.setOnClickListener(v -> budgetDialog(cat.id, budgetMonth, 0));
+                line.addView(set);
+                cc.addView(line, lpW());
+            }
+        }
+    }
+    void budgetDialog(long categoryId, String month, double current) {
+        String title = categoryId == 0
+                ? t("💰 মোট Budget — ", "💰 Total Budget — ") + monthLabel(month)
+                : categoryIcon(categoryId) + " " + categoryName(categoryId)
+                        + t(" Budget — ", " Budget — ") + monthLabel(month);
+        inputDialog(title, current > 0 ? trimNum(current) : "", true, v -> {
+            double amount = parseD(v);
+            if (amount <= 0) {
+                toastLong(t("Budget-এর পরিমাণ ঠিকমতো বসান।", "Enter a valid budget amount."));
+                return;
+            }
+            db().setBudget(categoryId, month, amount);
+            toast(t("✅ Budget বসানো হয়েছে।", "✅ Budget set."));
+            render();
+        });
+    }
+
+    // ---------- RECURRING / BILLS ----------
+    String periodLabel(int days) {
+        if (days == 1) return t("প্রতিদিন", "Daily");
+        if (days == 7) return t("প্রতি সপ্তাহে", "Weekly");
+        if (days == 30) return t("প্রতি মাসে", "Monthly");
+        if (days == 90) return t("প্রতি ৩ মাসে", "Every 3 months");
+        if (days == 365) return t("প্রতি বছরে", "Yearly");
+        return t("প্রতি ", "Every ") + bnNum(String.valueOf(days)) + t(" দিনে", " days");
+    }
+    void screenRecurring(LinearLayout root) {
+        LinearLayout head = card(root);
+        head.addView(tv(t("🔁 নিয়মিত বিল ও আয়", "🔁 Recurring Bills & Income"), 16, true, TEXT));
+        gap(head, 4);
+        head.addView(tv(t("বাসা ভাড়া, বিদ্যুৎ বিল, ইন্টারনেট, বেতন — সময় হলে অ্যাপ মনে করিয়ে দেবে। \"যোগ করুন\" চাপলে হিসাবটা যোগ হয়ে পরের তারিখ বসে যাবে।",
+                "Rent, electricity, internet, salary — the app reminds you when due. Tap Add to record it and move to the next date."),
+                12.5f, false, MUTED));
+        gap(head, 10);
+        Button add = btn(t("➕ নিয়মিত বিল/আয় যোগ করুন", "➕ Add Recurring"), true);
+        add.setOnClickListener(v -> recurringDialog(null));
+        head.addView(add, lpW());
+        toggleRow(head, "⏰", t("বিলের Reminder", "Bill reminders"),
+                t("মেয়াদের ৩ দিন আগে থেকে Home ও Notification-এ জানাবে",
+                        "Shows on Home & Notifications from 3 days before due"),
+                Prefs.notifBills(this), () -> {
+                    boolean on = !Prefs.notifBills(this);
+                    sp().edit().putBoolean("notif_bills", on).apply();
+                    if (on) maybeAskNotifPermission();
+                    try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+                    render();
+                });
+        List<Db.Recurring> list = db().listRecurring();
+        if (list.isEmpty()) {
+            emptyState(root, "🔁", t("এখনো কোনো নিয়মিত বিল নেই", "No recurring items yet"),
+                    t("প্রতি মাসের ভাড়া/বিল/বেতন একবার বসিয়ে রাখলেই আর ভুল হবে না।",
+                            "Add monthly rent/bills/salary once and never forget."),
+                    t("➕ যোগ করুন", "➕ Add Recurring"), () -> recurringDialog(null));
+            return;
+        }
+        Collections.sort(list, (a, b) -> Long.compare(a.nextDate, b.nextDate));
+        LinearLayout c = card(root);
+        c.addView(tv(t("📋 সব নিয়মিত হিসাব", "📋 All Recurring"), 15, true, TEXT));
+        for (Db.Recurring r : list) {
+            gap(c, 10);
+            LinearLayout line = row();
+            boolean income = "income".equals(r.type);
+            TextView ic = tv(income ? "💚" : "🧾", 17, false, TEXT);
+            ic.setGravity(Gravity.CENTER);
+            ic.setBackground(roundBg(iconBg(), 0, 12));
+            ic.setLayoutParams(lp(dp(42), dp(42)));
+            line.addView(ic);
+            gapH(line, 11);
+            LinearLayout mid = col();
+            String name = r.note == null || r.note.isEmpty()
+                    ? categoryName(r.categoryId) : r.note;
+            mid.addView(tv(name + "  •  " + money(r.amount), 14, true,
+                    r.active != 0 ? TEXT : MUTED));
+            long d = r.nextDate <= 0 ? 999 : daysBetween(today(), iso(r.nextDate));
+            String dueText = r.active == 0 ? t("বন্ধ আছে (Paused)", "Paused")
+                    : d < 0 ? t("🚨 মেয়াদ পেরিয়েছে: ", "🚨 Overdue: ") + dateShort(iso(r.nextDate))
+                    : d == 0 ? t("⏰ আজই মেয়াদ", "⏰ Due today")
+                    : t("পরের তারিখ: ", "Next: ") + dateShort(iso(r.nextDate))
+                            + " (" + bnNum(String.valueOf(d)) + t(" দিন বাকি)", " days left)");
+            mid.addView(tv(periodLabel(r.periodDays) + " • " + accountName(r.accountId)
+                    + "\n" + dueText, 11.5f, false,
+                    r.active != 0 && d < 0 ? RED : r.active != 0 && d <= 3 ? AMBER : MUTED));
+            line.addView(mid, lpWeight());
+            if (r.active != 0) {
+                Button pay = btn(t("যোগ করুন", "Add"), true);
+                pay.setTextSize(ts(12.5f));
+                pay.setOnClickListener(v -> postRecurring(r));
+                line.addView(pay);
+            }
+            line.setOnClickListener(v -> recurringDialog(r));
+            c.addView(line, lpW());
+        }
+        c.addView(tv(t("বদলাতে বা বন্ধ করতে যেকোনোটিতে চাপ দিন।",
+                "Tap any item to edit or pause it."), 11.5f, false, MUTED));
+    }
+    void recurringDialog(Db.Recurring existing) {
+        if (db().listAccounts().isEmpty()) {
+            toastLong(t("আগে একটি খাতা বানান।", "Create an account first."));
+            go("accounts");
+            return;
+        }
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        final String[] typeSel = {existing == null || existing.type == null
+                ? "expense" : existing.type};
+        fieldLabel(box, t("ধরন (Type)", "Type"));
+        LinearLayout typeRow = row();
+        Button expB = btn(t("🔴 খরচ/বিল", "🔴 Expense/Bill"), "expense".equals(typeSel[0]));
+        Button incB = btn(t("💚 আয়/বেতন", "💚 Income/Salary"), "income".equals(typeSel[0]));
+        expB.setOnClickListener(v -> {
+            typeSel[0] = "expense";
+            expB.setBackground(roundBg(ACCENT, ACCENT, 14)); expB.setTextColor(ONACCENT);
+            incB.setBackground(roundBg(CARD, BORDER, 14)); incB.setTextColor(TEXT);
+        });
+        incB.setOnClickListener(v -> {
+            typeSel[0] = "income";
+            incB.setBackground(roundBg(ACCENT, ACCENT, 14)); incB.setTextColor(ONACCENT);
+            expB.setBackground(roundBg(CARD, BORDER, 14)); incB.setTextColor(TEXT);
+        });
+        typeRow.addView(expB, lpWeight());
+        gapH(typeRow, 8);
+        typeRow.addView(incB, lpWeight());
+        box.addView(typeRow, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("নাম (যেমন: বাসা ভাড়া)", "Name (e.g. House rent)"));
+        EditText nameEt = input(t("বাসা ভাড়া / বিদ্যুৎ বিল / বেতন", "Rent / Electricity / Salary"),
+                existing == null ? "" : existing.note, false);
+        box.addView(nameEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("পরিমাণ (Amount, ৳)", "Amount (BDT)"));
+        EditText amtEt = input("0", existing == null ? "" : trimNum(existing.amount), true);
+        box.addView(amtEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("কতদিন পর পর (Period)", "How often"));
+        int[] periodDays = {1, 7, 30, 90, 365};
+        String[] periodLabels = new String[periodDays.length];
+        for (int i = 0; i < periodDays.length; i++) periodLabels[i] = periodLabel(periodDays[i]);
+        final int[] periodSel = {2};
+        if (existing != null)
+            for (int i = 0; i < periodDays.length; i++)
+                if (periodDays[i] == existing.periodDays) periodSel[0] = i;
+        Button periodBtn = btn(periodLabels[periodSel[0]] + "  ▾", false);
+        periodBtn.setOnClickListener(v -> showPicker(t("কতদিন পর পর", "How often"),
+                periodLabels, periodSel[0], idx -> {
+                    periodSel[0] = idx;
+                    periodBtn.setText(periodLabels[idx] + "  ▾");
+                }));
+        box.addView(periodBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("পরের তারিখ (Next Date)", "Next date"));
+        final String[] dateSel = {existing == null || existing.nextDate <= 0
+                ? today() : iso(existing.nextDate)};
+        Button dateBtn = btn("📅  " + dateLabel(dateSel[0]) + "  ▾", false);
+        dateBtn.setOnClickListener(v -> pickDate(dateSel[0], iso -> {
+            dateSel[0] = iso;
+            dateBtn.setText("📅  " + dateLabel(iso) + "  ▾");
+        }));
+        box.addView(dateBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("কোন খাতায় (Account)", "Account"));
+        final long[] accSel = {existing == null
+                ? db().listAccounts().get(0).id : existing.accountId};
+        Button accBtn = btn(accountName(accSel[0]) + "  ▾", false);
+        accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
+                id -> { accSel[0] = id; accBtn.setText(accountName(id) + "  ▾"); }));
+        box.addView(accBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("খাত (Category)", "Category"));
+        final long[] catSel = {existing == null ? 0 : existing.categoryId};
+        Button catBtn = btn(catSel[0] == 0 ? t("খাত বেছে নিন ▾", "Choose category ▾")
+                : categoryIcon(catSel[0]) + " " + categoryName(catSel[0]) + "  ▾", false);
+        catBtn.setOnClickListener(v -> {
+            List<Db.Category> cats = db().listCategories(typeSel[0]);
+            if (cats.isEmpty()) {
+                toastLong(t("এই ধরনের খাত নেই — আগে খাত বানান।",
+                        "No categories of this type — create one first."));
+                return;
+            }
+            String[] items = new String[cats.size()];
+            for (int i = 0; i < cats.size(); i++)
+                items[i] = (cats.get(i).icon == null ? "🏷️" : cats.get(i).icon)
+                        + " " + cats.get(i).name;
+            showPicker(t("খাত বেছে নিন", "Choose category"), items, -1, idx -> {
+                catSel[0] = cats.get(idx).id;
+                catBtn.setText(items[idx] + "  ▾");
+            });
+        });
+        box.addView(catBtn, lpW());
+        final boolean[] activeSel = {existing == null || existing.active != 0};
+        if (existing != null) {
+            gap(box, 6);
+            toggleRow(box, "⏰", t("Reminder চালু", "Reminder active"),
+                    t("বন্ধ রাখলে মনে করিয়ে দেবে না", "Paused items do not remind"),
+                    activeSel[0], () -> {
+                        activeSel[0] = !activeSel[0];
+                        toast(activeSel[0] ? t("চালু হবে (Save চাপুন)", "Will activate (tap Save)")
+                                : t("বন্ধ হবে (Save চাপুন)", "Will pause (tap Save)"));
+                    });
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("➕ নিয়মিত বিল/আয়", "➕ Add Recurring")
+                        : t("✏️ নিয়মিত হিসাব বদলান", "✏️ Edit Recurring"))
+                .setView(sv)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+                    double amount = parseD(amtEt.getText().toString());
+                    if (amount <= 0) {
+                        toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
+                        return;
+                    }
+                    if (catSel[0] == 0) {
+                        toastLong(t("খাত (Category) বেছে নিন।", "Choose a category."));
+                        return;
+                    }
+                    Db.Recurring r = existing == null ? new Db.Recurring() : existing;
+                    r.type = typeSel[0];
+                    r.amount = amount;
+                    r.accountId = accSel[0];
+                    r.categoryId = catSel[0];
+                    r.note = nameEt.getText().toString().trim();
+                    r.periodDays = periodDays[periodSel[0]];
+                    r.nextDate = Db.parseDay(dateSel[0]);
+                    r.active = activeSel[0] ? 1 : 0;
+                    if (existing == null) db().addRecurring(r); else db().updateRecurring(r);
+                    toast(t("✅ Save হয়েছে।", "✅ Saved."));
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null);
+        AlertDialog dlg = b.show();
+        if (existing != null) {
+            gap(box, 14);
+            Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> {
+                dlg.dismiss();
+                confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
+                        t("নিয়মিত হিসাবটা মুছে যাবে।", "This recurring item will be deleted."),
+                        () -> { db().deleteRecurring(existing.id); render(); });
+            });
+            box.addView(del, lpW());
+        }
+    }
+
+    // ---------- GOALS ----------
+    void screenGoals(LinearLayout root) {
+        LinearLayout head = card(root);
+        head.addView(tv(t("🐷 সঞ্চয়ের লক্ষ্য", "🐷 Savings Goals"), 16, true, TEXT));
+        gap(head, 4);
+        head.addView(tv(t("ঈদ, ভ্রমণ, জরুরি তহবিল — লক্ষ্য ঠিক করে অল্প অল্প করে জমান। নিচের নামগুলো শুধু পরামর্শ, চাপলেই লক্ষ্য বানানো শুরু হবে।",
+                "Eid, travel, emergency fund — set a goal and save little by little. The names below are only suggestions."),
+                12.5f, false, MUTED));
+        gap(head, 10);
+        LinearLayout presets = row();
+        String[][] presetDef = {
+            {"🕌 " + t("ঈদ", "Eid"), t("ঈদ", "Eid")},
+            {"✈️ " + t("ভ্রমণ", "Travel"), t("ভ্রমণ", "Travel")},
+            {"🚨 " + t("জরুরি তহবিল", "Emergency"), t("জরুরি তহবিল", "Emergency Fund")},
+        };
+        for (String[] pd : presetDef) {
+            Button b = btn(pd[0], false);
+            b.setTextSize(ts(12.5f));
+            final String name = pd[1];
+            b.setOnClickListener(v -> goalDialog(null, name));
+            presets.addView(b, lpWeight());
+            if (!pd[0].startsWith("🚨")) gapH(presets, 7);
+        }
+        head.addView(presets, lpW());
+        gap(head, 9);
+        Button add = btn(t("➕ নিজের লক্ষ্য বানান", "➕ Create Your Own Goal"), true);
+        add.setOnClickListener(v -> goalDialog(null, ""));
+        head.addView(add, lpW());
+
+        List<Db.Goal> goals = db().listGoals();
+        if (goals.isEmpty()) {
+            emptyState(root, "🐷", t("এখনো কোনো লক্ষ্য নেই", "No goals yet"),
+                    t("উপরের পরামর্শ থেকে বেছে নিন, অথবা নিজের লক্ষ্য বানান।",
+                            "Pick a suggestion above, or create your own goal."),
+                    null, null);
+        } else {
+            double totalTarget = 0, totalSaved = 0;
+            for (Db.Goal g : goals) { totalTarget += g.target; totalSaved += g.saved; }
+            LinearLayout sum = card(root);
+            sum.addView(tv(t("মোট জমানো: ", "Total saved: ") + money(totalSaved)
+                    + " / " + money(totalTarget), 15, true, TEXT));
+            gap(sum, 7);
+            progressBar(sum, totalTarget > 0 ? totalSaved / totalTarget : 0);
+            // split suggestion
+            gap(sum, 12);
+            sum.addView(tv(t("💡 মাসের সঞ্চয় ভাগ করে দেওয়ার পরামর্শ",
+                    "💡 Split your monthly savings"), 13.5f, true, TEXT));
+            gap(sum, 6);
+            LinearLayout splitRow = row();
+            EditText splitEt = input(t("মাসে কত জমাবেন? (৳)", "Monthly savings (BDT)"),
+                    sp().getString("goal_split_amount", ""), true);
+            splitRow.addView(splitEt, lpWeight());
+            gapH(splitRow, 8);
+            Button splitBtn = btn(t("ভাগ দেখুন", "Split"), true);
+            splitRow.addView(splitBtn);
+            sum.addView(splitRow, lpW());
+            LinearLayout splitOut = col();
+            sum.addView(splitOut, lpW());
+            Runnable showSplit = () -> {
+                double amount = parseD(splitEt.getText().toString());
+                splitOut.removeAllViews();
+                if (amount <= 0) {
+                    toastLong(t("মাসের সঞ্চয়ের পরিমাণ বসান।", "Enter your monthly savings."));
+                    return;
+                }
+                sp().edit().putString("goal_split_amount",
+                        splitEt.getText().toString().trim()).apply();
+                double remainingTotal = 0;
+                for (Db.Goal g : goals) remainingTotal += Math.max(0, g.target - g.saved);
+                gap(splitOut, 8);
+                for (Db.Goal g : goals) {
+                    double remaining = Math.max(0, g.target - g.saved);
+                    double share = remainingTotal > 0
+                            ? amount * remaining / remainingTotal : 0;
+                    LinearLayout line = row();
+                    line.addView(tv(g.name, 13, true, TEXT), lpWeight());
+                    line.addView(tv(money(share) + t("/মাস", "/month"), 13, true, ACCENT2));
+                    splitOut.addView(line, lpW());
+                    gap(splitOut, 4);
+                }
+                splitOut.addView(tv(t("বাকি টাকার অনুপাতে ভাগ করা হয়েছে — যার বেশি বাকি, সে বেশি পাবে।",
+                        "Split in proportion to what remains — goals further away get more."),
+                        11.5f, false, MUTED));
+            };
+            splitBtn.setOnClickListener(v -> showSplit.run());
+
+            for (Db.Goal g : goals) {
+                LinearLayout c = card(root);
+                LinearLayout gh = row();
+                gh.addView(tv("🎯 " + g.name, 15.5f, true, TEXT), lpWeight());
+                double frac = g.target > 0 ? g.saved / g.target : 0;
+                gh.addView(pill(bnNum(String.valueOf(Math.round(frac * 100))) + "%"));
+                c.addView(gh);
+                gap(c, 7);
+                progressBar(c, frac);
+                gap(c, 6);
+                c.addView(tv(money(g.saved) + " / " + money(g.target)
+                        + (g.saved >= g.target
+                            ? t("  🎉 লক্ষ্য পূরণ হয়েছে!", "  🎉 Goal reached!")
+                            : t("  • বাকি ", "  • ") + money(g.target - g.saved)
+                                    + t(" বাকি", " to go")),
+                        13, true, g.saved >= g.target ? ACCENT2 : TEXT));
+                if (g.deadline > 0) {
+                    long days = daysBetween(today(), iso(g.deadline));
+                    double remaining = Math.max(0, g.target - g.saved);
+                    String dl = t("শেষ তারিখ: ", "Deadline: ") + dateShort(iso(g.deadline));
+                    if (days > 0 && remaining > 0)
+                        dl += t(" • প্রতিদিন ", " • save ") + money(remaining / days)
+                                + t(" করে জমালে হবে", " per day");
+                    else if (days < 0 && remaining > 0)
+                        dl += t(" • 🚨 মেয়াদ পেরিয়ে গেছে", " • 🚨 deadline passed");
+                    c.addView(tv(dl, 11.5f, false, days < 0 && remaining > 0 ? RED : MUTED));
+                }
+                gap(c, 10);
+                LinearLayout br = row();
+                Button addMoney = btn(t("➕ টাকা জমান", "➕ Add Money"), true);
+                addMoney.setOnClickListener(v -> inputDialog(
+                        t("কত টাকা জমাবেন? — ", "How much to add? — ") + g.name,
+                        "", true, val -> {
+                            double amt = parseD(val);
+                            if (amt <= 0) {
+                                toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
+                                return;
+                            }
+                            g.saved += amt;
+                            db().updateGoal(g);
+                            toast(t("✅ জমানো হয়েছে। মোট: ", "✅ Added. Total: ")
+                                    + money(g.saved));
+                            render();
+                        }));
+                br.addView(addMoney, lpWeight());
+                gapH(br, 8);
+                Button edit = btn(t("✏️ বদলান", "✏️ Edit"), false);
+                edit.setOnClickListener(v -> goalDialog(g, ""));
+                br.addView(edit, lpWeight());
+                c.addView(br, lpW());
+            }
+        }
+    }
+    void goalDialog(Db.Goal existing, String presetName) {
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        fieldLabel(box, t("লক্ষ্যের নাম", "Goal name"));
+        EditText nameEt = input(t("যেমন: ঈদ, ভ্রমণ, নতুন ফোন", "e.g. Eid, Travel, New phone"),
+                existing == null ? presetName : existing.name, false);
+        box.addView(nameEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("কত টাকা জমাতে চান (Target, ৳)", "Target amount (BDT)"));
+        EditText targetEt = input("0", existing == null ? "" : trimNum(existing.target), true);
+        box.addView(targetEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("এখন পর্যন্ত জমানো (Saved, ৳)", "Already saved (BDT)"));
+        EditText savedEt = input("0", existing == null ? "" : trimNum(existing.saved), true);
+        box.addView(savedEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("শেষ তারিখ (Deadline) — ইচ্ছা হলে", "Deadline (optional)"));
+        final String[] deadlineSel = {existing == null || existing.deadline <= 0
+                ? "" : iso(existing.deadline)};
+        Button dateBtn = btn(deadlineSel[0] == null || deadlineSel[0].isEmpty()
+                ? t("📅 তারিখ বেছে নিন (ইচ্ছা হলে)", "📅 Pick a date (optional)")
+                : "📅  " + dateLabel(deadlineSel[0]) + "  ▾", false);
+        dateBtn.setOnClickListener(v -> pickDate(
+                deadlineSel[0] == null || deadlineSel[0].isEmpty() ? today() : deadlineSel[0],
+                iso -> {
+                    deadlineSel[0] = iso;
+                    dateBtn.setText("📅  " + dateLabel(iso) + "  ▾");
+                }));
+        box.addView(dateBtn, lpW());
+        if (existing != null && existing.deadline > 0) {
+            gap(box, 6);
+            TextView clear = tv(t("তারিখ সরিয়ে দিন", "Clear deadline"), 12, true, RED);
+            clear.setPadding(dp(4), dp(6), dp(4), dp(6));
+            clear.setOnClickListener(v -> {
+                deadlineSel[0] = "";
+                dateBtn.setText(t("📅 তারিখ বেছে নিন (ইচ্ছা হলে)", "📅 Pick a date (optional)"));
+            });
+            box.addView(clear);
+        }
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(existing == null ? t("🐷 নতুন লক্ষ্য", "🐷 New Goal")
+                        : t("✏️ লক্ষ্য বদলান", "✏️ Edit Goal"))
+                .setView(box)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+                    String name = nameEt.getText().toString().trim();
+                    double target = parseD(targetEt.getText().toString());
+                    if (name.isEmpty()) {
+                        toastLong(t("লক্ষ্যের নাম লিখুন।", "Enter a goal name."));
+                        return;
+                    }
+                    if (target <= 0) {
+                        toastLong(t("কত টাকা জমাতে চান, তা বসান।", "Enter the target amount."));
+                        return;
+                    }
+                    Db.Goal g = existing == null ? new Db.Goal() : existing;
+                    g.name = name;
+                    g.target = target;
+                    g.saved = Math.max(0, parseD(savedEt.getText().toString()));
+                    g.deadline = deadlineSel[0] == null || deadlineSel[0].isEmpty()
+                            ? 0 : Db.parseDay(deadlineSel[0]);
+                    if (existing == null) db().addGoal(g); else db().updateGoal(g);
+                    toast(t("✅ লক্ষ্য Save হয়েছে।", "✅ Goal saved."));
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null);
+        AlertDialog dlg = b.show();
+        if (existing != null) {
+            gap(box, 14);
+            Button del = btn(t("🗑️ লক্ষ্য মুছে ফেলুন", "🗑️ Delete goal"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> {
+                dlg.dismiss();
+                confirmDialog(t("মুছে ফেলবেন?", "Delete this goal?"),
+                        t("লক্ষ্যটা মুছে যাবে।", "This goal will be deleted."),
+                        () -> { db().deleteGoal(existing.id); render(); });
+            });
+            box.addView(del, lpW());
+        }
+    }
+
+    // ---------- DEBTS / LOANS ----------
+    String debtTab = "borrowed";
+    void screenDebts(LinearLayout root) {
+        List<Db.Debt> debts = db().listDebts();
+        double receivable = 0, payable = 0;
+        for (Db.Debt d : debts) {
+            double remaining = Math.max(0, d.total - d.paid);
+            if ("lent".equals(d.kind)) receivable += remaining;
+            else payable += remaining;
+        }
+        LinearLayout sum = card(root);
+        LinearLayout sumRow = row();
+        sumRow.addView(statBox(t("💚 মোট পাওনা (পাবো)", "💚 Owed to me"),
+                money(receivable), ACCENT2), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🔴 মোট দেনা (দেবো)", "🔴 I owe"),
+                money(payable), RED), lpWeight());
+        sum.addView(sumRow, lpW());
+        gap(sum, 10);
+        Button add = btn(t("➕ পাওনা/দেনা যোগ করুন", "➕ Add Debt/Loan"), true);
+        add.setOnClickListener(v -> debtDialog(null));
+        sum.addView(add, lpW());
+
+        LinearLayout tabs = row();
+        Button payTab = btn(t("🔴 দেনা (দিতে হবে)", "🔴 I Owe"), debtTab.equals("borrowed"));
+        payTab.setOnClickListener(v -> { debtTab = "borrowed"; render(); });
+        tabs.addView(payTab, lpWeight());
+        gapH(tabs, 8);
+        Button recTab = btn(t("💚 পাওনা (পাবো)", "💚 Owed to Me"), debtTab.equals("lent"));
+        recTab.setOnClickListener(v -> { debtTab = "lent"; render(); });
+        tabs.addView(recTab, lpWeight());
+        root.addView(tabs, lpW());
+        gap(root, 11);
+
+        List<Db.Debt> shown = new ArrayList<>();
+        for (Db.Debt d : debts) if (debtTab.equals(d.kind)) shown.add(d);
+        if (shown.isEmpty()) {
+            emptyState(root, "🤝",
+                    debtTab.equals("borrowed")
+                            ? t("কোনো দেনা নেই 🎉", "No debts 🎉")
+                            : t("কোনো পাওনা নেই", "Nothing owed to you"),
+                    debtTab.equals("borrowed")
+                            ? t("কারো কাছ থেকে ধার/Loan নিলে এখানে লিখে রাখুন, কিস্তি (EMI) সহ।",
+                                    "Record loans you take here, with EMI if any.")
+                            : t("কাউকে ধার দিলে এখানে লিখে রাখুন, ফেরত পেলে হিসাব মেলান।",
+                                    "Record money you lend here and track repayments."),
+                    t("➕ যোগ করুন", "➕ Add"), () -> debtDialog(null));
+        }
+        for (Db.Debt d : shown) {
+            LinearLayout c = card(root);
+            LinearLayout dh = row();
+            dh.addView(tv(("lent".equals(d.kind) ? "💚 " : "🔴 ") + d.name,
+                    15.5f, true, TEXT), lpWeight());
+            double remaining = Math.max(0, d.total - d.paid);
+            dh.addView(pill(remaining <= 0 ? t("শেষ ✅", "Settled ✅")
+                    : t("বাকি ", "Left ") + money(remaining)));
+            c.addView(dh);
+            gap(c, 7);
+            progressBar(c, d.total > 0 ? d.paid / d.total : 0);
+            gap(c, 6);
+            StringBuilder info = new StringBuilder();
+            info.append(t("মোট: ", "Total: ")).append(money(d.total))
+                    .append(t(" • শোধ: ", " • Paid: ")).append(money(d.paid));
+            if (d.emi > 0) info.append("\nEMI: ").append(money(d.emi))
+                    .append(t("/মাস", "/month"));
+            if (d.months > 0) info.append(t(" • মেয়াদ: ", " • Term: "))
+                    .append(bnNum(String.valueOf(d.months))).append(t(" মাস", " months"));
+            if (d.dueDate > 0)
+                info.append("\n").append(t("শেষ তারিখ: ", "Due: ")).append(dateShort(iso(d.dueDate)));
+            if (d.note != null && !d.note.isEmpty())
+                info.append("\n").append(d.note);
+            c.addView(tv(info.toString(), 12.5f, false, MUTED));
+            gap(c, 10);
+            LinearLayout br = row();
+            if (remaining > 0) {
+                Button repay = btn("lent".equals(d.kind)
+                        ? t("💚 ফেরত পেলাম", "💚 Got Repaid")
+                        : t("💸 শোধ দিলাম", "💸 Repay"), true);
+                repay.setOnClickListener(v -> inputDialog(
+                        ("lent".equals(d.kind)
+                                ? t("কত ফেরত পেলেন? — ", "How much repaid? — ")
+                                : t("কত শোধ দিলেন? — ", "How much are you repaying? — "))
+                                + d.name + t(" (বাকি ", " (left ") + money(remaining) + ")",
+                        d.emi > 0 ? trimNum(Math.min(d.emi, remaining)) : "", true, val -> {
+                            double amt = parseD(val);
+                            if (amt <= 0) {
+                                toastLong(t("পরিমাণ ঠিকমতো বসান।", "Enter a valid amount."));
+                                return;
+                            }
+                            d.paid = Math.min(d.total, d.paid + amt);
+                            db().updateDebt(d);
+                            toast(d.paid >= d.total
+                                    ? t("🎉 পুরোটা শোধ হয়ে গেছে!", "🎉 Fully settled!")
+                                    : t("✅ হিসাব মেলানো হয়েছে। বাকি: ", "✅ Updated. Left: ")
+                                            + money(d.total - d.paid));
+                            render();
+                        }));
+                br.addView(repay, lpWeight());
+                gapH(br, 8);
+            }
+            Button edit = btn(t("✏️ বদলান", "✏️ Edit"), false);
+            edit.setOnClickListener(v -> debtDialog(d));
+            br.addView(edit, lpWeight());
+            c.addView(br, lpW());
+        }
+
+        // Loan / EMI calculator
+        LinearLayout emi = card(root);
+        emi.addView(tv(t("🧮 Loan / EMI হিসাব", "🧮 Loan / EMI Calculator"), 15, true, TEXT));
+        gap(emi, 4);
+        emi.addView(tv(t("Loan নেওয়ার আগে মাসে কত কিস্তি (EMI) যাবে, জেনে নিন।",
+                "Know your monthly EMI before taking a loan."), 12, false, MUTED));
+        gap(emi, 10);
+        fieldLabel(emi, t("Loan-এর পরিমাণ (Principal, ৳)", "Loan amount (BDT)"));
+        EditText principalEt = input("0", "", true);
+        emi.addView(principalEt, lpW());
+        gap(emi, 10);
+        fieldLabel(emi, t("সুদের হার (বছরে %)", "Interest rate (% per year)"));
+        EditText rateEt = input(t("যেমন 12", "e.g. 12"), "", true);
+        emi.addView(rateEt, lpW());
+        gap(emi, 10);
+        fieldLabel(emi, t("মেয়াদ (মাস)", "Term (months)"));
+        EditText monthsEt = input(t("যেমন 12", "e.g. 12"), "", true);
+        emi.addView(monthsEt, lpW());
+        gap(emi, 12);
+        LinearLayout emiOut = col();
+        Button calcBtn = btn(t("🧮 EMI হিসাব করুন", "🧮 Calculate EMI"), true);
+        calcBtn.setOnClickListener(v -> {
+            double p = parseD(principalEt.getText().toString());
+            double annual = parseD(rateEt.getText().toString());
+            int months = (int) parseD(monthsEt.getText().toString());
+            emiOut.removeAllViews();
+            if (p <= 0 || months <= 0) {
+                toastLong(t("Loan-এর পরিমাণ আর মেয়াদ বসান।",
+                        "Enter the loan amount and term."));
+                return;
+            }
+            double monthlyRate = annual / 1200.0;
+            double emiVal = monthlyRate > 0
+                    ? p * monthlyRate * Math.pow(1 + monthlyRate, months)
+                            / (Math.pow(1 + monthlyRate, months) - 1)
+                    : p / months;
+            gap(emiOut, 10);
+            emiOut.addView(tv(t("মাসিক কিস্তি (EMI): ", "Monthly EMI: ") + money(emiVal),
+                    16, true, ACCENT2));
+            emiOut.addView(tv(t("মোট শোধ করতে হবে: ", "Total repayment: ")
+                    + money(emiVal * months) + t(" • মোট সুদ: ", " • Total interest: ")
+                    + money(Math.max(0, emiVal * months - p)), 12.5f, false, MUTED));
+            gap(emiOut, 8);
+            Button saveLoan = btn(t("➕ এই Loan দেনায় যোগ করুন", "➕ Add as Debt"), false);
+            saveLoan.setOnClickListener(v2 -> {
+                Db.Debt d = new Db.Debt();
+                d.name = t("Loan", "Loan");
+                d.kind = "borrowed";
+                d.note = "";
+                d.total = Math.round(emiVal * months);
+                d.paid = 0;
+                d.emi = Math.round(emiVal);
+                d.months = months;
+                d.dueDate = Db.parseDay(addDays(today(), months * 30));
+                debtDialog(d);
+            });
+            emiOut.addView(saveLoan, lpW());
+        });
+        emi.addView(calcBtn, lpW());
+        emi.addView(emiOut, lpW());
+    }
+    void debtDialog(Db.Debt existing) {
+        boolean isNew = existing == null || existing.id == 0;
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        ScrollView sv = new ScrollView(this);
+        sv.addView(box);
+        final String[] kindSel = {existing == null || existing.kind == null
+                ? debtTab : existing.kind};
+        fieldLabel(box, t("ধরন (Type)", "Type"));
+        LinearLayout kindRow = row();
+        Button payB = btn(t("🔴 দেনা (দেবো)", "🔴 I Owe"), "borrowed".equals(kindSel[0]));
+        Button recB = btn(t("💚 পাওনা (পাবো)", "💚 Owed to Me"), "lent".equals(kindSel[0]));
+        payB.setOnClickListener(v -> {
+            kindSel[0] = "borrowed";
+            payB.setBackground(roundBg(ACCENT, ACCENT, 14)); payB.setTextColor(ONACCENT);
+            recB.setBackground(roundBg(CARD, BORDER, 14)); recB.setTextColor(TEXT);
+        });
+        recB.setOnClickListener(v -> {
+            kindSel[0] = "lent";
+            recB.setBackground(roundBg(ACCENT, ACCENT, 14)); recB.setTextColor(ONACCENT);
+            payB.setBackground(roundBg(CARD, BORDER, 14)); payB.setTextColor(TEXT);
+        });
+        kindRow.addView(payB, lpWeight());
+        gapH(kindRow, 8);
+        kindRow.addView(recB, lpWeight());
+        box.addView(kindRow, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("কার নাম / কোন Loan", "Person / loan name"));
+        EditText nameEt = input(t("যেমন: রহিম, ব্যাংক Loan", "e.g. Rahim, Bank loan"),
+                existing == null ? "" : existing.name, false);
+        box.addView(nameEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("মোট পরিমাণ (Total, ৳)", "Total amount (BDT)"));
+        EditText totalEt = input("0", existing == null ? "" : trimNum(existing.total), true);
+        box.addView(totalEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("ইতিমধ্যে শোধ (Paid, ৳)", "Already paid (BDT)"));
+        EditText paidEt = input("0", existing == null ? "" : trimNum(existing.paid), true);
+        box.addView(paidEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("মাসিক কিস্তি EMI (৳) — ইচ্ছা হলে", "Monthly EMI (BDT, optional)"));
+        EditText emiEt = input("0", existing == null || existing.emi <= 0
+                ? "" : trimNum(existing.emi), true);
+        box.addView(emiEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("মেয়াদ (মাস) — ইচ্ছা হলে", "Term in months (optional)"));
+        EditText monthsEt = input("0", existing == null || existing.months <= 0
+                ? "" : String.valueOf(existing.months), true);
+        box.addView(monthsEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("শেষ তারিখ — ইচ্ছা হলে", "Due date (optional)"));
+        final String[] dueSel = {existing == null || existing.dueDate <= 0
+                ? "" : iso(existing.dueDate)};
+        Button dateBtn = btn(dueSel[0] == null || dueSel[0].isEmpty()
+                ? t("📅 তারিখ বেছে নিন (ইচ্ছা হলে)", "📅 Pick a date (optional)")
+                : "📅  " + dateLabel(dueSel[0]) + "  ▾", false);
+        dateBtn.setOnClickListener(v -> pickDate(
+                dueSel[0] == null || dueSel[0].isEmpty() ? today() : dueSel[0],
+                iso -> {
+                    dueSel[0] = iso;
+                    dateBtn.setText("📅  " + dateLabel(iso) + "  ▾");
+                }));
+        box.addView(dateBtn, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("নোট — ইচ্ছা হলে", "Note (optional)"));
+        EditText noteEt = input(t("যেমন: ঈদের আগে শোধ দেবো", "e.g. Repay before Eid"),
+                existing == null ? "" : existing.note, false);
+        box.addView(noteEt, lpW());
+        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(isNew ? t("➕ পাওনা/দেনা যোগ করুন", "➕ Add Debt/Loan")
+                        : t("✏️ পাওনা/দেনা বদলান", "✏️ Edit Debt/Loan"))
+                .setView(sv)
+                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+                    String name = nameEt.getText().toString().trim();
+                    double total = parseD(totalEt.getText().toString());
+                    if (name.isEmpty()) {
+                        toastLong(t("নাম লিখুন।", "Enter a name."));
+                        return;
+                    }
+                    if (total <= 0) {
+                        toastLong(t("মোট পরিমাণ বসান।", "Enter the total amount."));
+                        return;
+                    }
+                    Db.Debt debt = existing == null ? new Db.Debt() : existing;
+                    debt.name = name;
+                    debt.kind = kindSel[0];
+                    debt.total = total;
+                    debt.paid = Math.min(total,
+                            Math.max(0, parseD(paidEt.getText().toString())));
+                    debt.emi = Math.max(0, parseD(emiEt.getText().toString()));
+                    debt.months = (int) Math.max(0, parseD(monthsEt.getText().toString()));
+                    if (debt.emi <= 0 && debt.months > 0)
+                        debt.emi = Math.round((total - debt.paid) / debt.months);
+                    debt.dueDate = dueSel[0] == null || dueSel[0].isEmpty()
+                            ? 0 : Db.parseDay(dueSel[0]);
+                    debt.note = noteEt.getText().toString().trim();
+                    if (isNew) db().addDebt(debt); else db().updateDebt(debt);
+                    debtTab = kindSel[0];
+                    toast(t("✅ Save হয়েছে।", "✅ Saved."));
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null);
+        AlertDialog dlg = b.show();
+        if (!isNew) {
+            gap(box, 14);
+            Button del = btn(t("🗑️ মুছে ফেলুন", "🗑️ Delete"), false);
+            del.setTextColor(RED);
+            del.setOnClickListener(v -> {
+                dlg.dismiss();
+                confirmDialog(t("মুছে ফেলবেন?", "Delete this?"),
+                        t("এই পাওনা/দেনার হিসাবটা মুছে যাবে।",
+                                "This debt record will be deleted."),
+                        () -> { db().deleteDebt(existing.id); render(); });
+            });
+            box.addView(del, lpW());
+        }
+    }
+
+    // ---------- charts ----------
+    class BarChart extends View {
+        double[] vals; String[] labels; int[] colors; int highlight = -1;
+        java.util.function.IntConsumer onTap;
+        BarChart(double[] v, String[] l) {
+            super(MainActivity.this);
+            vals = v; labels = l;
+            setLayoutParams(lp(-1, dp(130)));
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            if (vals == null || vals.length == 0) return;
+            double max = 1;
+            for (double v : vals) max = Math.max(max, v);
+            float w = getWidth(), h = getHeight() - dp(22);
+            float slot = w / vals.length, bw = Math.min(dp(30), slot * 0.62f);
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            Paint tp = new Paint(Paint.ANTI_ALIAS_FLAG);
+            tp.setColor(MUTED);
+            tp.setTextSize(dp(10));
+            tp.setTextAlign(Paint.Align.CENTER);
+            for (int i = 0; i < vals.length; i++) {
+                float bh = (float) Math.max(dp(4), h * vals[i] / max);
+                float x = slot * i + (slot - bw) / 2;
+                int col = colors != null && i < colors.length ? colors[i]
+                        : i == highlight ? ACCENT2 : vals[i] > 0 ? ACCENT : BORDER;
+                p.setColor(col);
+                c.drawRoundRect(new RectF(x, h - bh, x + bw, h), dp(5), dp(5), p);
+                if (labels != null && i < labels.length && labels[i] != null
+                        && !labels[i].isEmpty())
+                    c.drawText(labels[i], slot * i + slot / 2, getHeight() - dp(5), tp);
+            }
+        }
+        @Override public boolean onTouchEvent(MotionEvent e) {
+            if (e.getAction() == MotionEvent.ACTION_UP && onTap != null
+                    && vals != null && vals.length > 0) {
+                int idx = (int) (e.getX() / (getWidth() / (float) vals.length));
+                if (idx >= 0 && idx < vals.length) onTap.accept(idx);
+                performClick();
+                return true;
+            }
+            return true;
+        }
+        @Override public boolean performClick() { return super.performClick(); }
+    }
+    class PieChart extends View {
+        double[] vals; int[] colors;
+        PieChart(double[] v, int[] cols) {
+            super(MainActivity.this);
+            vals = v; colors = cols;
+            setLayoutParams(lp(dp(150), dp(150)));
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            double total = 0;
+            for (double v : vals) total += v;
+            if (total <= 0) return;
+            float size = Math.min(getWidth(), getHeight());
+            RectF r = new RectF(dp(4), dp(4), size - dp(4), size - dp(4));
+            Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+            float start = -90;
+            for (int i = 0; i < vals.length; i++) {
+                if (vals[i] <= 0) continue;
+                float sweep = (float) (360 * vals[i] / total);
+                p.setColor(colors[i % colors.length]);
+                c.drawArc(r, start, sweep, true, p);
+                start += sweep;
+            }
+            // donut hole
+            p.setColor(CARD);
+            c.drawCircle(size / 2, size / 2, size * 0.26f, p);
+        }
+    }
+
+    // ---------- ANALYSIS ----------
+    void screenAnalysis(LinearLayout root) {
+        String month = thisMonth();
+        LinearLayout tabs = row();
+        String[][] tabDef = {
+            {"week", t("সপ্তাহ", "Week")}, {"month", t("মাস", "Month")},
+            {"year", t("বছর", "Year")},
+        };
+        for (String[] td : tabDef) {
+            Button b = btn(td[1], td[0].equals(analysisTab));
+            final String tab = td[0];
+            b.setOnClickListener(v -> { analysisTab = tab; render(); });
+            tabs.addView(b, lpWeight());
+            if (!td[0].equals("year")) gapH(tabs, 7);
+        }
+        root.addView(tabs, lpW());
+        gap(root, 11);
+
+        // unusual spending alert
+        String unusual = unusualSpendingMsg();
+        if (unusual != null) {
+            LinearLayout c = card(root);
+            LinearLayout line = row();
+            line.addView(tv("👀", 20, false, TEXT));
+            gapH(line, 10);
+            LinearLayout mid = col();
+            mid.addView(tv(t("অস্বাভাবিক খরচের সতর্কতা", "Unusual spending alert"),
+                    14.5f, true, TEXT));
+            mid.addView(tv(unusual, 12.5f, false, MUTED));
+            line.addView(mid, lpWeight());
+            c.addView(line, lpW());
+        }
+
+        // bar chart
+        LinearLayout chartCard = card(root);
+        double[] vals; String[] labels; String chartTitle;
+        final String[] tapDates;
+        if (analysisTab.equals("week")) {
+            chartTitle = t("📊 গত ৭ দিনের খরচ", "📊 Last 7 days' expense");
+            vals = new double[7]; labels = new String[7]; tapDates = new String[7];
+            String[] wdBn = {"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"};
+            String[] wdEn = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+            for (int i = 0; i < 7; i++) {
+                String date = addDays(today(), i - 6);
+                tapDates[i] = date;
+                vals[i] = db().sumBdt("expense", date, date);
+                int dow = calOf(date).get(Calendar.DAY_OF_WEEK) - 1;
+                labels[i] = bn() ? wdBn[dow] : wdEn[dow];
+            }
+        } else if (analysisTab.equals("year")) {
+            chartTitle = t("📊 মাস অনুযায়ী খরচ (গত ১২ মাস)", "📊 Monthly expense (last 12 months)");
+            vals = new double[12]; labels = new String[12]; tapDates = new String[12];
+            String[] moBn = {"জানু", "ফেব্রু", "মার্চ", "এপ্রিল", "মে", "জুন", "জুলাই",
+                    "আগস্ট", "সেপ্টে", "অক্টো", "নভে", "ডিসে"};
+            String[] moEn = {"Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul",
+                    "Aug", "Sep", "Oct", "Nov", "Dec"};
+            for (int i = 0; i < 12; i++) {
+                String m = shiftMonth(month, i - 11);
+                tapDates[i] = monthStart(m);
+                vals[i] = db().sumBdt("expense", monthStart(m), monthEnd(m));
+                int mi = calOf(monthStart(m)).get(Calendar.MONTH);
+                labels[i] = bn() ? moBn[mi] : moEn[mi];
+            }
+        } else {
+            chartTitle = t("📊 প্রতিদিনের খরচ — ", "📊 Daily expense — ") + monthLabel(month);
+            int dim = daysInMonth(month);
+            vals = new double[dim]; labels = new String[dim]; tapDates = new String[dim];
+            java.util.Map<Long, Double> daily = db().dailyTotals("expense",
+                    Db.parseDay(monthStart(month)), Db.parseDay(monthEnd(month)) + 86399999L);
+            for (int d = 1; d <= dim; d++) {
+                String date = month + "-" + String.format(Locale.US, "%02d", d);
+                tapDates[d - 1] = date;
+                Double v = daily.get(Db.parseDay(date));
+                vals[d - 1] = v == null ? 0 : v;
+                labels[d - 1] = (d == 1 || d == 10 || d == 20 || d == dim)
+                        ? bnNum(String.valueOf(d)) : "";
+            }
+        }
+        chartCard.addView(tv(chartTitle, 15, true, TEXT));
+        gap(chartCard, 4);
+        double chartTotal = 0, chartMax = 0;
+        for (double v : vals) { chartTotal += v; chartMax = Math.max(chartMax, v); }
+        chartCard.addView(tv(t("মোট খরচ: ", "Total: ") + money(chartTotal)
+                + t(" • সর্বোচ্চ: ", " • Highest: ") + money(chartMax)
+                + t(" • বারে চাপ দিলে সেই দিনের হিসাব", " • Tap a bar for that day"),
+                11.5f, false, MUTED));
+        gap(chartCard, 8);
+        BarChart chart = new BarChart(vals, labels);
+        chart.highlight = analysisTab.equals("week") ? 6
+                : analysisTab.equals("month") ? dayOfMonth(today()) - 1 : 11;
+        chart.onTap = idx -> {
+            if (analysisTab.equals("year")) {
+                histMonth = monthOf(tapDates[idx]);
+                histFilter = "expense";
+                goRoot("history");
+            } else go("daytxns", tapDates[idx]);
+        };
+        chartCard.addView(chart, lpW());
+
+        // month summary vs previous month + forecast
+        double income = db().sumBdt("income", monthStart(month), monthEnd(month));
+        double expense = db().sumBdt("expense", monthStart(month), monthEnd(month));
+        String prevMonth = shiftMonth(month, -1);
+        double prevIncome = db().sumBdt("income", monthStart(prevMonth), monthEnd(prevMonth));
+        double prevExpense = db().sumBdt("expense", monthStart(prevMonth), monthEnd(prevMonth));
+        LinearLayout sum = card(root);
+        sum.addView(tv(t("🗓️ মাসের সারাংশ — ", "🗓️ Month summary — ") + monthLabel(month),
+                15, true, TEXT));
+        gap(sum, 8);
+        LinearLayout sumRow = row();
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(income), ACCENT2), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(expense), RED), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(income - expense),
+                income - expense >= 0 ? ACCENT2 : RED), lpWeight());
+        sum.addView(sumRow, lpW());
+        gap(sum, 10);
+        sum.addView(tv(t("গত মাসের (", "vs last month (") + monthLabel(prevMonth) + "): "
+                + t("আয় ", "income ") + money(prevIncome)
+                + " (" + diffLabel(income - prevIncome) + "), "
+                + t("খরচ ", "expense ") + money(prevExpense)
+                + " (" + diffLabel(expense - prevExpense) + ")",
+                12.5f, false, MUTED));
+        int elapsed = Math.max(1, dayOfMonth(today()));
+        int dim = daysInMonth(month);
+        double forecast = expense / elapsed * dim;
+        gap(sum, 6);
+        sum.addView(tv(t("🔮 এই গতিতে চললে মাস শেষে খরচ হতে পারে প্রায় ",
+                "🔮 At this pace, month-end expense may reach about ")
+                + money(forecast) + t(" (প্রতিদিন গড় ", " (daily average ")
+                + money(expense / elapsed) + t(")", ")"), 12.5f, true, TEXT));
+        double totalBudget = budgetAmountFor(0, month);
+        if (totalBudget > 0) {
+            gap(sum, 6);
+            sum.addView(tv(forecast > totalBudget
+                    ? t("⚠️ পূর্বাভাস Budget (", "⚠️ Forecast exceeds your budget (")
+                            + money(totalBudget) + t(") ছাড়িয়ে যাচ্ছে — খরচ কমান।",
+                                    ") — slow down spending.")
+                    : t("✅ পূর্বাভাস Budget-এর (", "✅ Forecast is within your budget (")
+                            + money(totalBudget) + t(") মধ্যেই আছে।", ")."),
+                    12.5f, true, forecast > totalBudget ? AMBER : ACCENT2));
+        }
+        gap(sum, 10);
+        Button calBtn = btn(t("🗓️ ক্যালেন্ডারে প্রতিদিনের খরচ দেখুন",
+                "🗓️ Daily spending calendar"), false);
+        calBtn.setOnClickListener(v -> go("calendar"));
+        sum.addView(calBtn, lpW());
+
+        // category breakdown (this month, expense) pie + bars
+        LinearLayout cc = card(root);
+        cc.addView(tv(t("🏷️ খাত অনুযায়ী খরচ — ", "🏷️ Expense by category — ")
+                + monthLabel(month), 15, true, TEXT));
+        List<Db.Category> cats = db().listCategories("expense");
+        List<Db.Category> used = new ArrayList<>();
+        List<Double> amounts = new ArrayList<>();
+        for (Db.Category cat : cats) {
+            double amt = db().sumCategoryBdt(cat.id, monthStart(month), monthEnd(month));
+            if (amt > 0) { used.add(cat); amounts.add(amt); }
+        }
+        // sort desc by amount
+        for (int i = 0; i < used.size(); i++)
+            for (int j = i + 1; j < used.size(); j++)
+                if (amounts.get(j) > amounts.get(i)) {
+                    Collections.swap(used, i, j);
+                    Collections.swap(amounts, i, j);
+                }
+        if (used.isEmpty()) {
+            gap(cc, 8);
+            cc.addView(tv(t("এ মাসে এখনো কোনো খরচ যোগ হয়নি।",
+                    "No expenses recorded this month yet."), 12.5f, false, MUTED));
+        } else {
+            gap(cc, 10);
+            LinearLayout pieRow = row();
+            pieRow.setGravity(Gravity.CENTER);
+            double[] pv = new double[used.size()];
+            int[] pc = new int[used.size()];
+            for (int i = 0; i < used.size(); i++) {
+                pv[i] = amounts.get(i);
+                pc[i] = used.get(i).color != 0 ? used.get(i).color
+                        : Color.parseColor(CAT_COLOR_HEX[i % CAT_COLOR_HEX.length]);
+            }
+            PieChart pie = new PieChart(pv, pc);
+            LinearLayout pieWrap = col();
+            pieWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+            pieWrap.addView(pie);
+            pieRow.addView(pieWrap, lpWeight());
+            cc.addView(pieRow, lpW());
+            for (int i = 0; i < used.size(); i++) {
+                Db.Category cat = used.get(i);
+                double amt = amounts.get(i);
+                double frac = expense > 0 ? amt / expense : 0;
+                gap(cc, 10);
+                LinearLayout line = row();
+                View dot = new View(this);
+                dot.setBackground(roundBg(pc[i], 0, 999));
+                dot.setLayoutParams(lp(dp(12), dp(12)));
+                line.addView(dot);
+                gapH(line, 8);
+                line.addView(tv((cat.icon == null ? "🏷️" : cat.icon) + " " + cat.name,
+                        13.5f, true, TEXT), lpWeight());
+                line.addView(tv(money(amt) + "  •  "
+                        + bnNum(String.valueOf(Math.round(frac * 100))) + "%",
+                        12.5f, true, MUTED));
+                cc.addView(line, lpW());
+                gap(cc, 5);
+                // category bar in its own colour
+                FrameLayout track = new FrameLayout(this);
+                LinearLayout.LayoutParams tp = lpW(); tp.height = dp(8);
+                track.setLayoutParams(tp);
+                track.setBackground(roundBg(BORDER, 0, 999));
+                View fill = new View(this);
+                fill.setBackground(roundBg(pc[i], 0, 999));
+                track.addView(fill, new FrameLayout.LayoutParams(0, -1));
+                final double f = Math.max(0.02, Math.min(1, frac));
+                track.post(() -> {
+                    ViewGroup.LayoutParams fp = fill.getLayoutParams();
+                    fp.width = Math.max(dp(8), (int) (track.getWidth() * f));
+                    fill.setLayoutParams(fp);
+                });
+                cc.addView(track);
+            }
+        }
+        // top expense this month
+        List<Db.Txn> monthTxns = db().listTxns(monthStart(month), monthEnd(month));
+        Db.Txn biggest = null;
+        for (Db.Txn tx : monthTxns)
+            if ("expense".equals(tx.type)
+                    && (biggest == null || txnBdt(tx) > txnBdt(biggest))) biggest = tx;
+        if (biggest != null) {
+            LinearLayout bc = card(root);
+            bc.addView(tv(t("🔝 এ মাসের সবচেয়ে বড় খরচ", "🔝 Biggest expense this month"),
+                    15, true, TEXT));
+            txnRow(bc, biggest, true);
+        }
+    }
+    String diffLabel(double diff) {
+        if (Math.abs(diff) < 0.5) return t("একই", "same");
+        return (diff > 0 ? "▲ " : "▼ ") + money(Math.abs(diff));
+    }
+    // ---------- CALENDAR ----------
+    void screenCalendar(LinearLayout root) {
+        if (calMonth.isEmpty()) calMonth = thisMonth();
+        LinearLayout nav = row();
+        Button prev = btn("‹", false);
+        prev.setOnClickListener(v -> { calMonth = shiftMonth(calMonth, -1); render(); });
+        nav.addView(prev);
+        gapH(nav, 8);
+        TextView label = tv(monthLabel(calMonth), 16, true, TEXT);
+        label.setGravity(Gravity.CENTER);
+        nav.addView(label, lpWeight());
+        gapH(nav, 8);
+        Button next = btn("›", false);
+        next.setOnClickListener(v -> { calMonth = shiftMonth(calMonth, 1); render(); });
+        nav.addView(next);
+        root.addView(nav, lpW());
+        gap(root, 11);
+        LinearLayout c = card(root);
+        String[] wd = bn()
+                ? new String[]{"রবি", "সোম", "মঙ্গল", "বুধ", "বৃহঃ", "শুক্র", "শনি"}
+                : new String[]{"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+        LinearLayout head = row();
+        for (String d : wd) {
+            TextView v = tv(d, 11.5f, true, MUTED);
+            v.setGravity(Gravity.CENTER);
+            head.addView(v, lpWeight());
+        }
+        c.addView(head, lpW());
+        gap(c, 8);
+        java.util.Map<Long, Double> dailyExp = db().dailyTotals("expense",
+                Db.parseDay(monthStart(calMonth)), Db.parseDay(monthEnd(calMonth)) + 86399999L);
+        java.util.Map<Long, Double> dailyInc = db().dailyTotals("income",
+                Db.parseDay(monthStart(calMonth)), Db.parseDay(monthEnd(calMonth)) + 86399999L);
+        int firstDow = calOf(monthStart(calMonth)).get(Calendar.DAY_OF_WEEK) - 1;
+        int dim = daysInMonth(calMonth);
+        int cells = firstDow + dim;
+        int rows = (cells + 6) / 7;
+        double maxDay = 1;
+        for (double v : dailyExp.values()) maxDay = Math.max(maxDay, v);
+        for (int r = 0; r < rows; r++) {
+            LinearLayout rowV = row();
+            LinearLayout.LayoutParams rp = lpW(); rp.bottomMargin = dp(6);
+            rowV.setLayoutParams(rp);
+            for (int colI = 0; colI < 7; colI++) {
+                int day = r * 7 + colI - firstDow + 1;
+                LinearLayout cell = col();
+                cell.setGravity(Gravity.CENTER);
+                pad(cell, 2, 7, 2, 7);
+                if (day < 1 || day > dim) {
+                    cell.addView(tv("", 13, false, MUTED));
+                    rowV.addView(cell, lpWeight());
+                } else {
+                    String date = calMonth + "-" + String.format(Locale.US, "%02d", day);
+                    Double exp = dailyExp.get(Db.parseDay(date));
+                    Double inc = dailyInc.get(Db.parseDay(date));
+                    double expV = exp == null ? 0 : exp;
+                    boolean isToday = date.equals(today());
+                    int bg = isToday ? iconBg() : BG;
+                    int stroke = isToday ? ACCENT : BORDER;
+                    cell.setBackground(roundBg(bg, stroke, 12));
+                    TextView dv = tv(bnNum(String.valueOf(day)), 13.5f, isToday,
+                            isToday ? ACCENT2 : TEXT);
+                    dv.setGravity(Gravity.CENTER);
+                    cell.addView(dv);
+                    TextView av = tv(expV > 0 ? "-" + num(expV)
+                            : inc != null && inc > 0 ? "+" + num(inc) : "·",
+                            9.5f, true, expV > 0
+                                    ? (expV >= maxDay * 0.66 ? RED : AMBER)
+                                    : inc != null && inc > 0 ? ACCENT2 : MUTED);
+                    av.setGravity(Gravity.CENTER);
+                    av.setSingleLine(true);
+                    cell.addView(av);
+                    final String fDate = date;
+                    cell.setOnClickListener(v -> go("daytxns", fDate));
+                    rowV.addView(cell, lpWeight());
+                }
+                if (colI < 6) gapH(rowV, 5);
+            }
+            c.addView(rowV);
+        }
+        gap(c, 4);
+        c.addView(tv(t("লাল/হলুদ সংখ্যা = সেই দিনের খরচ, সবুজ = আয়। দিনে চাপ দিলে বিস্তারিত।",
+                "Red/amber = that day's expense, green = income. Tap a day for details."),
+                11.5f, false, MUTED));
+        double monthExp = db().sumBdt("expense", monthStart(calMonth), monthEnd(calMonth));
+        double monthInc = db().sumBdt("income", monthStart(calMonth), monthEnd(calMonth));
+        LinearLayout sum = card(root);
+        LinearLayout sumRow = row();
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(monthInc), ACCENT2), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(monthExp), RED), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(monthInc - monthExp),
+                monthInc - monthExp >= 0 ? ACCENT2 : RED), lpWeight());
+        sum.addView(sumRow, lpW());
+    }
+
+    // ---------- ZAKAT ----------
+    void screenZakat(LinearLayout root) {
+        LinearLayout head = card(root);
+        head.addView(tv(t("🕌 যাকাত হিসাব", "🕌 Zakat Calculator"), 17, true, TEXT));
+        gap(head, 5);
+        head.addView(tv(t("নিসাব পরিমাণ সম্পদ এক বছর (হিজরি) থাকলে তার ২.৫% যাকাত দিতে হয়। নিচে আপনার সম্পদের বর্তমান টাকার মূল্য বসান — খালি রাখলে ০ ধরা হবে।",
+                "If your eligible wealth reaches the nisab and a lunar year passes, 2.5% is due as zakat. Enter current BDT values below — empty counts as 0."),
+                12.5f, false, MUTED));
+        gap(head, 8);
+        double balance = Math.max(0, totalBalanceBdt());
+        Button useBalance = btn(t("💰 খাতার মোট ব্যালেন্স বসান (", "💰 Use total balance (")
+                + money(balance) + ")", false);
+        head.addView(useBalance, lpW());
+
+        LinearLayout form = card(root);
+        String[][] fields = {
+            {"cash", t("নগদ টাকা (Cash, ৳)", "Cash (BDT)")},
+            {"bank", t("ব্যাংক/বিকাশে জমানো (৳)", "Bank / mobile banking (BDT)")},
+            {"gold", t("সোনার বর্তমান মূল্য (৳)", "Gold value today (BDT)")},
+            {"silver", t("রুপার বর্তমান মূল্য (৳)", "Silver value today (BDT)")},
+            {"business", t("ব্যবসার পণ্য/মালের মূল্য (৳)", "Business goods value (BDT)")},
+            {"lent", t("পাওনা টাকা (ফেরত পাবেন, ৳)", "Money owed to you (BDT)")},
+            {"debts", t("দেনা/ঋণ বাদ যাবে (৳)", "Debts to deduct (BDT)")},
+            {"nisab", t("নিসাবের টাকার মূল্য (৳)", "Nisab value in BDT")},
+        };
+        HashMap<String, EditText> inputs = new HashMap<>();
+        for (String[] f : fields) {
+            fieldLabel(form, f[1]);
+            EditText et = input("0", sp().getString("zakat_" + f[0], ""), true);
+            inputs.put(f[0], et);
+            form.addView(et, lpW());
+            gap(form, 10);
+        }
+        form.addView(tv(t("নিসাব: সোনা ৮৭.৪৮ গ্রাম (৭.৫ ভরি) অথবা রুপা ৬১২.৩৬ গ্রাম (৫২.৫ ভরি) — আজকের দামে টাকায় হিসাব করে বসান।",
+                "Nisab: 87.48g gold (7.5 vori) or 612.36g silver (52.5 vori) — enter today's BDT value."),
+                11.5f, false, MUTED));
+        useBalance.setOnClickListener(v -> {
+            EditText bankEt = inputs.get("bank");
+            if (bankEt != null) bankEt.setText(trimNum(balance));
+            toast(t("ব্যালেন্স বসানো হয়েছে — দরকার হলে বদলে নিন।",
+                    "Balance filled in — adjust if needed."));
+        });
+        gap(form, 12);
+        LinearLayout out = col();
+        Button calc = btn(t("🧮 যাকাত হিসাব করুন", "🧮 Calculate Zakat"), true);
+        calc.setMinimumHeight(dp(52));
+        calc.setOnClickListener(v -> {
+            double assets = 0;
+            for (String k : new String[]{"cash", "bank", "gold", "silver",
+                    "business", "lent"}) {
+                double val = parseD(inputs.get(k).getText().toString());
+                assets += Math.max(0, val);
+                sp().edit().putString("zakat_" + k,
+                        inputs.get(k).getText().toString().trim()).apply();
+            }
+            double debts = Math.max(0, parseD(inputs.get("debts").getText().toString()));
+            double nisab = Math.max(0, parseD(inputs.get("nisab").getText().toString()));
+            sp().edit().putString("zakat_debts",
+                    inputs.get("debts").getText().toString().trim())
+                    .putString("zakat_nisab",
+                            inputs.get("nisab").getText().toString().trim()).apply();
+            double net = Math.max(0, assets - debts);
+            out.removeAllViews();
+            gap(out, 12);
+            out.addView(tv(t("মোট সম্পদ: ", "Total assets: ") + money(assets)
+                    + t(" • দেনা বাদ: ", " • minus debts: ") + money(debts), 13, false, MUTED));
+            out.addView(tv(t("যাকাতযোগ্য সম্পদ: ", "Zakatable wealth: ") + money(net),
+                    15, true, TEXT));
+            gap(out, 6);
+            if (nisab <= 0) {
+                out.addView(tv(t("⚠️ নিসাবের টাকার মূল্য বসান — তাহলে যাকাত লাগবে কিনা জানা যাবে। তবু হিসাব: ২.৫% = ",
+                        "⚠️ Enter the nisab value to know if zakat is due. For reference, 2.5% = ")
+                        + money(net * 0.025), 13, true, AMBER));
+            } else if (net >= nisab) {
+                LinearLayout result = row();
+                result.setBackground(roundBg(iconBg(), ACCENT, 14));
+                pad(result, 14, 12, 14, 12);
+                LinearLayout mid = col();
+                mid.addView(tv(t("🕌 আপনার যাকাত (২.৫%)", "🕌 Your zakat (2.5%)"),
+                        13, true, TEXT));
+                mid.addView(tv(t("সম্পদ নিসাবের (", "Wealth is above nisab (")
+                        + money(nisab) + t(") বেশি", ")"), 11.5f, false, MUTED));
+                result.addView(mid, lpWeight());
+                result.addView(tv(money(net * 0.025), 22, true, ACCENT2));
+                out.addView(result, lpW());
+            } else {
+                out.addView(tv(t("✅ যাকাতযোগ্য সম্পদ নিসাবের (", "✅ Wealth is below nisab (")
+                        + money(nisab) + t(") কম — এই সম্পদে যাকাত ফরজ হয়নি। তবু দান-সদকা করতে পারেন।",
+                                ") — zakat is not obligatory on this wealth. Charity is still welcome."),
+                        13, true, ACCENT2));
+            }
+        });
+        form.addView(calc, lpW());
+        form.addView(out, lpW());
+        sourceLine(form, t("কুরআন, সূরা আত-তাওবা ৯:৬০ (যাকাতের খাত); নিসাব ও ২.৫% হার সহিহ হাদিসে নির্ধারিত (সহিহ বুখারি, যাকাত অধ্যায়)। নিজের অবস্থা অনুযায়ী নির্ভরযোগ্য আলেমের পরামর্শ নিন।",
+                "Quran, Surah At-Tawbah 9:60 (zakat categories); nisab and the 2.5% rate are set in authentic hadith (Sahih al-Bukhari, Book of Zakat). Consult a trusted scholar for your situation."));
+    }
+
+    // ---------- REPORTS ----------
+    void screenReports(LinearLayout root) {
+        if (reportMonth.isEmpty()) reportMonth = thisMonth();
+        LinearLayout nav = row();
+        Button prev = btn("‹", false);
+        prev.setOnClickListener(v -> { reportMonth = shiftMonth(reportMonth, -1); render(); });
+        nav.addView(prev);
+        gapH(nav, 8);
+        TextView label = tv(monthLabel(reportMonth), 16, true, TEXT);
+        label.setGravity(Gravity.CENTER);
+        nav.addView(label, lpWeight());
+        gapH(nav, 8);
+        Button next = btn("›", false);
+        next.setOnClickListener(v -> { reportMonth = shiftMonth(reportMonth, 1); render(); });
+        nav.addView(next);
+        root.addView(nav, lpW());
+        gap(root, 11);
+        double income = db().sumBdt("income", monthStart(reportMonth), monthEnd(reportMonth));
+        double expense = db().sumBdt("expense", monthStart(reportMonth), monthEnd(reportMonth));
+        int count = db().listTxns(monthStart(reportMonth), monthEnd(reportMonth)).size();
+        LinearLayout sum = card(root);
+        sum.addView(tv(t("📄 মাসিক রিপোর্ট — ", "📄 Monthly Report — ")
+                + monthLabel(reportMonth), 16, true, TEXT));
+        gap(sum, 8);
+        LinearLayout sumRow = row();
+        sumRow.addView(statBox(t("💚 আয়", "💚 Income"), money(income), ACCENT2), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🔴 খরচ", "🔴 Expense"), money(expense), RED), lpWeight());
+        gapH(sumRow, 8);
+        sumRow.addView(statBox(t("🐷 সঞ্চয়", "🐷 Savings"), money(income - expense),
+                income - expense >= 0 ? ACCENT2 : RED), lpWeight());
+        sum.addView(sumRow, lpW());
+        gap(sum, 8);
+        sum.addView(tv(t("মোট হিসাব: ", "Entries: ") + bnNum(String.valueOf(count))
+                + t("টি • মোট ব্যালেন্স: ", " • Total balance: ") + money(totalBalanceBdt()),
+                12.5f, false, MUTED));
+        LinearLayout share = card(root);
+        share.addView(tv(t("📤 শেয়ার করুন", "📤 Share"), 15, true, TEXT));
+        gap(share, 10);
+        Button csvBtn = btn(t("📊 CSV ফাইল শেয়ার করুন", "📊 Share CSV file"), true);
+        csvBtn.setOnClickListener(v -> shareReportCsv());
+        share.addView(csvBtn, lpW());
+        gap(share, 9);
+        Button imgBtn = btn(t("🖼️ ছবির কার্ড শেয়ার করুন", "🖼️ Share image card"), false);
+        imgBtn.setOnClickListener(v -> shareReportImage());
+        share.addView(imgBtn, lpW());
+        gap(share, 9);
+        Button pdfBtn = btn(t("📕 PDF রিপোর্ট শেয়ার করুন", "📕 Share PDF report"), false);
+        pdfBtn.setOnClickListener(v -> shareReportPdf());
+        share.addView(pdfBtn, lpW());
+        gap(share, 8);
+        share.addView(tv(t("CSV Excel/Google Sheets-এ খুলবে, ছবি আর PDF যেকোনো জায়গায় পাঠানো যাবে।",
+                "CSV opens in Excel/Google Sheets; the image and PDF can be sent anywhere."),
+                11.5f, false, MUTED));
+    }
+    File reportFile(String name) {
+        File dir = new File(getCacheDir(), "reports");
+        if (!dir.exists()) dir.mkdirs();
+        return new File(dir, name);
+    }
+    void shareFile(File f, String title) {
+        try {
+            Intent i = ShareProvider.shareFileIntent(this, f, title);
+            externalIntent = true;
+            startActivity(Intent.createChooser(i, title));
+        } catch (Exception e) {
+            externalIntent = false;
+            toastLong(t("শেয়ার করা যায়নি।", "Could not share."));
+        }
+    }
+    String csvCell(String s) {
+        if (s == null) s = "";
+        if (s.contains(",") || s.contains("\"") || s.contains("\n"))
+            return "\"" + s.replace("\"", "\"\"") + "\"";
+        return s;
+    }
+    void shareReportCsv() {
+        new Thread(() -> {
+            try {
+                List<Db.Txn> txns = sortedTxns(db().listTxns(
+                        monthStart(reportMonth), monthEnd(reportMonth)));
+                Collections.reverse(txns);
+                StringBuilder sb = new StringBuilder();
+                sb.append("Date,Type,Category,Account,To Account,Amount,Currency,Rate,Amount BDT,Note,Member\n");
+                for (Db.Txn tx : txns) {
+                    sb.append(csvCell(iso(tx.date))).append(',')
+                            .append(csvCell(tx.type)).append(',')
+                            .append(csvCell("transfer".equals(tx.type) ? ""
+                                    : categoryName(tx.categoryId))).append(',')
+                            .append(csvCell(accountName(tx.accountId))).append(',')
+                            .append(csvCell(tx.toAccountId > 0
+                                    ? accountName(tx.toAccountId) : "")).append(',')
+                            .append(tx.amount).append(',')
+                            .append(csvCell(tx.currency)).append(',')
+                            .append(tx.rate).append(',')
+                            .append(String.format(Locale.US, "%.2f", txnBdt(tx))).append(',')
+                            .append(csvCell(tx.note)).append(',')
+                            .append(csvCell(tx.member)).append('\n');
+                }
+                File f = reportFile("my-expense-" + reportMonth + ".csv");
+                FileOutputStream fos = new FileOutputStream(f);
+                fos.write(sb.toString().getBytes(StandardCharsets.UTF_8));
+                fos.close();
+                handler.post(() -> shareFile(f,
+                        t("My Expense রিপোর্ট ", "My Expense Report ") + reportMonth));
+            } catch (Exception e) {
+                handler.post(() -> toastLong(t("CSV বানানো যায়নি।", "Could not create CSV.")));
+            }
+        }).start();
+    }
+    void shareReportImage() {
+        new Thread(() -> {
+            try {
+                double income = db().sumBdt("income",
+                        monthStart(reportMonth), monthEnd(reportMonth));
+                double expense = db().sumBdt("expense",
+                        monthStart(reportMonth), monthEnd(reportMonth));
+                Bitmap bmp = Bitmap.createBitmap(1080, 1080, Bitmap.Config.ARGB_8888);
+                Canvas c = new Canvas(bmp);
+                Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+                p.setColor(Color.parseColor("#03130B"));
+                c.drawRect(0, 0, 1080, 1080, p);
+                p.setColor(Color.parseColor("#062015"));
+                c.drawRoundRect(new RectF(48, 48, 1032, 1032), 48, 48, p);
+                p.setStyle(Paint.Style.STROKE);
+                p.setStrokeWidth(4);
+                p.setColor(Color.parseColor("#166534"));
+                c.drawRoundRect(new RectF(48, 48, 1032, 1032), 48, 48, p);
+                p.setStyle(Paint.Style.FILL);
+                p.setTextAlign(Paint.Align.CENTER);
+                p.setTypeface(Typeface.DEFAULT_BOLD);
+                p.setColor(Color.parseColor("#EAFFF2"));
+                p.setTextSize(64);
+                c.drawText("My Expense", 540, 170, p);
+                p.setTextSize(40);
+                p.setColor(Color.parseColor("#4ADE80"));
+                c.drawText(monthLabel(reportMonth), 540, 240, p);
+                String[][] rows = {
+                    {t("মোট আয় (Income)", "Total Income"), money(income), "#4ADE80"},
+                    {t("মোট খরচ (Expense)", "Total Expense"), money(expense), "#F87171"},
+                    {t("সঞ্চয় (Savings)", "Savings"), money(income - expense),
+                            income - expense >= 0 ? "#4ADE80" : "#F87171"},
+                    {t("মোট ব্যালেন্স (Balance)", "Total Balance"),
+                            money(totalBalanceBdt()), "#EAFFF2"},
+                };
+                float y = 380;
+                for (String[] r : rows) {
+                    p.setTypeface(Typeface.DEFAULT);
+                    p.setTextSize(38);
+                    p.setColor(Color.parseColor("#B7D8C2"));
+                    c.drawText(r[0], 540, y, p);
+                    p.setTypeface(Typeface.DEFAULT_BOLD);
+                    p.setTextSize(58);
+                    p.setColor(Color.parseColor(r[2]));
+                    c.drawText(r[1], 540, y + 68, p);
+                    y += 165;
+                }
+                p.setTypeface(Typeface.DEFAULT);
+                p.setTextSize(32);
+                p.setColor(Color.parseColor("#B7D8C2"));
+                c.drawText(t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে",
+                        "Track easily, spend wisely"), 540, 990, p);
+                File f = reportFile("my-expense-" + reportMonth + ".png");
+                FileOutputStream fos = new FileOutputStream(f);
+                bmp.compress(Bitmap.CompressFormat.PNG, 100, fos);
+                fos.close();
+                handler.post(() -> shareFile(f,
+                        t("My Expense রিপোর্ট ", "My Expense Report ") + reportMonth));
+            } catch (Exception e) {
+                handler.post(() -> toastLong(t("ছবি বানানো যায়নি।", "Could not create image.")));
+            }
+        }).start();
+    }
+    void shareReportPdf() {
+        new Thread(() -> {
+            try {
+                List<Db.Txn> txns = sortedTxns(db().listTxns(
+                        monthStart(reportMonth), monthEnd(reportMonth)));
+                Collections.reverse(txns);
+                double income = db().sumBdt("income",
+                        monthStart(reportMonth), monthEnd(reportMonth));
+                double expense = db().sumBdt("expense",
+                        monthStart(reportMonth), monthEnd(reportMonth));
+                List<String> lines = new ArrayList<>();
+                lines.add("My Expense - Monthly Report");
+                lines.add(monthLabel(reportMonth));
+                lines.add("");
+                lines.add("Income: " + money(income));
+                lines.add("Expense: " + money(expense));
+                lines.add("Savings: " + money(income - expense));
+                lines.add("Total balance: " + money(totalBalanceBdt()));
+                lines.add("");
+                lines.add("Date        Type      Category/Account              Amount (BDT)");
+                lines.add("---------------------------------------------------------------");
+                for (Db.Txn tx : txns) {
+                    String what = "transfer".equals(tx.type)
+                            ? accountName(tx.accountId) + " -> " + accountName(tx.toAccountId)
+                            : categoryName(tx.categoryId) + " (" + accountName(tx.accountId) + ")";
+                    if (tx.note != null && !tx.note.isEmpty()) what += " - " + tx.note;
+                    String amt = ("income".equals(tx.type) ? "+"
+                            : "expense".equals(tx.type) ? "-" : "")
+                            + String.format(Locale.US, "%,.2f", txnBdt(tx));
+                    lines.add(String.format(Locale.US, "%-11s %-9s %-32s %s",
+                            iso(tx.date), tx.type,
+                            what.length() > 32 ? what.substring(0, 32) : what, amt));
+                }
+                PdfDocument doc = new PdfDocument();
+                Paint paint = new Paint();
+                paint.setTextSize(11);
+                paint.setTypeface(Typeface.MONOSPACE);
+                int pageW = 595, pageH = 842, margin = 40, lineH = 16;
+                int perPage = (pageH - margin * 2) / lineH;
+                int pageNum = 1;
+                for (int start = 0; start < lines.size() || start == 0; start += perPage) {
+                    PdfDocument.PageInfo info = new PdfDocument.PageInfo
+                            .Builder(pageW, pageH, pageNum++).create();
+                    PdfDocument.Page page = doc.startPage(info);
+                    Canvas c = page.getCanvas();
+                    paint.setColor(Color.BLACK);
+                    float y = margin + lineH;
+                    for (int i = start; i < Math.min(lines.size(), start + perPage); i++) {
+                        if (i < 2) {
+                            paint.setTextSize(16);
+                            paint.setTypeface(Typeface.DEFAULT_BOLD);
+                        } else {
+                            paint.setTextSize(11);
+                            paint.setTypeface(Typeface.MONOSPACE);
+                        }
+                        c.drawText(lines.get(i), margin, y, paint);
+                        y += lineH;
+                    }
+                    doc.finishPage(page);
+                    if (lines.isEmpty()) break;
+                }
+                File f = reportFile("my-expense-" + reportMonth + ".pdf");
+                FileOutputStream fos = new FileOutputStream(f);
+                doc.writeTo(fos);
+                fos.close();
+                doc.close();
+                handler.post(() -> shareFile(f,
+                        t("My Expense রিপোর্ট ", "My Expense Report ") + reportMonth));
+            } catch (Exception e) {
+                handler.post(() -> toastLong(t("PDF বানানো যায়নি।", "Could not create PDF.")));
+            }
+        }).start();
+    }
+
+    // ---------- NOTIFICATIONS ----------
+    void screenNotifs(LinearLayout root) {
+        List<Db.Notif> notifs = db().listNotifs();
+        LinearLayout head = card(root);
+        LinearLayout hh = row();
+        hh.addView(tv(t("🔔 নোটিফিকেশন", "🔔 Notifications"), 16, true, TEXT), lpWeight());
+        int unread = db().unreadNotifs();
+        if (unread > 0) hh.addView(pill(bnNum(String.valueOf(unread))
+                + t("টি নতুন", " new")));
+        head.addView(hh);
+        gap(head, 10);
+        LinearLayout br = row();
+        Button markAll = btn(t("✓ সব পড়া হয়েছে", "✓ Mark all read"), false);
+        markAll.setTextSize(ts(12.5f));
+        markAll.setOnClickListener(v -> { db().markNotifsRead(); render(); });
+        br.addView(markAll, lpWeight());
+        gapH(br, 7);
+        Button delRead = btn(t("পড়াগুলো মুছুন", "Delete read"), false);
+        delRead.setTextSize(ts(12.5f));
+        delRead.setOnClickListener(v -> {
+            int n = db().deleteReadNotifs();
+            toast(bnNum(String.valueOf(n)) + t("টি মুছে ফেলা হয়েছে।", " deleted."));
+            render();
+        });
+        br.addView(delRead, lpWeight());
+        gapH(br, 7);
+        Button delAll = btn(t("সব মুছুন", "Delete all"), false);
+        delAll.setTextSize(ts(12.5f));
+        delAll.setTextColor(RED);
+        delAll.setOnClickListener(v -> confirmDialog(
+                t("সব নোটিফিকেশন মুছবেন?", "Delete all notifications?"),
+                t("সব নোটিফিকেশন মুছে যাবে।", "All notifications will be deleted."),
+                () -> { db().deleteAllNotifs(); render(); }));
+        br.addView(delAll, lpWeight());
+        head.addView(br, lpW());
+        if (notifs.isEmpty()) {
+            emptyState(root, "🔔", t("কোনো নোটিফিকেশন নেই", "No notifications"),
+                    t("বিলের মেয়াদ, Budget সতর্কতা আর সাপ্তাহিক/মাসিক সারাংশ এখানে আসবে।",
+                            "Bill dues, budget warnings and weekly/monthly summaries will appear here."),
+                    null, null);
+            return;
+        }
+        for (Db.Notif n : notifs) {
+            LinearLayout c = card(root);
+            LinearLayout line = row();
+            LinearLayout mid = col();
+            mid.addView(tv(n.title == null ? "" : n.title, 14, n.read == 0,
+                    n.read == 0 ? TEXT : MUTED));
+            if (n.body != null && !n.body.isEmpty())
+                mid.addView(tv(n.body, 12.5f, false, MUTED));
+            mid.addView(tv(dateShort(iso(n.date)), 11, false, MUTED));
+            line.addView(mid, lpWeight());
+            if (n.read == 0) {
+                View dot = new View(this);
+                dot.setBackground(roundBg(ACCENT, 0, 999));
+                dot.setLayoutParams(lp(dp(10), dp(10)));
+                line.addView(dot);
+                gapH(line, 8);
+            }
+            Button del = btn("🗑️", false);
+            del.setTextSize(ts(13));
+            del.setOnClickListener(v -> { db().deleteNotif(n.id); render(); });
+            line.addView(del);
+            c.addView(line, lpW());
+            c.setOnClickListener(v -> {
+                if (n.read == 0) { db().markNotifRead(n.id); render(); }
+            });
+        }
+    }
+    String iso(long millis) {
+        return millis <= 0 ? "" : Db.fmtDay(millis);
+    }
+
+    // ---------- CURRENCIES (live BDT prices) ----------
+    String rateTimeLabel(String symbol) {
+        if (CurrencyRates.isManual(this, symbol))
+            return t("হাতে বসানো দাম (Manual override)", "Manual override price");
+        long at = CurrencyRates.lastUpdated(this, symbol);
+        if (at <= 0) return t("দাম এখনো আনা হয়নি", "Price not fetched yet");
+        long mins = (System.currentTimeMillis() - at) / 60000;
+        String when = new SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
+                .format(new Date(at));
+        if (mins < 1) return t("দাম হালনাগাদ: এইমাত্র", "Updated just now");
+        if (mins < 60) return t("দাম হালনাগাদ: ", "Updated ") + bnNum(String.valueOf(mins))
+                + t(" মিনিট আগে", " min ago");
+        return t("দাম হালনাগাদ: ", "Updated ") + when;
+    }
+    boolean ratesFetching = false;
+    void refreshRates(boolean announce) {
+        if (ratesFetching) return;
+        ratesFetching = true;
+        if (announce) toast(t("💱 লাইভ দাম আনা হচ্ছে…", "💱 Fetching live prices…"));
+        CurrencyRates.fetchAll(this, (ok, updated, error) -> {
+            ratesFetching = false;
+            if (announce) {
+                if (ok) toast(t("✅ দাম হালনাগাদ হয়েছে (", "✅ Prices updated (")
+                        + bnNum(String.valueOf(updated)) + t("টি)।", ")."));
+                else toastLong(t("দাম আনা যায়নি — Internet দেখুন। আগের (cached) দামই ব্যবহার হবে।",
+                        "Could not fetch prices — check internet. Cached prices will be used."));
+            }
+            if (unlocked && (screen.equals("currencies") || screen.equals("add")
+                    || screen.equals("home") || screen.equals("settings"))) render();
+        });
+    }
+    void screenCurrencies(LinearLayout root) {
+        LinearLayout head = card(root);
+        head.addView(tv(t("💱 মুদ্রা ও লাইভ দাম (Currencies)", "💱 Currencies & Live Prices"),
+                16, true, TEXT));
+        gap(head, 4);
+        head.addView(tv(t("Dollar, SOL, BTC, ETH, USDT — যে মুদ্রা দরকার নিজে যোগ করুন। টাকায় দাম নিজে নিজেই লাইভ আসবে, হাতে বসাতে হবে না। Internet শুধু দাম আর Update চেকের জন্য — আপনার হিসাব ফোনেই থাকে।",
+                "Add the currencies you need — Dollar, SOL, BTC, ETH, USDT and more. BDT prices fetch live automatically. Internet is only for prices and update checks; your data stays on your phone."),
+                12.5f, false, MUTED));
+        gap(head, 10);
+        LinearLayout br = row();
+        Button refresh = btn(ratesFetching
+                ? t("⏳ আনা হচ্ছে…", "⏳ Fetching…")
+                : t("🔄 লাইভ দাম আনুন (Refresh)", "🔄 Refresh Live Prices"), true);
+        refresh.setOnClickListener(v -> refreshRates(true));
+        br.addView(refresh, lpWeight());
+        gapH(br, 8);
+        Button add = btn(t("➕ মুদ্রা যোগ করুন", "➕ Add Currency"), false);
+        add.setOnClickListener(v -> currencyPickerDialog());
+        br.addView(add, lpWeight());
+        head.addView(br, lpW());
+        toggleRow(head, "⏰", t("নিজে থেকে দাম হালনাগাদ", "Auto-refresh prices"),
+                t("অ্যাপ খুললে পুরোনো দাম (৬ ঘণ্টার বেশি) নিজে থেকে হালনাগাদ হবে",
+                        "On app open, prices older than 6 hours refresh automatically"),
+                CurrencyRates.autoRefreshOn(this), () -> {
+                    CurrencyRates.setAutoRefresh(this, !CurrencyRates.autoRefreshOn(this));
+                    render();
+                });
+
+        LinearLayout c = card(root);
+        c.addView(tv(t("আমার মুদ্রাগুলো", "My Currencies"), 15, true, TEXT));
+        for (CurrencyRates.Cur cur : CurrencyRates.list(this)) {
+            gap(c, 10);
+            LinearLayout line = row();
+            TextView ic = tv(cur.symbol.equals("BDT") ? "৳"
+                    : cur.isCrypto() ? "🪙" : "💵", 16, true, TEXT);
+            ic.setGravity(Gravity.CENTER);
+            ic.setBackground(roundBg(iconBg(), 0, 12));
+            ic.setLayoutParams(lp(dp(42), dp(42)));
+            line.addView(ic);
+            gapH(line, 11);
+            LinearLayout mid = col();
+            mid.addView(tv(cur.symbol + "  •  " + cur.name, 14.5f, true, TEXT));
+            double rate = CurrencyRates.rateBdt(this, cur.symbol);
+            mid.addView(tv(cur.symbol.equals("BDT")
+                    ? t("মূল মুদ্রা (Base currency)", "Base currency")
+                    : rate > 0 ? "1 " + cur.symbol + " = " + money(rate)
+                            + "  •  " + rateTimeLabel(cur.symbol)
+                    : rateTimeLabel(cur.symbol), 11.5f, false,
+                    rate > 0 || cur.symbol.equals("BDT") ? MUTED : AMBER));
+            line.addView(mid, lpWeight());
+            if (!cur.symbol.equals("BDT")) {
+                Button menu = btn("⋯", false);
+                menu.setOnClickListener(v -> currencyMenuDialog(cur));
+                line.addView(menu);
+            }
+            c.addView(line, lpW());
+        }
+        gap(c, 8);
+        c.addView(tv(t("দাম অফলাইনে শেষ আনা (cached) দামই ব্যবহার হয়। কোনো মুদ্রার দাম ভুল মনে হলে ⋯ থেকে হাতে বসিয়ে (Manual override) রাখতে পারবেন।",
+                "Offline, the last cached price is used. If a price looks wrong, set a manual override from ⋯."),
+                11.5f, false, MUTED));
+        // fetch on open if stale
+        if (CurrencyRates.isStale(this) && !ratesFetching)
+            handler.postDelayed(() -> refreshRates(false), 400);
+    }
+    void currencyMenuDialog(CurrencyRates.Cur cur) {
+        double rate = CurrencyRates.rateBdt(this, cur.symbol);
+        String[] items = {
+            t("✏️ হাতে দাম বসান (Manual override)", "✏️ Set manual price"),
+            CurrencyRates.isManual(this, cur.symbol)
+                    ? t("🔄 লাইভ দামে ফিরে যান", "🔄 Back to live price")
+                    : t("🔄 এই মুদ্রার দাম আনুন", "🔄 Refresh this price"),
+            t("🗑️ মুদ্রা সরিয়ে দিন", "🗑️ Remove currency"),
+        };
+        new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(cur.symbol + " — " + cur.name
+                        + (rate > 0 ? "\n1 " + cur.symbol + " = " + money(rate) : ""))
+                .setItems(items, (d, w) -> {
+                    if (w == 0) {
+                        inputDialog(t("1 " + cur.symbol + " = কত টাকা? (Manual)",
+                                        "1 " + cur.symbol + " = BDT? (Manual)"),
+                                rate > 0 ? trimNum(rate) : "", true, v -> {
+                                    double r = parseD(v);
+                                    if (r <= 0) {
+                                        toastLong(t("দাম ঠিকমতো বসান।", "Enter a valid price."));
+                                        return;
+                                    }
+                                    CurrencyRates.setManualRate(this, cur.symbol, r);
+                                    toast(t("✅ হাতে বসানো দাম Save হয়েছে।",
+                                            "✅ Manual price saved."));
+                                    render();
+                                });
+                    } else if (w == 1) {
+                        CurrencyRates.clearManualRate(this, cur.symbol);
+                        refreshRates(true);
+                        render();
+                    } else {
+                        confirmDialog(t("মুদ্রা সরাবেন?", "Remove currency?"),
+                                cur.symbol + t(" সরিয়ে দেওয়া হবে। আগের হিসাবগুলো যেমন আছে থাকবে।",
+                                        " will be removed. Past entries stay as they are."),
+                                () -> {
+                                    CurrencyRates.remove(this, cur.symbol);
+                                    render();
+                                });
+                    }
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+    }
+    /** Searchable picker over the built-in fiat + crypto catalogs, plus custom. */
+    void currencyPickerDialog() {
+        LinearLayout box = col(); pad(box, 18, 10, 18, 6);
+        EditText searchEt = input(t("🔍 খুঁজুন — USD, SOL, Bitcoin…",
+                "🔍 Search — USD, SOL, Bitcoin…"), "", false);
+        box.addView(searchEt, lpW());
+        gap(box, 8);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout listBox = col();
+        sv.addView(listBox);
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, maxH));
+        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("➕ মুদ্রা যোগ করুন", "➕ Add Currency"))
+                .setView(box)
+                .setNeutralButton(t("✏️ নিজে বানান (Custom)", "✏️ Custom"), (d, w) ->
+                        customCurrencyDialog())
+                .setNegativeButton(t("বাতিল", "Cancel"), null)
+                .create();
+        Runnable rebuild = () -> {
+            listBox.removeAllViews();
+            String q = searchEt.getText().toString();
+            List<CurrencyRates.Cur> results = CurrencyRates.searchCatalog(q);
+            if (results.isEmpty()) {
+                listBox.addView(tv(t("কিছু পাওয়া যায়নি। নিচের \"নিজে বানান\" দিয়ে যোগ করুন।",
+                        "Nothing found. Use Custom below to add it."), 12.5f, false, MUTED));
+                return;
+            }
+            String lastType = "";
+            for (CurrencyRates.Cur cur : results) {
+                if (!cur.type.equals(lastType)) {
+                    lastType = cur.type;
+                    gap(listBox, 8);
+                    listBox.addView(tv(cur.isCrypto()
+                            ? t("🪙 Crypto মুদ্রা", "🪙 Cryptocurrencies")
+                            : t("💵 দেশি মুদ্রা (Fiat)", "💵 Fiat currencies"),
+                            13, true, ACCENT2));
+                    gap(listBox, 4);
+                }
+                boolean added = CurrencyRates.find(this, cur.symbol) != null;
+                LinearLayout line = row();
+                LinearLayout.LayoutParams lp2 = lpW();
+                lp2.topMargin = dp(4); lp2.bottomMargin = dp(4);
+                line.setLayoutParams(lp2);
+                line.setBackground(roundBg(added ? iconBg() : BG,
+                        added ? ACCENT : BORDER, 12));
+                pad(line, 11, 9, 11, 9);
+                LinearLayout mid = col();
+                mid.addView(tv(cur.symbol, 14, true, TEXT));
+                mid.addView(tv(cur.name, 11.5f, false, MUTED));
+                line.addView(mid, lpWeight());
+                line.addView(tv(added ? t("যোগ আছে ✓", "Added ✓") : "➕",
+                        12.5f, true, ACCENT2));
+                if (!added) {
+                    line.setOnClickListener(v -> {
+                        if (CurrencyRates.add(this, cur.symbol, cur.name,
+                                cur.type, cur.cgId)) {
+                            toast(t("✅ ", "✅ ") + cur.symbol
+                                    + t(" যোগ হয়েছে — লাইভ দাম আনা হচ্ছে।",
+                                            " added — fetching live price."));
+                            dlg.dismiss();
+                            refreshRates(true);
+                            render();
+                        }
+                    });
+                }
+                listBox.addView(line);
+            }
+        };
+        searchEt.addTextChangedListener(simpleWatcher(s -> rebuild.run()));
+        rebuild.run();
+        dlg.show();
+    }
+    void customCurrencyDialog() {
+        LinearLayout box = col(); pad(box, 20, 10, 20, 0);
+        fieldLabel(box, t("মুদ্রার Symbol (যেমন: SOL, USD)", "Symbol (e.g. SOL, USD)"));
+        EditText symEt = input("SOL", "", false);
+        box.addView(symEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("নাম (Name)", "Name"));
+        EditText nameEt = input(t("যেমন: Solana, Dollar", "e.g. Solana, Dollar"), "", false);
+        box.addView(nameEt, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("ধরন (Type)", "Type"));
+        final String[] typeSel = {"crypto"};
+        LinearLayout typeRow = row();
+        Button cryptoB = btn(t("🪙 Crypto", "🪙 Crypto"), true);
+        Button fiatB = btn(t("💵 Fiat (দেশি মুদ্রা)", "💵 Fiat"), false);
+        cryptoB.setOnClickListener(v -> {
+            typeSel[0] = "crypto";
+            cryptoB.setBackground(roundBg(ACCENT, ACCENT, 14)); cryptoB.setTextColor(ONACCENT);
+            fiatB.setBackground(roundBg(CARD, BORDER, 14)); fiatB.setTextColor(TEXT);
+        });
+        fiatB.setOnClickListener(v -> {
+            typeSel[0] = "fiat";
+            fiatB.setBackground(roundBg(ACCENT, ACCENT, 14)); fiatB.setTextColor(ONACCENT);
+            cryptoB.setBackground(roundBg(CARD, BORDER, 14)); cryptoB.setTextColor(TEXT);
+        });
+        typeRow.addView(cryptoB, lpWeight());
+        gapH(typeRow, 8);
+        typeRow.addView(fiatB, lpWeight());
+        box.addView(typeRow, lpW());
+        gap(box, 12);
+        fieldLabel(box, t("CoinGecko ID (Crypto হলে, ইচ্ছা হলে)",
+                "CoinGecko ID (for crypto, optional)"));
+        EditText cgEt = input(t("যেমন: solana, bitcoin", "e.g. solana, bitcoin"), "", false);
+        box.addView(cgEt, lpW());
+        box.addView(tv(t("পরিচিত Crypto (BTC, ETH, SOL…) হলে ID নিজে থেকেই বসবে। অজানা হলে CoinGecko-র ID দিন, নাহলে দাম হাতে বসাতে হবে।",
+                "Known cryptos (BTC, ETH, SOL…) get their ID automatically. For unknown ones, give the CoinGecko ID or set the price manually."),
+                11, false, MUTED));
+        new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("✏️ নিজের মুদ্রা বানান", "✏️ Custom Currency"))
+                .setView(box)
+                .setPositiveButton(t("যোগ করুন", "Add"), (d, w) -> {
+                    String sym = symEt.getText().toString().trim();
+                    if (sym.isEmpty()) {
+                        toastLong(t("Symbol লিখুন।", "Enter a symbol."));
+                        return;
+                    }
+                    if (!CurrencyRates.add(this, sym, nameEt.getText().toString(),
+                            typeSel[0], cgEt.getText().toString())) {
+                        toastLong(t("এই মুদ্রা আগেই যোগ আছে।", "This currency is already added."));
+                        return;
+                    }
+                    toast(t("✅ মুদ্রা যোগ হয়েছে — লাইভ দাম আনা হচ্ছে।",
+                            "✅ Currency added — fetching live price."));
+                    refreshRates(true);
+                    render();
+                })
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+    }
+
+    // ---------- PROFILE ----------
+    View avatarView(int sizeDp) {
+        String uri = sp().getString("user_photo_uri", "");
+        if (uri != null && !uri.isEmpty()) {
+            try {
+                Bitmap bmp = decodeUriBitmap(Uri.parse(uri), 256);
+                if (bmp != null) {
+                    ImageView iv = new ImageView(this);
+                    iv.setImageBitmap(bmp);
+                    iv.setScaleType(ImageView.ScaleType.CENTER_CROP);
+                    iv.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+                    iv.setClipToOutline(true);
+                    iv.setOutlineProvider(new android.view.ViewOutlineProvider() {
+                        @Override public void getOutline(View view, android.graphics.Outline o) {
+                            o.setOval(0, 0, view.getWidth(), view.getHeight());
+                        }
+                    });
+                    iv.setBackground(roundBg(CARD, ACCENT, 999));
+                    return iv;
+                }
+            } catch (Exception ignored) {}
+        }
+        String name = Prefs.name(this);
+        String label = name.isEmpty() ? "👤" : initials(name);
+        TextView v = tv(label, sizeDp * (name.isEmpty() ? 0.44f : 0.36f), true, Color.WHITE);
+        v.setGravity(Gravity.CENTER);
+        v.setLayoutParams(lp(dp(sizeDp), dp(sizeDp)));
+        v.setBackground(roundBg(Color.parseColor("#14532D"), ACCENT, 999));
+        return v;
+    }
+    String initials(String name) {
+        String[] parts = name.trim().split("\\s+");
+        String s = parts[0].substring(0, 1).toUpperCase(Locale.US);
+        if (parts.length > 1)
+            s += parts[parts.length - 1].substring(0, 1).toUpperCase(Locale.US);
+        return s;
+    }
+    static final int REQ_PROFILE_PHOTO = 66;
+    void screenProfile(LinearLayout root) {
+        LinearLayout head = card(root);
+        LinearLayout hr = row();
+        View av = avatarView(64);
+        hr.addView(av);
+        gapH(hr, 14);
+        LinearLayout mid = col();
+        mid.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("নাম বসান", "Add your name"), 19, true, TEXT));
+        String month = thisMonth();
+        mid.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
+                + money(db().sumBdt("expense", monthStart(month), monthEnd(month)))
+                + t(" • মোট ব্যালেন্স ", " • Balance ") + money(totalBalanceBdt()),
+                12, true, ACCENT2));
+        hr.addView(mid, lpWeight());
+        head.addView(hr, lpW());
+        gap(head, 12);
+        fieldLabel(head, t("আপনার নাম (Name) — ইচ্ছা হলে", "Your name (optional)"));
+        EditText nameEt = input(t("নাম লিখুন (খালি রাখলেও চলবে)",
+                "Your name (can stay empty)"), Prefs.name(this), false);
+        head.addView(nameEt, lpW());
+        gap(head, 10);
+        LinearLayout br = row();
+        Button saveName = btn(t("✅ নাম Save করুন", "✅ Save Name"), true);
+        saveName.setOnClickListener(v -> {
+            sp().edit().putString("name", nameEt.getText().toString().trim()).apply();
+            toast(t("✅ নাম Save হয়েছে।", "✅ Name saved."));
+            render();
+        });
+        br.addView(saveName, lpWeight());
+        gapH(br, 8);
+        Button photoBtn = btn(sp().getString("user_photo_uri", "").isEmpty()
+                ? t("🖼️ ছবি দিন", "🖼️ Add Photo") : t("🖼️ ছবি বদলান", "🖼️ Change Photo"),
+                false);
+        photoBtn.setOnClickListener(v -> {
+            Intent i = new Intent(Intent.ACTION_GET_CONTENT);
+            i.setType("image/*");
+            i.addCategory(Intent.CATEGORY_OPENABLE);
+            externalIntent = true;
+            try { startActivityForResult(Intent.createChooser(i,
+                    t("ছবি বেছে নিন", "Choose photo")), REQ_PROFILE_PHOTO); }
+            catch (Exception e) { externalIntent = false; toast(t("ছবি বেছে নেওয়া যাচ্ছে না।", "Cannot pick a photo.")); }
+        });
+        br.addView(photoBtn, lpWeight());
+        head.addView(br, lpW());
+        if (!sp().getString("user_photo_uri", "").isEmpty()) {
+            gap(head, 8);
+            TextView rm = tv(t("ছবি সরিয়ে দিন", "Remove photo"), 12.5f, true, RED);
+            rm.setPadding(dp(4), dp(6), dp(4), dp(6));
+            rm.setOnClickListener(v -> {
+                sp().edit().remove("user_photo_uri").apply();
+                render();
+            });
+            head.addView(rm);
+        }
+        head.addView(tv(t("নাম আর ছবি সম্পূর্ণ ইচ্ছাধীন — কিছুই আগে থেকে বসানো নেই, আর এগুলো ফোনেই থাকে।",
+                "Name and photo are fully optional — nothing is pre-filled, and they stay on your phone."),
+                11.5f, false, MUTED));
+
+        LinearLayout menu = card(root);
+        menu.addView(tv(t("⚡ দ্রুত যান", "⚡ Quick Links"), 15, true, TEXT));
+        settingRow(menu, "👛", t("হিসাবের খাতা (Accounts)", "Accounts"),
+                t("নগদ, ব্যাংক, বিকাশ", "Cash, bank, mobile banking"), "",
+                () -> go("accounts"));
+        settingRow(menu, "🎯", "Budget", t("মাসের খরচের সীমা", "Monthly spending limits"),
+                "", () -> go("budgets"));
+        settingRow(menu, "🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"),
+                t("লক্ষ্য ধরে টাকা জমান", "Save towards goals"), "", () -> go("goals"));
+        settingRow(menu, "🤝", t("পাওনা-দেনা", "Debts & Loans"),
+                t("ধার, Loan আর EMI", "Loans & EMI"), "", () -> go("debts"));
+        settingRow(menu, "💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"),
+                t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices"),
+                "", () -> go("currencies"));
+        settingRow(menu, "📊", t("বিশ্লেষণ (Analysis)", "Analysis"),
+                t("Chart, ক্যালেন্ডার, পূর্বাভাস", "Charts, calendar, forecast"),
+                "", () -> go("analysis"));
+        settingRow(menu, "🔒", t("এখনই Lock করুন", "Lock now"),
+                t("Password দিয়ে বন্ধ করুন", "Lock with password"), "", this::lockNow);
+        settingRow(menu, "⚙️", "Settings", t("ভাষা, থিম, Backup", "Language, theme, backup"),
+                "", () -> goRoot("settings"));
+    }
+
+    // ---------- SEARCH ----------
+    String searchQuery = "";
+    void screenSearch(LinearLayout root) {
+        LinearLayout sc = card(root);
+        LinearLayout searchRow = row();
+        EditText searchEt = input(t("🔍 খুঁজুন — হিসাব, খাত, পেজ…",
+                "🔍 Search entries, categories, screens…"), searchQuery, false);
+        searchEt.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+        searchRow.addView(searchEt, lpWeight());
+        gapH(searchRow, 8);
+        Button searchBtn = btn(t("খুঁজুন", "Search"), true);
+        Runnable doSearch = () -> {
+            searchQuery = searchEt.getText().toString().trim();
+            render();
+        };
+        searchBtn.setOnClickListener(v -> doSearch.run());
+        searchEt.setOnEditorActionListener((v, actionId, ev) -> {
+            if (actionId == EditorInfo.IME_ACTION_SEARCH) { doSearch.run(); return true; }
+            return false;
+        });
+        searchRow.addView(searchBtn);
+        sc.addView(searchRow, lpW());
+
+        String q = searchQuery.trim().toLowerCase(Locale.US);
+        if (q.isEmpty()) {
+            LinearLayout c = card(root);
+            c.addView(tv(t("💡 যা খুঁজতে পারেন", "💡 Things you can search"), 15, true, TEXT));
+            gap(c, 6);
+            c.addView(tv(t("হিসাবের নোট, খাতের নাম, পরিবারের সদস্যের নাম, অথবা অ্যাপের পেজ — যেমন \"বাজার\", \"Budget\", \"যাকাত\"।",
+                    "Entry notes, category names, family members, or app screens — e.g. \"groceries\", \"Budget\", \"zakat\"."),
+                    12.5f, false, MUTED));
+            return;
+        }
+        // screens
+        String[][] screens = {
+            {"🏠 Home", "home"}, {"📅 History", "history"},
+            {"📊 Analysis বিশ্লেষণ", "analysis"}, {"👛 Accounts খাতা", "accounts"},
+            {"🏷️ Categories খাত", "categories"}, {"🎯 Budget বাজেট", "budgets"},
+            {"🔁 Recurring বিল", "recurring"}, {"🐷 Goals সঞ্চয় লক্ষ্য", "goals"},
+            {"🤝 Debts পাওনা দেনা loan emi", "debts"}, {"🕌 Zakat যাকাত", "zakat"},
+            {"📄 Reports রিপোর্ট csv pdf", "reports"}, {"🗓️ Calendar ক্যালেন্ডার", "calendar"},
+            {"💱 Currencies মুদ্রা dollar btc sol rate দাম", "currencies"},
+            {"🔔 Notifications নোটিফিকেশন", "notifs"}, {"👤 Profile প্রোফাইল নাম", "profile"},
+            {"⚙️ Settings সেটিংস backup theme ভাষা", "settings"},
+            {"🌟 Features ফিচার", "features"}, {"📄 Privacy Policy গোপনীয়তা", "privacy"},
+            {"👨‍💻 Developer Info", "developer"}, {"ℹ️ About", "about"},
+        };
+        List<String[]> screenHits = new ArrayList<>();
+        for (String[] s : screens)
+            if (s[0].toLowerCase(Locale.US).contains(q)) screenHits.add(s);
+        if (!screenHits.isEmpty()) {
+            LinearLayout c = card(root);
+            c.addView(tv(t("📱 পেজ", "📱 Screens"), 15, true, TEXT));
+            for (String[] s : screenHits) {
+                gap(c, 6);
+                TextView rowV = tv(s[0] + "  ›", 14, true, ACCENT2);
+                rowV.setPadding(dp(4), dp(8), dp(4), dp(8));
+                final String dest = s[1];
+                rowV.setOnClickListener(v -> {
+                    if (dest.equals("home") || dest.equals("history")
+                            || dest.equals("profile") || dest.equals("settings"))
+                        goRoot(dest);
+                    else go(dest);
+                });
+                c.addView(rowV);
+            }
+        }
+        // categories
+        List<Db.Category> catHits = new ArrayList<>();
+        for (String type : new String[]{"expense", "income"})
+            for (Db.Category cat : db().listCategories(type))
+                if (cat.name.toLowerCase(Locale.US).contains(q)) catHits.add(cat);
+        if (!catHits.isEmpty()) {
+            LinearLayout c = card(root);
+            c.addView(tv(t("🏷️ খাত (Categories)", "🏷️ Categories"), 15, true, TEXT));
+            String month = thisMonth();
+            for (Db.Category cat : catHits) {
+                gap(c, 8);
+                LinearLayout line = row();
+                line.addView(tv((cat.icon == null ? "🏷️" : cat.icon) + " " + cat.name
+                        + "  •  " + ("income".equals(cat.type)
+                                ? t("আয়", "Income") : t("খরচ", "Expense")),
+                        14, true, TEXT), lpWeight());
+                line.addView(tv(money(db().sumCategoryBdt(cat.id,
+                        monthStart(month), monthEnd(month))), 13, true, MUTED));
+                line.setOnClickListener(v -> {
+                    catTab = cat.type;
+                    go("categories");
+                });
+                c.addView(line, lpW());
+            }
+        }
+        // transactions
+        List<Db.Txn> txns = sortedTxns(db().searchTxns(searchQuery.trim()));
+        LinearLayout c = card(root);
+        c.addView(tv(t("🧾 হিসাব (", "🧾 Entries (") + bnNum(String.valueOf(txns.size()))
+                + t("টি)", ")"), 15, true, TEXT));
+        if (txns.isEmpty()) {
+            gap(c, 6);
+            c.addView(tv(t("এই নামে কোনো হিসাব পাওয়া যায়নি।",
+                    "No entries found for this search."), 12.5f, false, MUTED));
+        } else {
+            int n = Math.min(50, txns.size());
+            for (int i = 0; i < n; i++) {
+                if (i > 0) divider(c);
+                txnRow(c, txns.get(i), true);
+            }
+            if (txns.size() > n)
+                c.addView(tv(t("আরও ", "And ") + bnNum(String.valueOf(txns.size() - n))
+                        + t("টি আছে — History-তে খুঁজে দেখুন।", " more — search in History."),
+                        12, false, MUTED));
+        }
+    }
+
+    // ---------- SETTINGS ----------
+    void screenSettings(LinearLayout root) {
+        // language / appearance / text size
+        LinearLayout look = card(root);
+        look.addView(tv(t("🎨 ভাষা ও চেহারা", "🎨 Language & Appearance"), 16, true, TEXT));
+        settingRow(look, "🌐", t("ভাষা (Language)", "Language"),
+                t("বাংলা / English", "Bangla / English"),
+                bn() ? "বাংলা" : "English",
+                () -> showPicker(t("ভাষা বেছে নিন", "Choose language"),
+                        new String[]{"বাংলা", "English"}, bn() ? 0 : 1, idx -> {
+                            Prefs.setBn(this, idx == 0);
+                            render();
+                        }));
+        String appearance = Prefs.appearance(this);
+        String[] appKeys = {"dark", "mid", "light", "system"};
+        String[] appLabels = {t("🌑 Dark (গাঢ় সবুজ)", "🌑 Dark"),
+                t("🌗 Mid (মাঝারি)", "🌗 Mid"), t("☀️ Light (হালকা)", "☀️ Light"),
+                t("📱 System (ফোন অনুযায়ী)", "📱 System")};
+        int appSel = 0;
+        for (int i = 0; i < appKeys.length; i++) if (appKeys[i].equals(appearance)) appSel = i;
+        final int appSelF = appSel;
+        settingRow(look, "🌓", t("চেহারা (Appearance)", "Appearance"),
+                t("Dark / Mid / Light / System — সবগুলোই সুন্দর", "Dark / Mid / Light / System"),
+                appLabels[appSelF],
+                () -> showPicker(t("চেহারা বেছে নিন", "Choose appearance"),
+                        appLabels, appSelF, idx -> {
+                            Prefs.setAppearance(this, appKeys[idx]);
+                            render();
+                        }));
+        String[] sizeKeys = {"small", "normal", "large", "xlarge"};
+        String[] sizeLabels = {t("ছোট (Small)", "Small"), t("সাধারণ (Normal)", "Normal"),
+                t("বড় (Large)", "Large"), t("খুব বড় (Extra Large)", "Extra Large")};
+        String curSize = sp().getString("textsize", "normal");
+        int sizeSel = 1;
+        for (int i = 0; i < sizeKeys.length; i++) if (sizeKeys[i].equals(curSize)) sizeSel = i;
+        final int sizeSelF = sizeSel;
+        settingRow(look, "🔤", t("লেখার আকার (Text Size)", "Text Size"),
+                t("অ্যাপের লেখা কত বড় হবে", "How big app text is"),
+                sizeLabels[sizeSelF],
+                () -> showPicker(t("লেখার আকার", "Text size"), sizeLabels, sizeSelF,
+                        idx -> {
+                            sp().edit().putString("textsize", sizeKeys[idx]).apply();
+                            uiCacheKey = "";
+                            render();
+                        }));
+        toggleRow(look, "✨", t("Animation", "Animation"),
+                t("কার্ডগুলো হালকা সরে আসবে", "Cards slide in gently"),
+                animOn(), () -> {
+                    sp().edit().putBoolean("animation_on", !animOn()).apply();
+                    render();
+                });
+
+        // currencies
+        LinearLayout cur = card(root);
+        cur.addView(tv(t("💱 মুদ্রা ও লাইভ দাম", "💱 Currencies & Live Prices"), 16, true, TEXT));
+        StringBuilder curSummary = new StringBuilder();
+        for (CurrencyRates.Cur c : CurrencyRates.list(this)) {
+            if (curSummary.length() > 0) curSummary.append("  •  ");
+            curSummary.append(c.symbol);
+            double r = CurrencyRates.rateBdt(this, c.symbol);
+            if (!c.symbol.equals("BDT") && r > 0)
+                curSummary.append(" ").append(money(r));
+        }
+        settingRow(cur, "💱", t("মুদ্রা সাজান (Currencies)", "Manage Currencies"),
+                curSummary.toString(), "", () -> go("currencies"));
+        toggleRow(cur, "⏰", t("নিজে থেকে দাম হালনাগাদ", "Auto-refresh prices"),
+                t("অ্যাপ খুললে পুরোনো দাম নিজে থেকে হালনাগাদ হবে",
+                        "Stale prices refresh on app open"),
+                CurrencyRates.autoRefreshOn(this), () -> {
+                    CurrencyRates.setAutoRefresh(this, !CurrencyRates.autoRefreshOn(this));
+                    render();
+                });
+
+        // security
+        LinearLayout sec = card(root);
+        sec.addView(tv(t("🔐 সুরক্ষা (Security)", "🔐 Security"), 16, true, TEXT));
+        settingRow(sec, "🔑", t("Password বদলান", "Change Password"),
+                t("আগে পুরোনো Password লাগবে", "Current password required"), "",
+                () -> { unlocked = false; showLock("change_old"); });
+        toggleRow(sec, "👆", t("Fingerprint দিয়ে খুলুন", "Fingerprint unlock"),
+                Build.VERSION.SDK_INT < 28
+                        ? t("এই ফোনে Fingerprint সুবিধা নেই", "Not available on this phone")
+                        : t("Password-এর পাশাপাশি Fingerprint-ও চলবে",
+                                "Fingerprint works alongside your password"),
+                sp().getBoolean("fingerprint_on", false), () -> {
+                    boolean on = !sp().getBoolean("fingerprint_on", false);
+                    sp().edit().putBoolean("fingerprint_on", on).apply();
+                    if (on) toast(t("✅ Fingerprint চালু। পরেরবার খুললে চাইবে।",
+                            "✅ Fingerprint on. It will be offered next open."));
+                    render();
+                });
+        settingRow(sec, "🔒", t("এখনই Lock করুন", "Lock now"),
+                t("১ মিনিটের বেশি বাইরে থাকলেও নিজে Lock হবে",
+                        "Also auto-locks after 1 minute in background"),
+                "", this::lockNow);
+
+        // reminders
+        LinearLayout rem = card(root);
+        rem.addView(tv(t("⏰ Reminder", "⏰ Reminders"), 16, true, TEXT));
+        toggleRow(rem, "🧾", t("বিলের Reminder", "Bill reminders"),
+                t("নিয়মিত বিল/দেনার মেয়াদের আগে জানাবে",
+                        "Alerts before recurring bills / debts are due"),
+                Prefs.notifBills(this), () -> {
+                    boolean on = !Prefs.notifBills(this);
+                    sp().edit().putBoolean("notif_bills", on).apply();
+                    if (on) maybeAskNotifPermission();
+                    try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+                    render();
+                });
+        toggleRow(rem, "📊", t("সাপ্তাহিক/মাসিক সারাংশ", "Weekly/monthly summary"),
+                t("সপ্তাহ আর মাস শেষে আয়-খরচের সারাংশ Notification-এ আসবে",
+                        "Income/expense summary at week & month end"),
+                sp().getBoolean("remind_summary", true), () -> {
+                    boolean on = !sp().getBoolean("remind_summary", true);
+                    sp().edit().putBoolean("remind_summary", on).apply();
+                    if (on) maybeAskNotifPermission();
+                    render();
+                });
+        toggleRow(rem, "🔔", t("দৈনিক সারাংশ Notification", "Daily summary notification"),
+                t("প্রতিদিন রাতে আজকের খরচ জানাবে", "Tonight's spending summary daily"),
+                Prefs.notifSummary(this), () -> {
+                    boolean on = !Prefs.notifSummary(this);
+                    sp().edit().putBoolean("notif_summary", on).apply();
+                    if (on) maybeAskNotifPermission();
+                    try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+                    render();
+                });
+
+        // backup
+        LinearLayout bk = card(root);
+        bk.addView(tv(t("💾 Backup", "💾 Backup"), 16, true, TEXT));
+        gap(bk, 4);
+        bk.addView(tv(t("অ্যাপ মুছে ফেললে ফোনের তথ্যও মুছে যায়। Backup ফাইল আলাদা জায়গায় থাকলে সব ফিরিয়ে আনা যায়।",
+                "Uninstalling deletes app data. A backup file kept separately restores everything."),
+                12, false, MUTED));
+        settingRow(bk, "💾", t("Backup বের করুন (Export)", "Export Backup"),
+                t("সব হিসাব ফাইলে সেভ করুন", "Save all data to a file"), "",
+                this::exportBackup);
+        settingRow(bk, "📂", t("Backup ফিরিয়ে আনুন (Import)", "Import Backup"),
+                t("আগের Backup ফাইল থেকে হিসাব ফেরত আনুন", "Restore from a backup file"),
+                "", this::importBackup);
+        addAutoBackupReloadRow(bk);
+        settingRow(bk, "🗂️", t("Auto Backup Folder", "Auto Backup Folder"),
+                BackupUtil.autoBackupFolder(this).isEmpty()
+                        ? t("একবার Folder বেছে দিন — অ্যাপ নিজে Backup রাখবে",
+                                "Pick a folder once — the app backs up by itself")
+                        : t("Folder বসানো আছে ✓ বদলাতে চাপ দিন", "Folder set ✓ tap to change"),
+                BackupUtil.autoBackupFolder(this).isEmpty()
+                        ? t("বসানো হয়নি", "Not set") : t("বসানো আছে ✓", "Set ✓"),
+                this::pickAutoBackupFolder);
+        if (!BackupUtil.autoBackupFolder(this).isEmpty()) {
+            toggleRow(bk, "⏰", t("Auto Backup চালু", "Auto Backup on"),
+                    t("বেছে দেওয়া Folder-এ নিজে থেকে Backup হবে",
+                            "Backs up to the chosen folder automatically"),
+                    BackupUtil.autoBackupOn(this), () -> {
+                        BackupUtil.setAutoBackupOn(this, !BackupUtil.autoBackupOn(this));
+                        render();
+                    });
+            settingRow(bk, "🕐", t("Auto Backup কতদিন পর পর", "Auto Backup frequency"),
+                    t("প্রতিদিন বা প্রতি সপ্তাহে", "Daily or weekly"),
+                    BackupUtil.autoBackupIntervalDays(this) == 1
+                            ? t("প্রতিদিন", "Daily") : t("প্রতি সপ্তাহে", "Weekly"),
+                    () -> showPicker(t("Auto Backup কতদিন পর পর", "Auto Backup frequency"),
+                            new String[]{t("প্রতিদিন", "Daily"), t("প্রতি সপ্তাহে", "Weekly")},
+                            BackupUtil.autoBackupIntervalDays(this) == 1 ? 0 : 1,
+                            idx -> {
+                                BackupUtil.setAutoBackupIntervalDays(this, idx == 0 ? 1 : 7);
+                                render();
+                            }));
+        }
+        if (BackupUtil.autoBackupNeedsAttention(this)) {
+            gap(bk, 8);
+            LinearLayout warn = row();
+            warn.setBackground(roundBg(Color.parseColor(themeDark ? "#3B2F0B" : "#FEF3C7"),
+                    AMBER, 14));
+            pad(warn, 12, 10, 12, 10);
+            warn.addView(tv(t("⚠️ Auto Backup লেখা যাচ্ছে না — Folder মুছে গেছে বা অনুমতি হারিয়ে গেছে হতে পারে।",
+                    "⚠️ Auto Backup cannot write — the folder may be gone or permission lost."),
+                    12.5f, true, TEXT), lpWeight());
+            Button fix = btn(t("ঠিক করুন", "Fix"), true);
+            fix.setOnClickListener(v -> pickAutoBackupFolder());
+            warn.addView(fix);
+            bk.addView(warn, lpW());
+        }
+
+        // app update
+        LinearLayout u = card(root);
+        LinearLayout uh = row();
+        uh.addView(tv("🔄", 17, false, TEXT));
+        gapH(uh, 9);
+        LinearLayout um = col();
+        um.addView(tv("App Update", 16, true, TEXT));
+        um.addView(tv(t("নতুন version এলে এখান থেকে জানা যাবে। হিসাব সবসময় offline, internet শুধু Update আর মুদ্রার দামের জন্য।",
+                "Internet is only for update checks and currency prices. Your data stays offline."),
+                11.5f, false, MUTED));
+        uh.addView(um, lpWeight());
+        u.addView(uh);
+        gap(u, 9);
+        long lastCheck = sp().getLong("update_last_check", 0);
+        String latest = sp().getString("update_latest", "");
+        String status;
+        if (lastCheck == 0)
+            status = t("এখনো Update চেক করা হয়নি।", "Not checked yet.");
+        else
+            status = t("শেষ চেক: ", "Last checked: ")
+                    + new SimpleDateFormat("d MMM, h:mm a", Locale.ENGLISH)
+                            .format(new Date(lastCheck))
+                    + (latest.isEmpty() ? "" : " • Latest: " + latest)
+                    + (UpdateChecker.isNewer(this, latest)
+                            ? t(" • নতুন Update আছে!", " • Update available!")
+                            : t(" • আপনি সর্বশেষ version-এ আছেন।",
+                                    " • You are on the latest version."));
+        u.addView(tv(t("বর্তমান Version: ", "Current version: ") + appVersion(),
+                12.5f, true, TEXT));
+        gap(u, 3);
+        u.addView(tv(status, 12, false, MUTED));
+        gap(u, 10);
+        Button check = btn(t("🔄 নতুন Version আছে কিনা দেখুন", "🔄 Check for a new version"), true);
+        check.setOnClickListener(v -> doUpdateCheck());
+        u.addView(check, lpW());
+        gap(u, 6);
+        toggleRow(u, "⏰", t("খুললেই নিজে থেকে খুঁজবে", "Look automatically on open"),
+                t("চালু থাকলে অ্যাপ খোলার সময় নিজে থেকে নতুন version খুঁজবে",
+                        "When on, the app looks for a new version when opened"),
+                UpdateChecker.autoUpdateOn(this), () -> {
+                    UpdateChecker.setAutoUpdate(this, !UpdateChecker.autoUpdateOn(this));
+                    render();
+                });
+        settingRow(u, "✋", t("এই Version-এই থাকুন", "Stay on this version"),
+                UpdateChecker.stayOn(this)
+                        ? t("বর্তমান version-এই থাকবেন, Update-এর খবর দেখাবে না",
+                                "Staying on current version; update alerts off")
+                        : t("Update এলে কী করবেন, বেছে নিন", "Choose what happens when an update arrives"),
+                UpdateChecker.stayOn(this) ? "ON" : "OFF", this::stayDialog);
+
+        // privacy / about / features / developer / bug report
+        LinearLayout pa = card(root);
+        settingRow(pa, "🔒", "Privacy",
+                t("তথ্য থাকে শুধু আপনার ফোনে", "Data stays only on your phone"),
+                expandPrivacy ? "▾" : "▸",
+                () -> { expandPrivacy = !expandPrivacy; render(); });
+        if (expandPrivacy) {
+            pa.addView(tv(t("আপনার হিসাব, খাতা আর Profile শুধু এই ফোনেই থাকে। কোনো server-এ যায় না, account লাগে না, বিজ্ঞাপন বা tracking নেই। Internet শুধু Update চেক আর মুদ্রার লাইভ দামের জন্য।",
+                    "Your entries, accounts and profile stay only on this phone. No server, no account, no ads, no tracking. Internet is only for update checks and live currency prices."),
+                    12.5f, false, MUTED));
+            gap(pa, 6);
+        }
+        settingRow(pa, "ℹ️", "About", t("অ্যাপটা কী কাজে লাগে", "What this app is for"),
+                expandAbout ? "▾" : "▸",
+                () -> { expandAbout = !expandAbout; render(); });
+        if (expandAbout) {
+            pa.addView(tv("My Expense Version " + appVersion() + " — "
+                    + t("প্রতিদিনের আয়-খরচ, Budget, বিল, সঞ্চয়, পাওনা-দেনা আর যাকাত হিসাব করে, সম্পূর্ণ offline।",
+                            "daily income & expense, budgets, bills, savings, debts and zakat, fully offline."),
+                    12.5f, false, MUTED));
+            gap(pa, 6);
+        }
+        settingRow(pa, "🌟", t("সব Feature", "All Features"),
+                t("এই অ্যাপে কী কী আছে, সহজ ভাষায়", "Everything this app can do"),
+                "", () -> go("features"));
+        settingRow(pa, "📄", t("Privacy Policy (পুরোটা পড়ুন)", "Privacy Policy (read in full)"),
+                "", "", () -> go("privacy"));
+        settingRow(pa, "👨‍💻", "Developer Info", t("কার তৈরি এই অ্যাপ", "Who built this app"),
+                "", () -> go("developer"));
+        settingRow(pa, "✉️", t("যোগাযোগ / Bug Report", "Contact / Bug Report"),
+                t("সমস্যা পেলে Email করে জানান", "Email us if you find a problem"),
+                "", this::contactBugReport);
+        TextView foot = tv("My Expense v" + appVersion() + " • "
+                + t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে", "Track easily, spend wisely"),
+                10.5f, false, MUTED);
+        foot.setGravity(Gravity.CENTER);
+        root.addView(foot);
+    }
+    void stayDialog() {
+        boolean stay = UpdateChecker.stayOn(this);
+        new AlertDialog.Builder(this, dialogStyle()).setTitle("Stay")
+                .setMessage(t("বর্তমান version-এই থাকতে চাইলে Update-এর খবর আর দেখাবে না। পরে যেকোনো সময় \"Check For Updates\" চেপে নিজে চেক করতে পারবেন।",
+                        "Staying on the current version turns off update alerts. You can still check manually any time."))
+                .setPositiveButton(stay
+                        ? t("Update-এর খবর চালু করুন", "Turn update alerts on")
+                        : t("বর্তমান version-এই থাকুন", "Stay on current version"),
+                        (d, w) -> { UpdateChecker.setStay(this, !stay); render(); })
+                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+    }
+    void maybeAskNotifPermission() {
+        if (Build.VERSION.SDK_INT >= 33
+                && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                        != PackageManager.PERMISSION_GRANTED) {
+            new AlertDialog.Builder(this, dialogStyle())
+                    .setTitle(t("🔔 Notification চালু করুন", "🔔 Enable notifications"))
+                    .setMessage(t("বিল, Budget আর সারাংশের খবর জানাতে Notification permission লাগবে। পরের ধাপে ফোন জিজ্ঞেস করলে Allow চাপুন।",
+                            "Bill, budget and summary alerts need the Notification permission. Tap Allow on the next screen."))
+                    .setPositiveButton(t("ঠিক আছে, চালু করুন", "OK, enable"),
+                            (d, w) -> requestPermissions(
+                                    new String[]{Manifest.permission.POST_NOTIFICATIONS}, 8))
+                    .setNegativeButton(t("এখন না", "Not now"), null)
+                    .show();
+        }
+    }
+
+    // ---------- backup flows ----------
+    void exportBackup() {
+        Intent i = new Intent(Intent.ACTION_CREATE_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("application/json");
+        i.putExtra(Intent.EXTRA_TITLE, BackupUtil.suggestedBackupName());
+        externalIntent = true;
+        try { startActivityForResult(i, REQ_EXPORT); }
+        catch (Exception e) {
+            externalIntent = false;
+            toast(t("ফাইল সেভ করা যাচ্ছে না।", "Cannot save file."));
+        }
+    }
+    void importBackup() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT);
+        i.addCategory(Intent.CATEGORY_OPENABLE);
+        i.setType("*/*");
+        externalIntent = true;
+        try { startActivityForResult(i, REQ_IMPORT); }
+        catch (Exception e) {
+            externalIntent = false;
+            toast(t("ফাইল খোলা যাচ্ছে না।", "Cannot open file."));
+        }
+    }
+    void pickAutoBackupFolder() {
+        Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+        i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+                | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
+        externalIntent = true;
+        try { startActivityForResult(i, REQ_AUTO_FOLDER); }
+        catch (Exception e) {
+            externalIntent = false;
+            toast(t("Folder বেছে নেওয়া যাচ্ছে না।", "Cannot pick folder."));
+        }
+    }
+    void addAutoBackupReloadRow(LinearLayout parent) {
+        String folder = BackupUtil.autoBackupFolder(this);
+        gap(parent, 10);
+        LinearLayout line = row();
+        LinearLayout mid = col();
+        long lastAuto = BackupUtil.lastAutoBackup(this);
+        mid.addView(tv("Auto Backup", 14, true, TEXT));
+        mid.addView(tv(folder.isEmpty()
+                ? t("Folder বসানো হয়নি — নিচ থেকে একবার বেছে দিন, তারপর আর জিজ্ঞেস করবে না।",
+                        "No folder set — pick once below; it won't ask again.")
+                : lastAuto > 0
+                        ? t("শেষ Auto Backup: ", "Last auto backup: ")
+                                + new SimpleDateFormat("d MMM yyyy, h:mm a", Locale.ENGLISH)
+                                        .format(new Date(lastAuto))
+                                + (BackupUtil.autoBackupNeedsAttention(this)
+                                        ? t(" • ⚠️ সমস্যা হয়েছে", " • ⚠️ needs attention") : "")
+                        : t("Folder বসানো আছে, এখনো Auto Backup হয়নি।",
+                                "Folder set; no auto backup yet."),
+                11.5f, false, MUTED));
+        line.addView(mid, lpWeight());
+        Button reload = btn("🔄", false);
+        reload.setContentDescription(t("এখনই আবার Backup নিন", "Back up again now"));
+        reload.setOnClickListener(v -> reloadAutoBackup());
+        line.addView(reload);
+        parent.addView(line, lpW());
+    }
+    void reloadAutoBackup() {
+        if (BackupUtil.autoBackupFolder(this).isEmpty()) {
+            new AlertDialog.Builder(this, dialogStyle())
+                    .setTitle(t("Auto Backup Folder", "Auto Backup Folder"))
+                    .setMessage(t("একবার Folder বেছে দিন (যেমন Documents/Downloads)। এরপর প্রতিবার একই Folder-এ Backup হবে, আর জিজ্ঞেস করবে না।",
+                            "Pick a folder once (e.g. Documents/Downloads). Backups then always go to that same folder."))
+                    .setPositiveButton(t("Folder বেছে নিন", "Pick folder"),
+                            (d, w) -> pickAutoBackupFolder())
+                    .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+            return;
+        }
+        toast(t("Backup নেওয়া হচ্ছে…", "Backing up…"));
+        new Thread(() -> {
+            boolean ok = BackupUtil.writeAutoBackup(this);
+            BackupUtil.schedule(this);
+            handler.post(() -> {
+                if (ok) toastLong(t("✅ একই Folder-এ Backup হয়ে গেছে।",
+                        "✅ Backed up to the same folder."));
+                else toastLong(t("Backup হয়নি। Folder-টা আছে কিনা দেখুন।",
+                        "Backup failed. Check the folder still exists."));
+                render();
+            });
+        }).start();
+    }
+    void checkAutoBackup() {
+        try {
+            BackupUtil.schedule(this);
+            if (BackupUtil.isAutoBackupDue(this))
+                new Thread(() -> {
+                    BackupUtil.writeAutoBackup(this);
+                    BackupUtil.schedule(this);
+                }).start();
+        } catch (Exception ignored) {}
+    }
+
+    // ---------- update ----------
+    void maybeAutoUpdateCheck() {
+        try {
+            UpdateChecker.scheduleBackground(this);
+            if (!UpdateChecker.autoCheckOn(this)) return;
+            UpdateChecker.check(this, (ok, tag, url, err) -> {
+                if (ok && UpdateChecker.isNewer(this, tag))
+                    handler.post(() -> maybeShowUpdateSheet(false));
+            });
+        } catch (Exception ignored) {}
+    }
+    void doUpdateCheck() {
+        toast(t("Update চেক করা হচ্ছে…", "Checking for updates…"));
+        UpdateChecker.checkManual(this, (ok, newer, tag, url, err, message) ->
+                handler.post(() -> {
+                    render();
+                    if (ok && newer && !UpdateChecker.stayOn(this)) {
+                        toastLong(message);
+                        showUpdateSheet(tag);
+                    } else {
+                        infoDialog("App Update", message);
+                    }
+                }));
+    }
+    boolean updateSheetShowing = false;
+    void maybeShowUpdateSheet(boolean explicitTap) {
+        if (updateSheetShowing || !splashDone || !unlocked) return;
+        String pending = UpdateChecker.pendingVersion(this);
+        if (pending.isEmpty() || !UpdateChecker.isNewer(this, pending)) return;
+        if (!explicitTap && !UpdateChecker.shouldShowPendingPopup(this)) return;
+        showUpdateSheet(pending);
+    }
+    void showUpdateSheet(String version) {
+        if (updateSheetShowing) return;
+        updateSheetShowing = true;
+        Dialog dialog = new Dialog(this, dialogStyle());
+        LinearLayout sheet = col();
+        sheet.setBackground(roundBg(CARD, BORDER, 24));
+        pad(sheet, 20, 18, 20, 18);
+        TextView ver = tv(version.startsWith("v") || version.startsWith("V")
+                ? version : "v" + version, 26, true, ACCENT2);
+        ver.setGravity(Gravity.CENTER);
+        sheet.addView(ver);
+        gap(sheet, 4);
+        TextView head = tv("What Is New In This Version", 17, true, TEXT);
+        head.setGravity(Gravity.CENTER);
+        sheet.addView(head);
+        gap(sheet, 14);
+        ScrollView changelogScroll = new ScrollView(this);
+        LinearLayout changelogBox = col();
+        List<String> items = UpdateChecker.changelogItems(this);
+        for (int i = 0; i < items.size(); i++) {
+            LinearLayout line = row();
+            LinearLayout.LayoutParams p = lpW(); p.bottomMargin = dp(8);
+            line.setLayoutParams(p);
+            line.addView(tv(bnNum(String.valueOf(i + 1)) + ".", 14, true, ACCENT2),
+                    new LinearLayout.LayoutParams(dp(30), -2));
+            line.addView(tv(items.get(i), 14, false, TEXT), lpWeight());
+            changelogBox.addView(line);
+        }
+        changelogScroll.addView(changelogBox);
+        int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.42f);
+        sheet.addView(changelogScroll, new LinearLayout.LayoutParams(-1, maxH));
+        LinearLayout progressBox = col();
+        progressBox.setVisibility(View.GONE);
+        gap(sheet, 6);
+        TextView progressLabel = tv("", 13, true, TEXT);
+        progressBox.addView(progressLabel);
+        gap(progressBox, 6);
+        ProgressBar bar = new ProgressBar(this, null,
+                android.R.attr.progressBarStyleHorizontal);
+        bar.setMax(100);
+        progressBox.addView(bar, lpW());
+        sheet.addView(progressBox);
+        gap(sheet, 14);
+        LinearLayout btnRow = row();
+        Button later = btn("Later", false);
+        later.setOnClickListener(v -> dialog.dismiss());
+        btnRow.addView(later, lpWeight());
+        gapH(btnRow, 10);
+        Button update = btn(t("⬇️ Update করুন", "⬇️ Update"), true);
+        btnRow.addView(update, lpWeight());
+        sheet.addView(btnRow, lpW());
+        Button cancelDl = btn(t("Download বাতিল করুন", "Cancel download"), false);
+        cancelDl.setVisibility(View.GONE);
+        gap(sheet, 8);
+        sheet.addView(cancelDl, lpW());
+        cancelDl.setOnClickListener(v -> {
+            UpdateChecker.cancelActiveDownload(this);
+            cancelDl.setVisibility(View.GONE);
+            update.setEnabled(true); later.setEnabled(true);
+            dialog.setCancelable(true);
+            progressLabel.setText(t("Download বাতিল করা হয়েছে।", "Download cancelled."));
+        });
+        update.setOnClickListener(v -> {
+            if (!UpdateChecker.canRequestPackageInstalls(this)) {
+                new AlertDialog.Builder(this, dialogStyle())
+                        .setTitle(t("Install-এর অনুমতি লাগবে", "Install permission needed"))
+                        .setMessage(t("Update install করতে ফোনের Settings-এ এই অ্যাপকে \"Unknown apps install\" অনুমতি দিতে হবে। Settings খুলে অনুমতি দিয়ে ফিরে এসে আবার Update চাপুন।",
+                                "To install the update, allow this app to install unknown apps in Settings, then tap Update again."))
+                        .setPositiveButton(t("Settings খুলুন", "Open Settings"), (d, w) -> {
+                            externalIntent = true;
+                            try { startActivity(UpdateChecker.installPermissionIntent(this)); }
+                            catch (Exception e) {
+                                try { startActivity(new Intent(
+                                        Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)); }
+                                catch (Exception ignored) {}
+                            }
+                        })
+                        .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                return;
+            }
+            if (UpdateChecker.pendingApkUrl(this).isEmpty()) {
+                toastLong(t("এই Release-এ APK ফাইল পাওয়া যায়নি।",
+                        "No APK file in this release."));
+                return;
+            }
+            update.setEnabled(false); later.setEnabled(false);
+            cancelDl.setVisibility(View.VISIBLE);
+            dialog.setCancelable(false);
+            progressBox.setVisibility(View.VISIBLE);
+            progressLabel.setText(t("Download শুরু হচ্ছে…", "Starting download…"));
+            UpdateChecker.downloadAndInstall(this,
+                    new UpdateChecker.DownloadCallback() {
+                        @Override public void onProgress(int pct, long done,
+                                                         long total, String label) {
+                            if (pct >= 0) bar.setProgress(pct);
+                            progressLabel.setText(label == null || label.isEmpty()
+                                    ? t("Download হচ্ছে… ", "Downloading… ")
+                                            + bnNum(String.valueOf(Math.max(0, pct))) + "%"
+                                    : label);
+                        }
+                        @Override public void onDone(boolean ok, String message) {
+                            cancelDl.setVisibility(View.GONE);
+                            dialog.setCancelable(true);
+                            update.setEnabled(true); later.setEnabled(true);
+                            progressLabel.setText(message == null ? "" : message);
+                            if (ok) dialog.dismiss();
+                        }
+                    });
+        });
+        dialog.setContentView(sheet);
+        dialog.setOnDismissListener(d -> updateSheetShowing = false);
+        android.view.Window win = dialog.getWindow();
+        if (win != null) {
+            win.setGravity(Gravity.BOTTOM);
+            win.setLayout(ViewGroup.LayoutParams.MATCH_PARENT,
+                    ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    Color.TRANSPARENT));
+        }
+        dialog.show();
+    }
+
+    // ---------- reminders / summaries on open ----------
+    void checkDueReminders() {
+        try { RecurringEngine.processDue(this); } catch (Exception ignored) {}
+        try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+        // weekly / monthly summary into in-app notifications (once each)
+        if (!sp().getBoolean("remind_summary", true)) return;
+        Calendar now = Calendar.getInstance();
+        String weekKey = now.get(Calendar.YEAR) + "-W" + now.get(Calendar.WEEK_OF_YEAR);
+        if (!weekKey.equals(sp().getString("summary_week_done", ""))) {
+            String from = addDays(today(), -7);
+            double inc = db().sumBdt("income", from, today());
+            double exp = db().sumBdt("expense", from, today());
+            if (inc > 0 || exp > 0) {
+                db().addNotif(t("📊 সাপ্তাহিক সারাংশ", "📊 Weekly summary"),
+                        t("গত ৭ দিনে আয় ", "Last 7 days: income ") + money(inc)
+                                + t(", খরচ ", ", expense ") + money(exp)
+                                + t(", সঞ্চয় ", ", savings ") + money(inc - exp));
+            }
+            sp().edit().putString("summary_week_done", weekKey).apply();
+        }
+        String prevMonth = shiftMonth(thisMonth(), -1);
+        if (!prevMonth.equals(sp().getString("summary_month_done", ""))
+                && dayOfMonth(today()) <= 7) {
+            double inc = db().sumBdt("income", monthStart(prevMonth), monthEnd(prevMonth));
+            double exp = db().sumBdt("expense", monthStart(prevMonth), monthEnd(prevMonth));
+            if (inc > 0 || exp > 0) {
+                db().addNotif(t("🗓️ মাসিক সারাংশ — ", "🗓️ Monthly summary — ")
+                                + monthLabel(prevMonth),
+                        t("আয় ", "Income ") + money(inc)
+                                + t(", খরচ ", ", expense ") + money(exp)
+                                + t(", সঞ্চয় ", ", savings ") + money(inc - exp));
+            }
+            sp().edit().putString("summary_month_done", prevMonth).apply();
+        }
+        // budget 80/100 warnings (once per month per level)
+        String month = thisMonth();
+        double totalBudget = budgetAmountFor(0, month);
+        if (totalBudget > 0) {
+            double spent = db().sumBdt("expense", monthStart(month), monthEnd(month));
+            double frac = spent / totalBudget;
+            String level = frac >= 1 ? "100" : frac >= 0.8 ? "80" : "";
+            String key = month + "-" + level;
+            if (!level.isEmpty() && !key.equals(sp().getString("budget_warn_done", ""))) {
+                db().addNotif(frac >= 1
+                                ? t("🚨 Budget শেষ!", "🚨 Budget exceeded!")
+                                : t("⚠️ Budget-এর ৮০% শেষ", "⚠️ 80% of budget used"),
+                        t("এ মাসে খরচ ", "Spent this month ") + money(spent)
+                                + " / " + money(totalBudget));
+                sp().edit().putString("budget_warn_done", key).apply();
+            }
+        }
+    }
+
+    // ---------- FEATURES / PRIVACY / DEVELOPER / ABOUT ----------
+    void featureRow(LinearLayout parent, String icon, String title, String sub,
+                    String dest) {
+        settingRow(parent, icon, title, sub, "", () -> {
+            if (dest.equals("add")) openAdd("expense", 0);
+            else if (dest.equals("home") || dest.equals("history")
+                    || dest.equals("profile") || dest.equals("settings")) goRoot(dest);
+            else go(dest);
+        });
+    }
+    void screenFeatures(LinearLayout root) {
+        LinearLayout c = card(root);
+        c.addView(tv(t("🌟 সব Feature", "🌟 All Features"), 17, true, TEXT));
+        gap(c, 4);
+        c.addView(tv(t("যেকোনোটিতে চাপ দিলেই সেখানে যাওয়া যাবে।",
+                "Tap any item to go there."), 12, false, MUTED));
+        featureRow(c, "🔐", t("Password Lock", "Password Lock"),
+                t("প্রতিবার খুললে Password, Fingerprint-ও চলবে",
+                        "Password on every open, fingerprint optional"), "settings");
+        featureRow(c, "➕", t("আয়-খরচ-Transfer", "Income, Expense & Transfer"),
+                t("Calculator keypad, রসিদের ছবি, Voice দিয়ে পরিমাণ",
+                        "Calculator keypad, receipt photo, voice amount"), "add");
+        featureRow(c, "👛", t("হিসাবের খাতা (Accounts)", "Accounts"),
+                t("নগদ, ব্যাংক, বিকাশ — আলাদা ব্যালেন্স", "Cash, bank, mobile banking"), "accounts");
+        featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
+                t("নিজের মতো আইকন আর রং দিয়ে সাজান", "Your own icons and colours"), "categories");
+        featureRow(c, "🎯", "Budget",
+                t("মোট ও খাত অনুযায়ী, ৮০%/১০০% সতর্কতা", "Total & per-category, 80%/100% warnings"), "budgets");
+        featureRow(c, "🔁", t("নিয়মিত বিল (Recurring)", "Recurring & Bills"),
+                t("ভাড়া, বিল, বেতনের Reminder", "Rent, bill & salary reminders"), "recurring");
+        featureRow(c, "🐷", t("সঞ্চয়ের লক্ষ্য (Goals)", "Savings Goals"),
+                t("ঈদ, ভ্রমণ, জরুরি তহবিল", "Eid, travel, emergency fund"), "goals");
+        featureRow(c, "🤝", t("পাওনা-দেনা ও EMI", "Debts & EMI"),
+                t("অংশে অংশে শোধ, Loan হিসাব", "Partial repayment, loan calculator"), "debts");
+        featureRow(c, "📊", t("বিশ্লেষণ (Analysis)", "Analysis"),
+                t("Chart, ক্যালেন্ডার, পূর্বাভাস, অস্বাভাবিক খরচের সতর্কতা",
+                        "Charts, calendar, forecast, unusual-spending alert"), "analysis");
+        featureRow(c, "💱", t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices"),
+                t("USD, SOL, BTC, ETH, USDT — লাইভ BDT দাম নিজে থেকে",
+                        "USD, SOL, BTC, ETH, USDT — automatic live BDT prices"), "currencies");
+        featureRow(c, "🕌", t("যাকাত হিসাব", "Zakat Calculator"),
+                t("নিসাবসহ ২.৫% হিসাব", "2.5% with nisab check"), "zakat");
+        featureRow(c, "📄", t("রিপোর্ট (Reports)", "Reports"),
+                t("CSV, ছবির কার্ড আর PDF শেয়ার", "Share CSV, image card & PDF"), "reports");
+        featureRow(c, "💾", "Backup",
+                t("Export/Import আর Auto Backup Folder", "Export/import & auto-backup folder"), "settings");
+        featureRow(c, "🔄", "App Update",
+                t("নতুন version নিজে থেকে জানাবে", "New versions announced in-app"), "settings");
+    }
+    void screenPrivacy(LinearLayout root) {
+        LinearLayout c = card(root);
+        c.addView(tv("🔒 Privacy Policy", 17, true, TEXT));
+        gap(c, 8);
+        String[] paras = bn() ? new String[]{
+            "আপনার সব হিসাব — আয়, খরচ, খাতা, Budget, লক্ষ্য, পাওনা-দেনা, রসিদের ছবি, নাম ও Profile ছবি — শুধু আপনার ফোনেই থাকে। কোনো server-এ পাঠানো হয় না, কোনো account লাগে না।",
+            "বিজ্ঞাপন নেই, tracking নেই, আপনার তথ্য কারো কাছে বিক্রি বা শেয়ার করা হয় না।",
+            "Internet শুধু দুটি কাজে: (১) নতুন App Update আছে কিনা দেখা ও Download, (২) আপনার বেছে দেওয়া মুদ্রার (USD, BTC, SOL ইত্যাদি) লাইভ BDT দাম আনা। এই দুই ক্ষেত্রেও আপনার হিসাবের কোনো তথ্য পাঠানো হয় না।",
+            "Password আপনার ফোনেই সুরক্ষিতভাবে (hash করে) রাখা হয় — আসল Password কোথাও পাঠানো বা রাখা হয় না। Password ভুলে গেলে তা ফিরে পাওয়ার উপায় নেই।",
+            "Backup ফাইল আপনি নিজে বানালে সেটা আপনার বেছে দেওয়া জায়গাতেই থাকে; অ্যাপ নিজে থেকে কোথাও Backup পাঠায় না।",
+            "Notification শুধু বিল, Budget আর সারাংশের খবর জানাতে — Settings থেকে যেকোনো সময় বন্ধ করা যায়।",
+            "অ্যাপ মুছে ফেললে ফোনের সব তথ্য মুছে যাবে। তাই মাঝে মাঝে Backup নিয়ে আলাদা জায়গায় রাখুন।",
+        } : new String[]{
+            "All your data — income, expenses, accounts, budgets, goals, debts, receipt photos, name and profile photo — stays only on your phone. Nothing is sent to any server and no account is needed.",
+            "No ads, no tracking, and your data is never sold or shared with anyone.",
+            "Internet is used for only two things: (1) checking for and downloading app updates, (2) fetching live BDT prices for currencies you added (USD, BTC, SOL, etc.). In neither case is any of your financial data sent.",
+            "Your password is stored on your phone only as a secure hash — the real password is never sent or stored anywhere. If you forget it, it cannot be recovered.",
+            "Backup files you create stay where you put them; the app never uploads backups anywhere by itself.",
+            "Notifications are only for bills, budgets and summaries — you can turn them off any time in Settings.",
+            "Uninstalling the app deletes all data on the phone, so take backups from time to time and keep them somewhere safe.",
+        };
+        for (String p : paras) {
+            c.addView(tv(p, 13, false, TEXT));
+            gap(c, 10);
+        }
+        c.addView(tv("My Expense v" + appVersion() + " • Md. Mashrafe Fardoush",
+                11.5f, false, MUTED));
+    }
+    void screenDeveloper(LinearLayout root) {
+        LinearLayout c = card(root);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        View logo = logoView(84);
+        LinearLayout logoWrap = col();
+        logoWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        logoWrap.addView(logo);
+        c.addView(logoWrap, lpW());
+        gap(c, 12);
+        TextView designed = tv("DESIGNED & DEVELOPED BY", 11, true, MUTED);
+        designed.setGravity(Gravity.CENTER);
+        c.addView(designed);
+        gap(c, 4);
+        TextView devName = tv("Md. Mashrafe Fardoush", 20, true, TEXT);
+        devName.setGravity(Gravity.CENTER);
+        c.addView(devName);
+        gap(c, 8);
+        LinearLayout pillRow = row();
+        pillRow.setGravity(Gravity.CENTER);
+        pillRow.addView(pill("💰 My Expense • v" + appVersion()));
+        c.addView(pillRow, lpW());
+        gap(c, 14);
+        String[][] rows = {
+            {"📱 Platform", "Android"},
+            {"🔨 Build", String.valueOf(UpdateChecker.currentVersionCode(this))},
+            {"📦 Package", "com.mashrafe.myexpense"},
+            {"🌐 Language", t("বাংলা / English", "Bangla / English")},
+        };
+        for (String[] r : rows) {
+            LinearLayout line = row();
+            line.addView(tv(r[0], 13, true, MUTED), lpWeight());
+            line.addView(tv(r[1], 13, true, TEXT));
+            c.addView(line, lpW());
+            gap(c, 8);
+        }
+        gap(c, 4);
+        Button bug = btn(t("✉️ যোগাযোগ / Bug Report", "✉️ Contact / Bug Report"), true);
+        bug.setOnClickListener(v -> contactBugReport());
+        c.addView(bug, lpW());
+        gap(c, 12);
+        TextView copy = tv("© 2026 Md. Mashrafe Fardoush", 11.5f, false, MUTED);
+        copy.setGravity(Gravity.CENTER);
+        c.addView(copy);
+    }
+    void screenAbout(LinearLayout root) {
+        LinearLayout c = card(root);
+        c.setGravity(Gravity.CENTER_HORIZONTAL);
+        LinearLayout logoWrap = col();
+        logoWrap.setGravity(Gravity.CENTER_HORIZONTAL);
+        logoWrap.addView(logoView(96));
+        c.addView(logoWrap, lpW());
+        gap(c, 12);
+        TextView name = tv("My Expense", 24, true, TEXT);
+        name.setGravity(Gravity.CENTER);
+        c.addView(name);
+        TextView tag = tv(t("হিসাব রাখুন সহজে, খরচ থাকুক নিয়ন্ত্রণে",
+                "Track easily, spend wisely"), 13, false, ACCENT2);
+        tag.setGravity(Gravity.CENTER);
+        c.addView(tag);
+        gap(c, 6);
+        TextView ver = tv("Version " + appVersion(), 12, false, MUTED);
+        ver.setGravity(Gravity.CENTER);
+        c.addView(ver);
+        gap(c, 12);
+        c.addView(tv(t("প্রতিদিনের আয়-খরচের হিসাব, Budget, বিলের Reminder, সঞ্চয়ের লক্ষ্য, পাওনা-দেনা, লাইভ মুদ্রার দাম আর যাকাত হিসাব — সব এক অ্যাপে, সম্পূর্ণ অফলাইনে, Password দিয়ে সুরক্ষিত। কিছুই আগে থেকে বসানো নেই; সব হিসাব আপনার নিজের।",
+                "Daily income & expense tracking, budgets, bill reminders, savings goals, debts, live currency prices and zakat — all in one app, fully offline, password protected. Nothing is pre-filled; every number is yours."),
+                13, false, TEXT));
+        gap(c, 12);
+        Button feat = btn(t("🌟 সব Feature দেখুন", "🌟 See All Features"), true);
+        feat.setOnClickListener(v -> go("features"));
+        c.addView(feat, lpW());
+        gap(c, 9);
+        Button dev = btn("👨‍💻 Developer Info", false);
+        dev.setOnClickListener(v -> go("developer"));
+        c.addView(dev, lpW());
+    }
+    void contactBugReport() {
+        String subject = "My Expense Bug Report / Feedback (v" + appVersion() + ")";
+        String body = t("আসসালামু আলাইকুম,\n\nসমস্যাটা এখানে লিখুন:\n\n\nকোন পেজে সমস্যা হয়েছে:\n\n\nApp Version: ",
+                "Hello,\n\nDescribe the problem here:\n\n\nWhich screen:\n\n\nApp Version: ")
+                + appVersion() + "\nAndroid: " + Build.VERSION.RELEASE
+                + " (API " + Build.VERSION.SDK_INT + ")"
+                + "\nDevice: " + Build.MANUFACTURER + " " + Build.MODEL + "\n";
+        Intent i = new Intent(Intent.ACTION_SENDTO,
+                Uri.parse("mailto:whyitworks.science@gmail.com"));
+        i.putExtra(Intent.EXTRA_SUBJECT, subject);
+        i.putExtra(Intent.EXTRA_TEXT, body);
+        externalIntent = true;
+        try { startActivity(i); }
+        catch (Exception e) {
+            externalIntent = false;
+            toastLong(t("Email অ্যাপ পাওয়া যায়নি। ঠিকানা: whyitworks.science@gmail.com",
+                    "No email app found. Address: whyitworks.science@gmail.com"));
+        }
+    }
+
+    // ---------- activity results ----------
+    @Override protected void onActivityResult(int req, int result, Intent data) {
+        super.onActivityResult(req, result, data);
+        externalIntent = false;
+        if (result != RESULT_OK || data == null) {
+            if (req == REQ_VOICE)
+                toast(t("কিছু শোনা যায়নি — আবার চেষ্টা করুন।",
+                        "Nothing heard — try again."));
+            return;
+        }
+        Uri uri = data.getData();
+        switch (req) {
+            case REQ_VOICE: {
+                ArrayList<String> heard = data.getStringArrayListExtra(
+                        RecognizerIntent.EXTRA_RESULTS);
+                if (heard == null || heard.isEmpty()) {
+                    toast(t("কিছু শোনা যায়নি — আবার চেষ্টা করুন।",
+                            "Nothing heard — try again."));
+                    return;
+                }
+                String text = heard.get(0);
+                double amount = parseSpokenAmount(text);
+                if (Double.isNaN(amount) || amount <= 0) {
+                    toastLong(t("পরিমাণ বোঝা যায়নি: \"", "Could not understand amount: \"")
+                            + text + "\"");
+                    return;
+                }
+                fExpr = trimNum(amount);
+                if (fNote == null || fNote.isEmpty()) fNote = text;
+                toast(t("🎙️ শোনা গেছে: ", "🎙️ Heard: ") + text
+                        + "  →  " + moneyCur(amount, fCurrency));
+                render();
+                break;
+            }
+            case REQ_RECEIPT: {
+                if (uri == null) return;
+                String path = copyReceiptToPrivate(uri);
+                if (path.isEmpty()) {
+                    toastLong(t("রসিদের ছবি সেভ করা যায়নি।", "Could not save receipt photo."));
+                    return;
+                }
+                fReceipt = path;
+                toast(t("🧾 রসিদ যোগ হয়েছে।", "🧾 Receipt added."));
+                render();
+                break;
+            }
+            case REQ_PROFILE_PHOTO: {
+                if (uri == null) return;
+                String path = copyReceiptToPrivate(uri);
+                if (path.isEmpty()) {
+                    toastLong(t("ছবি সেভ করা যায়নি।", "Could not save photo."));
+                    return;
+                }
+                sp().edit().putString("user_photo_uri",
+                        Uri.fromFile(new File(path)).toString()).apply();
+                toast(t("✅ ছবি বসানো হয়েছে।", "✅ Photo set."));
+                render();
+                break;
+            }
+            case REQ_EXPORT: {
+                if (uri == null) return;
+                new Thread(() -> {
+                    boolean ok = BackupUtil.exportToUri(this, uri);
+                    handler.post(() -> toastLong(ok
+                            ? t("✅ Backup ফাইল সেভ হয়েছে।", "✅ Backup file saved.")
+                            : t("Backup সেভ করা যায়নি।", "Could not save backup.")));
+                }).start();
+                break;
+            }
+            case REQ_IMPORT: {
+                if (uri == null) return;
+                new Thread(() -> {
+                    String text = BackupUtil.readUri(this, uri);
+                    handler.post(() -> {
+                        if (text == null
+                                || BackupUtil.validateBackupJson(text) != null) {
+                            toastLong(t("এই ফাইলটা My Expense-এর Backup নয়।",
+                                    "This file is not a My Expense backup."));
+                            return;
+                        }
+                        BackupUtil.Summary s = BackupUtil.summarize(text);
+                        confirmDialog(t("Backup ফিরিয়ে আনবেন?", "Restore this backup?"),
+                                t("বর্তমান সব হিসাব বদলে Backup-এর হিসাব আসবে।\n\nখাতা: ",
+                                        "Current data will be replaced by the backup.\n\nAccounts: ")
+                                        + bnNum(String.valueOf(s.accounts))
+                                        + t("টি • হিসাব: ", " • Entries: ")
+                                        + bnNum(String.valueOf(s.txns))
+                                        + t("টি • Budget: ", " • Budgets: ")
+                                        + bnNum(String.valueOf(s.budgets))
+                                        + t("টি", ""),
+                                () -> new Thread(() -> {
+                                    boolean ok = BackupUtil.importJson(this, text);
+                                    handler.post(() -> {
+                                        toastLong(ok
+                                                ? t("✅ Backup ফিরিয়ে আনা হয়েছে।",
+                                                        "✅ Backup restored.")
+                                                : t("Backup ফিরিয়ে আনা যায়নি।",
+                                                        "Could not restore backup."));
+                                        if (ok) { stack.clear(); screen = "home"; }
+                                        render();
+                                    });
+                                }).start());
+                    });
+                }).start();
+                break;
+            }
+            case REQ_AUTO_FOLDER: {
+                if (uri == null) return;
+                boolean ok = BackupUtil.setAutoBackupFolder(this, uri);
+                toastLong(ok
+                        ? t("✅ Auto Backup Folder বসানো হয়েছে। এখন থেকে নিজে Backup হবে।",
+                                "✅ Auto Backup folder set. Backups will happen automatically.")
+                        : t("Folder বসানো যায়নি।", "Could not set folder."));
+                if (ok) reloadAutoBackup();
+                render();
+                break;
+            }
+        }
+    }
+    @Override public void onRequestPermissionsResult(int rc, String[] p, int[] g) {
+        super.onRequestPermissionsResult(rc, p, g);
+        if (rc == 8) {
+            for (int r : g)
+                if (r == PackageManager.PERMISSION_GRANTED) {
+                    toast(t("✅ Notification চালু হয়েছে।", "✅ Notifications enabled."));
+                    try { ReminderReceiver.scheduleAll(this); } catch (Exception ignored) {}
+                }
+        }
+    }
+}
