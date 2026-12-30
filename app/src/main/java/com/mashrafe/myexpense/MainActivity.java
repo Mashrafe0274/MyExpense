@@ -168,16 +168,197 @@ public class MainActivity extends Activity {
         notice.setPadding(dp(12), dp(10), dp(12), dp(10));
         return notice;
     }
+
+    /**
+     * v4.0: Premium (Gold) vs Normal (Free) features side by side in
+     * TWO equal columns — used wherever features are described (All
+     * Features page, Gold page, benefits/lock dialogs, intro, About).
+     * Theme-adaptive (Dark/Mid/Light): fills are blended from the
+     * current CARD/BG, text uses TEXT/MUTED, and the Gold column keeps
+     * a gold tint/header in every theme and accent. Text always wraps
+     * (never single-line/ellipsised), so nothing is truncated or
+     * overlapped even at xlarge text size — columns just grow taller
+     * inside their scrollable page/dialog.
+     */
+    LinearLayout featureCompareColumns(boolean compact) {
+        String[][] goldItems = compact ? new String[][]{
+            {"👛", t("সীমাহীন খাতা ও নিজের খাত", "Unlimited accounts & categories")},
+            {"💱", t("সব currency ও crypto, নিজের বানানোও", "All currencies & crypto, incl. custom")},
+            {"✔", t("Verified badge ও tick-এর ৮টি রঙ", "Verified badge & 8 tick colours")},
+            {"📄", t("PDF আর Excel/CSV রিপোর্ট", "PDF & Excel/CSV reports")},
+            {"🕌", t("যাকাত, ঈদ-রমজান বাজেট, পরিবারের হিসাব", "Zakat, Eid-Ramadan budget, family tracking")},
+            {"🧾", t("রসিদের ছবি, Voice, Auto Backup", "Receipt photo, voice, auto backup")},
+            {"🙈", t("গোপন Mode, Fingerprint, সব Widget, বাৎসরিক Analysis, সোনালি theme",
+                    "Privacy mode, fingerprint, all widgets, yearly analysis, gold theme")},
+        } : new String[][]{
+            {"⭐", t("সাধারণ (Free) সব feature-ও আছে", "Everything in Free is included too")},
+            {"✔", t("Verified badge + Gold Member পরিচয় (Profile ও Member Card-এ)",
+                    "Verified badge + Gold Member identity (Profile & Member Card)")},
+            {"🎨", t("Verified tick-এর রঙ বেছে নেওয়া — নীল, সোনালি, লালসহ ৮টি সুন্দর রঙ",
+                    "Choose your Verified tick colour — 8 beautiful colours incl. blue, gold & red")},
+            {"👛", t("সীমাহীন খাতা (Accounts)", "Unlimited accounts")},
+            {"🏷️", t("সীমাহীন নিজের খাত (Custom Categories)", "Unlimited custom categories")},
+            {"💱", t("সব currency ও crypto, নিজের বানানোও",
+                    "All currencies & crypto, including custom")},
+            {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
+            {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
+            {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
+            {"💾", t("Auto Backup Folder (নিজে থেকে Backup)", "Auto Backup folder")},
+            {"🎙️", t("Voice দিয়ে হিসাব লেখা", "Voice entry")},
+            {"🧾", t("রসিদের ছবি", "Receipt photo")},
+            {"📊", t("বাৎসরিক Analysis আর তুলনা", "Yearly analysis & comparison")},
+            {"🕌", t("যাকাত হিসাব + হিজরি Reminder", "Zakat calculator + Hijri reminder")},
+            {"🌙", t("ঈদ ও রমজান বাজেট", "Eid & Ramadan budget")},
+            {"🧩", t("Widget-এর সব ধরন (Balance-সহ)", "All widget types (incl. balance)")},
+            {"🙈", t("গোপন Mode আর Fingerprint দিয়ে খোলা",
+                    "Privacy mode & fingerprint unlock")},
+        };
+        String[][] freeItems = compact ? new String[][]{
+            {"👛", t("৫টি পর্যন্ত খাতা, ১০টি পর্যন্ত নিজের খাত",
+                    "Up to 5 accounts, 10 custom categories")},
+            {"💱", t("BDT, USD, EUR, GBP, INR, USDT, BTC, ETH — লাইভ দামসহ",
+                    "BDT, USD, EUR, GBP, INR, USDT, BTC, ETH with live prices")},
+            {"➕", t("আয়-খরচ-Transfer, Budget, বিল Reminder",
+                    "Income, expense, transfer, budget, bill reminders")},
+            {"🐷", t("সঞ্চয়ের লক্ষ্য, পাওনা-দেনা, History ও Search",
+                    "Savings goals, debts, history & search")},
+            {"📊", t("সাপ্তাহিক-মাসিক Analysis ও Calendar",
+                    "Weekly & monthly analysis and calendar")},
+            {"📄", t("ছবির রিপোর্ট কার্ড, নিজে Backup ও Encrypted Backup",
+                    "Image report card, manual & encrypted backup")},
+            {"🔐", t("Password Lock, মূল Widget, Dark/Mid/Light theme",
+                    "Password lock, basic widget, Dark/Mid/Light themes")},
+        } : new String[][]{
+            {"👛", t("৫টি পর্যন্ত খাতা (Accounts)", "Up to 5 accounts")},
+            {"🏷️", t("১০টি পর্যন্ত নিজের খাত (Custom Categories)",
+                    "Up to 10 custom categories")},
+            {"💱", t("BDT, USD, EUR, GBP, INR, USDT, BTC, ETH — লাইভ দামসহ",
+                    "BDT, USD, EUR, GBP, INR, USDT, BTC, ETH with live prices")},
+            {"➕", t("আয়-খরচ-Transfer ও Calculator keypad",
+                    "Income, expense, transfer & calculator keypad")},
+            {"🏦", t("ব্যাংক, মোবাইল ব্যাংকিং ও ডিজিটাল এক্সচেঞ্জ তালিকা (logo ও search)",
+                    "Bank, mobile banking & digital exchange lists (logos & search)")},
+            {"🎯", t("Budget, ৮০%/১০০% সতর্কতা ও দৈনিক খরচের সীমা",
+                    "Budget, 80%/100% warnings & daily spend limit")},
+            {"🧾", t("মাসিক বিল Reminder ও নিয়মিত বিল (Recurring)",
+                    "Monthly bill reminders & recurring entries")},
+            {"🐷", t("সঞ্চয়ের লক্ষ্য, streak ও badge", "Savings goals, streaks & badges")},
+            {"🤝", t("পাওনা-দেনা ও EMI হিসাব", "Debts, loans & EMI calculator")},
+            {"📊", t("সাপ্তাহিক-মাসিক Analysis ও Calendar",
+                    "Weekly & monthly analysis and calendar")},
+            {"🔍", t("Transaction History, Search ও Undo Delete",
+                    "Transaction history, search & undo delete")},
+            {"👤", t("Profile ও Member Card (Verified badge ছাড়া)",
+                    "Profile & member card (without Verified badge)")},
+            {"📄", t("ছবির রিপোর্ট কার্ড", "Image report card")},
+            {"💾", t("নিজে Export/Import ও Encrypted Backup",
+                    "Manual export/import & encrypted backup")},
+            {"🔐", t("Password Lock ও Auto-lock", "Password lock & auto-lock")},
+            {"🧩", t("মূল Widget — মাসের খরচ ও দ্রুত হিসাব যোগ",
+                    "Basic widget — month spending & quick add")},
+            {"🎨", t("Dark/Mid/Light theme, অন্য Accent রঙ, বাংলা/English",
+                    "Dark/Mid/Light themes, other accent colours, Bangla/English")},
+            {"🔔", t("Notification, App Update ও Help & Support",
+                    "Notifications, app update & help")},
+        };
+        LinearLayout columns = row();
+        columns.setGravity(Gravity.TOP);
+        columns.setContentDescription(t(
+                "Premium Gold ও সাধারণ Free feature পাশাপাশি দুই কলামে",
+                "Premium Gold and normal Free features side by side in two columns"));
+        int goldFill = blend(Color.parseColor("#D4AF37"), CARD,
+                themeDark ? 0.20f : 0.16f);
+        int goldHead = themeDark ? Color.parseColor("#E8C766")
+                : Color.parseColor("#8A6D00");
+        columns.addView(featureColumn(
+                t("👑 Premium\nGold Member", "👑 Premium\nGold Member"),
+                isGold() ? t("✔ আপনার জন্য চালু", "✔ Active for you")
+                        : t("🔒 সম্পূর্ণ ফ্রি code দিয়ে চালু",
+                            "🔒 Unlocks with a completely free code"),
+                goldItems, goldFill, Color.parseColor("#B8912A"),
+                goldHead, compact),
+                new LinearLayout.LayoutParams(0, -1, 1f));
+        gapH(columns, compact ? 7 : 9);
+        columns.addView(featureColumn(
+                t("🆓 সাধারণ\nFree", "🆓 Normal\nFree"),
+                t("✔ সবার জন্য চালু", "✔ Active for everyone"),
+                freeItems, BG, BORDER, TEXT, compact),
+                new LinearLayout.LayoutParams(0, -1, 1f));
+        return columns;
+    }
+    /** One labelled column of featureCompareColumns. */
+    LinearLayout featureColumn(String header, String subHeader,
+                               String[][] items, int fill, int border,
+                               int headerColor, boolean compact) {
+        LinearLayout column = col();
+        column.setBackground(roundBg(fill, border, 16));
+        pad(column, compact ? 8 : 10, 10, compact ? 8 : 10, 8);
+        TextView head = tv(header, compact ? 12.5f : 13.5f, true, headerColor);
+        head.setGravity(Gravity.CENTER);
+        head.setSingleLine(false);
+        head.setEllipsize(null);
+        head.setLineSpacing(0, 1.15f);
+        column.addView(head, lpW());
+        gap(column, 3);
+        TextView sub = tv(subHeader, compact ? 10.5f : 11f, true, MUTED);
+        sub.setGravity(Gravity.CENTER);
+        sub.setSingleLine(false);
+        sub.setEllipsize(null);
+        sub.setLineSpacing(0, 1.15f);
+        // Reserve the same header space in both columns so the first
+        // feature rows start level even when one sub-header wraps more.
+        sub.setMinHeight(dp(compact ? 30 : 32));
+        column.addView(sub, lpW());
+        gap(column, 8);
+        View rule = new View(this);
+        rule.setLayoutParams(lp(-1, Math.max(1, dp(1))));
+        rule.setBackgroundColor(blend(border, fill, 0.55f));
+        column.addView(rule);
+        for (int i = 0; i < items.length; i++) {
+            if (i > 0) {
+                View sep = new View(this);
+                sep.setLayoutParams(lp(-1, Math.max(1, dp(0.7f))));
+                sep.setBackgroundColor(blend(border, fill, 0.35f));
+                column.addView(sep);
+            }
+            LinearLayout line = row();
+            line.setGravity(Gravity.TOP);
+            pad(line, 0, 5, 0, 5);
+            TextView icon = tv(items[i][0], compact ? 11.5f : 12.5f,
+                    false, TEXT);
+            icon.setGravity(Gravity.CENTER_HORIZONTAL | Gravity.TOP);
+            icon.setSingleLine(true);
+            icon.setLayoutParams(lp(dp(compact ? 20 : 23), -2));
+            line.addView(icon);
+            gapH(line, 4);
+            TextView label = tv(items[i][1], compact ? 11.5f : 12.5f,
+                    false, TEXT);
+            label.setSingleLine(false);
+            label.setEllipsize(null);
+            label.setLineSpacing(0, 1.18f);
+            line.addView(label, lpWeight());
+            column.addView(line, lpW());
+        }
+        return column;
+    }
     /** Gate a Gold-only feature. Free users see lock dialog + Gold page. */
     boolean requireGold(String featureBn, String featureEn) {
         if (isGold()) return true;
-        messageDialog(t("👑 Gold Member feature", "👑 Gold Member feature"),
-                t("🔒 ", "🔒 ") + t(featureBn, featureEn)
-                        + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে নিজের Username দিয়ে Email-এ অনুরোধ পাঠান — অনুমতি পেলে শুধু আপনার Username-এর জন্য আলাদা code দেওয়া হবে।",
-                             " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username.")
-                        + "\n\n" + goldFreeNotice(),
+        LinearLayout box = col(); pad(box, 2, 2, 2, 0);
+        TextView msg = tv(t("🔒 ", "🔒 ") + t(featureBn, featureEn)
+                + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে নিজের Username দিয়ে Email-এ অনুরোধ পাঠান — অনুমতি পেলে শুধু আপনার Username-এর জন্য আলাদা code দেওয়া হবে।",
+                     " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username."),
+                13.5f, false, TEXT);
+        msg.setLineSpacing(0, 1.25f);
+        box.addView(msg, lpW());
+        gap(box, 12);
+        box.addView(featureCompareColumns(true), lpW());
+        gap(box, 12);
+        box.addView(goldFreeNoticeView(12.5f), lpW());
+        appDialog(t("👑 Gold Member feature", "👑 Gold Member feature"),
+                box,
                 t("👑 Gold Member দেখুন", "👑 See Gold Member"),
-                () -> go("gold"), t("পরে", "Later"));
+                () -> go("gold"), t("পরে", "Later"), null, null, null);
         return false;
     }
     String goldLock() { return isGold() ? "" : " 🔒👑"; }
@@ -305,37 +486,7 @@ public class MainActivity extends Activity {
         list.addView(colorCard, lpW());
         gap(list, 8);
         box.addView(sv, new LinearLayout.LayoutParams(-1, dp(420)));
-        String[][] feats = {
-            {"✔", t("Verified badge + Gold Member পরিচয় (Profile, Member Card সব জায়গায়)", "Verified badge + Gold Member identity (Profile & Member Card)")},
-            {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৫ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 5 / 10)")},
-            {"💱", t("সব currency ও crypto, নিজের বানানোও (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)", "All currencies & crypto incl. custom (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)")},
-            {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
-            {"🎨", t("Verified tick-এর রঙ বেছে নেওয়া — নীল, সোনালি, লালসহ ৮টি সুন্দর রঙ", "Choose your Verified tick colour — 8 beautiful colours incl. blue, gold & red")},
-            {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
-            {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
-            {"💾", t("Auto Backup (নিজে থেকে Backup)", "Auto Backup")},
-            {"🎙️", t("Voice দিয়ে হিসাব লেখা", "Voice entry")},
-            {"🧾", t("রসিদের ছবি", "Receipt photo")},
-            {"📊", t("বাৎসরিক Analysis আর তুলনা", "Yearly analysis & comparison")},
-            {"🕌", t("যাকাত হিসাব + হিজরি Reminder", "Zakat calculator + Hijri reminder")},
-            {"🌙", t("ঈদ ও রমজান বাজেট", "Eid & Ramadan budget")},
-            {"🧩", t("Widget-এর সব ধরন (Balance-সহ)", "All widget types (incl. balance)")},
-            {"🙈", t("গোপন Mode আর Fingerprint দিয়ে খোলা", "Privacy mode & fingerprint unlock")},
-        };
-        for (String[] f : feats) {
-            LinearLayout line = row();
-            LinearLayout.LayoutParams lp2 = lpW();
-            lp2.topMargin = dp(4); lp2.bottomMargin = dp(4);
-            line.setLayoutParams(lp2);
-            line.setBackground(roundBg(BG, BORDER, 14));
-            pad(line, 10, 8, 10, 8);
-            line.addView(goldCircle(f[0], 38));
-            gapH(line, 10);
-            line.addView(tv(f[1], 13, false, TEXT), lpWeight());
-            line.addView(tv(isGold() ? "✔" : "🔒", 13, true,
-                    isGold() ? ACCENT2 : GOLD2));
-            list.addView(line);
-        }
+        list.addView(featureCompareColumns(false), lpW());
         gap(box, 8);
         box.addView(tv(t("আগের সব হিসাব যেমন আছে তেমনই থাকবে — Gold না হলেও কোনো তথ্য মুছবে না।",
                 "All your existing data stays as it is — nothing is deleted without Gold."),
@@ -2268,7 +2419,14 @@ public class MainActivity extends Activity {
         body.setGravity(Gravity.CENTER);
         body.setLineSpacing(0, 1.25f);
         root.addView(body, lpW());
-        gap(root, 36);
+        if (page == pages.length - 1) {
+            // Gold page of the intro: Premium vs Free in two columns.
+            gap(root, 18);
+            root.addView(featureCompareColumns(true), lpW());
+            gap(root, 20);
+        } else {
+            gap(root, 36);
+        }
         LinearLayout dots = row();
         dots.setGravity(Gravity.CENTER);
         for (int i = 0; i < pages.length; i++) {
@@ -10665,6 +10823,8 @@ public class MainActivity extends Activity {
         gap(c, 10);
         c.addView(goldFreeNoticeView(12.5f), lpW());
         gap(c, 12);
+        c.addView(featureCompareColumns(true), lpW());
+        gap(c, 12);
         Button b = btn(t("👑 Gold Member দেখুন", "👑 See Gold Member"), true);
         b.setOnClickListener(v -> go("gold"));
         c.addView(b, lpW());
@@ -10727,33 +10887,14 @@ public class MainActivity extends Activity {
         addVerifiedColorPicker(colorCard);
 
         LinearLayout feats = card(root);
-        feats.addView(tv(t("👑 Gold Member-দের premium feature", "👑 Gold premium features"),
-                15.5f, true, TEXT));
-        String[][] goldFeats = {
-            {"✔", t("Verified badge + Gold Member পরিচয়", "Verified badge + Gold Member identity")},
-            {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
-            {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৫ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 5 / 10)")},
-            {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
-            {"💱", t("সব currency ও crypto, নিজের বানানোও (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)", "All currencies & crypto incl. custom (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)")},
-            {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
-            {"💾", t("Auto Backup (নিজে থেকে Backup)", "Auto Backup")},
-            {"🎙️", t("Voice দিয়ে হিসাব লেখা", "Voice entry")},
-            {"🧾", t("রসিদের ছবি", "Receipt photo")},
-            {"📊", t("বাৎসরিক Analysis আর তুলনা", "Yearly analysis & comparison")},
-            {"🕌", t("যাকাত হিসাব", "Zakat calculator")},
-            {"🌙", t("ঈদ ও রমজান বাজেট", "Eid & Ramadan budget")},
-            {"🧩", t("Widget-এর সব ধরন", "All widget types")},
-            {"🙈", t("গোপন Mode আর Fingerprint দিয়ে খোলা", "Privacy mode & fingerprint unlock")},
-        };
-        for (String[] f : goldFeats) {
-            gap(feats, 9);
-            LinearLayout line = row();
-            line.addView(goldCircle(f[0], 36));
-            gapH(line, 10);
-            line.addView(tv(f[1], 13, false, TEXT), lpWeight());
-            line.addView(tv(isGold() ? "✔" : "🔒", 13, true, isGold() ? ACCENT2 : GOLD2));
-            feats.addView(line, lpW());
-        }
+        feats.addView(tv(t("👑 Premium (Gold) বনাম 🆓 সাধারণ (Free)",
+                "👑 Premium (Gold) vs 🆓 Normal (Free)"), 15.5f, true, TEXT));
+        gap(feats, 4);
+        feats.addView(tv(t("বামে Gold Member-দের premium feature, ডানে সাধারণ (Free) feature — পাশাপাশি দুই কলামে।",
+                "Premium Gold features on the left, normal free features on the right — side by side in two columns."),
+                12, false, MUTED));
+        gap(feats, 10);
+        feats.addView(featureCompareColumns(false), lpW());
         gap(feats, 10);
         feats.addView(tv(t("আগের সব হিসাব যেমন আছে তেমনই থাকবে — Gold না হলেও কোনো তথ্য মুছবে না।",
                 "All your existing data stays as it is — nothing is deleted without Gold."),
@@ -12579,8 +12720,13 @@ public class MainActivity extends Activity {
         LinearLayout c = card(root);
         c.addView(tv(t("🌟 সব Feature", "🌟 All Features"), 17, true, TEXT));
         gap(c, 4);
-        c.addView(tv(t("যেকোনোটিতে চাপ দিলেই সেখানে যাওয়া যাবে। 👑 চিহ্ন মানে Gold Member feature।",
-                "Tap any item to go there. 👑 means a Gold Member feature."), 12, false, MUTED));
+        c.addView(tv(t("প্রথমে Premium (Gold) আর সাধারণ (Free) feature পাশাপাশি দুই কলামে দেখুন। তারপর নিচের যেকোনোটিতে চাপ দিলেই সেখানে যাওয়া যাবে। 👑 চিহ্ন মানে Gold Member feature।",
+                "First see Premium (Gold) and normal (Free) features side by side in two columns. Then tap any item below to go there. 👑 means a Gold Member feature."), 12, false, MUTED));
+        gap(c, 12);
+        c.addView(featureCompareColumns(false), lpW());
+        gap(c, 14);
+        c.addView(tv(t("👇 সব feature-এ যান", "👇 Go to a feature"),
+                15, true, TEXT));
         featureRow(c, "🔐", t("Password Lock ও Security", "Password Lock & Security"),
                 t("Password Lock চালু/বন্ধ (No lock / No password), ঠিক বেছে নেওয়া সেকেন্ডে Auto-lock, সময় না বসালে Lock নয়, 👑 Fingerprint ও গোপন Mode",
                         "Password Lock on/off (No lock / No password), auto-lock at exactly the chosen seconds, no time set = no auto-lock, 👑 fingerprint & privacy mode"), "security");
@@ -12687,24 +12833,6 @@ public class MainActivity extends Activity {
         gap(g, 8);
         g.addView(goldFreeNoticeView(12.5f), lpW());
         gap(g, 6);
-        String[][] diffs = {
-            {t("খাতা (Accounts)", "Accounts"), t("সাধারণ: ৫টি পর্যন্ত", "Free: up to 5"), t("Gold: সীমাহীন", "Gold: unlimited")},
-            {t("নিজের খাত (Custom Categories)", "Custom categories"), t("সাধারণ: ১০টি পর্যন্ত", "Free: up to 10"), t("Gold: সীমাহীন", "Gold: unlimited")},
-            {t("Currency ও Crypto", "Currencies & crypto"), t("সাধারণ: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH", "Free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH"), t("Gold: সব মুদ্রা, সব coin, Custom", "Gold: all currencies, all coins, custom")},
-            {t("Verified badge ও সোনালি সাজ", "Verified badge & gold look"), t("সাধারণ: নেই", "Free: none"), t("Gold: ✔ Verified + 👑 Gold Member + সোনালি Accent", "Gold: ✔ Verified + 👑 Gold Member + gold accent")},
-            {t("রিপোর্ট", "Reports"), t("সাধারণ: ছবির কার্ড", "Free: image card"), t("Gold: PDF + CSV/Excel-ও", "Gold: PDF + CSV/Excel too")},
-            {t("Backup", "Backup"), t("সাধারণ: নিজে Export/Import", "Free: manual export/import"), t("Gold: Auto Backup Folder-ও", "Gold: auto-backup folder too")},
-            {t("Analysis", "Analysis"), t("সাধারণ: সাপ্তাহিক ও মাসিক", "Free: weekly & monthly"), t("Gold: বাৎসরিক ও তুলনাও", "Gold: yearly & comparison too")},
-            {t("আরও premium", "More premium"), t("সাধারণ: নেই", "Free: none"),
-             t("Gold: যাকাত, ঈদ-রমজান বাজেট, পরিবারের সদস্য, রসিদের ছবি, Voice, গোপন Mode, Fingerprint, Widget-এর সব ধরন",
-               "Gold: zakat, Eid-Ramadan budget, family members, receipt photos, voice, privacy mode, fingerprint, all widget types")},
-        };
-        for (String[] d : diffs) {
-            gap(g, 8);
-            g.addView(tv(d[0], 13.5f, true, TEXT));
-            g.addView(tv(d[1], 12, false, MUTED));
-            g.addView(tv(d[2], 12, true, GOLD2));
-        }
         gap(g, 12);
         Button goldBtn = btn(isGold()
                 ? t("👑 আপনি Gold Member ✔", "👑 You are a Gold Member ✔")
@@ -12818,6 +12946,13 @@ public class MainActivity extends Activity {
         c.addView(tv(t("প্রতিদিনের আয়-খরচের হিসাব, Budget, বিলের Reminder, সঞ্চয়ের লক্ষ্য, পাওনা-দেনা, লাইভ মুদ্রার দাম আর যাকাত হিসাব — সব এক অ্যাপে, সম্পূর্ণ অফলাইনে, Password দিয়ে সুরক্ষিত। কিছুই আগে থেকে বসানো নেই; সব হিসাব আপনার নিজের।",
                 "Daily income & expense tracking, budgets, bill reminders, savings goals, debts, live currency prices and zakat — all in one app, fully offline, password protected. Nothing is pre-filled; every number is yours."),
                 13, false, TEXT));
+        gap(c, 12);
+        TextView compareHead = tv(t("👑 Premium (Gold) বনাম 🆓 সাধারণ (Free)",
+                "👑 Premium (Gold) vs 🆓 Normal (Free)"), 14, true, TEXT);
+        compareHead.setGravity(Gravity.CENTER);
+        c.addView(compareHead, lpW());
+        gap(c, 8);
+        c.addView(featureCompareColumns(true), lpW());
         gap(c, 12);
         Button feat = btn(t("🌟 সব Feature দেখুন", "🌟 See All Features"), true);
         feat.setOnClickListener(v -> go("features"));
