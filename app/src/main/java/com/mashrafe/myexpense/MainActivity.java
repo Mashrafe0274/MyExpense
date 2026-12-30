@@ -137,6 +137,21 @@ public class MainActivity extends Activity {
 
     SharedPreferences sp() { return Prefs.sp(this); }
     boolean bn() { return Prefs.bn(this); }
+    boolean isGold() { return Gold.isGold(this); }
+    /** Gate a Gold-only feature. Free users see lock dialog + Gold page. */
+    boolean requireGold(String featureBn, String featureEn) {
+        if (isGold()) return true;
+        new AlertDialog.Builder(this, dialogStyle())
+                .setTitle(t("👑 Gold Member feature", "👑 Gold Member feature"))
+                .setMessage(t("🔒 ", "🔒 ") + t(featureBn, featureEn)
+                        + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে Email-এ অনুরোধ পাঠান — অনুমতি পেলে আপনার Email-এর জন্য আলাদা code দেওয়া হবে।",
+                             " is for Verified Gold Members only. Request by email — if approved you get a code made only for your email."))
+                .setPositiveButton(t("👑 Gold Member দেখুন", "👑 See Gold Member"),
+                        (d, w) -> go("gold"))
+                .setNegativeButton(t("পরে", "Later"), null).show();
+        return false;
+    }
+    String goldLock() { return isGold() ? "" : " 🔒👑"; }
     String t(String bn, String en) { return bn() ? bn : en; }
     Db db() { return Db.get(this); }
     int dp(float v) {
@@ -1152,6 +1167,7 @@ public class MainActivity extends Activity {
             case "profile": screenProfile(content); break;
             case "security": screenSecurity(content); break;
             case "help": screenHelp(content); break;
+            case "gold": screenGold(content); break;
             case "search": screenSearch(content); break;
             case "features": screenFeatures(content); break;
             case "privacy": screenPrivacy(content); break;
@@ -1256,6 +1272,7 @@ public class MainActivity extends Activity {
             case "profile": return "Profile";
             case "security": return t("Security (সুরক্ষা)", "Security");
             case "help": return t("Help & Support", "Help & Support");
+            case "gold": return t("👑 Gold Member", "👑 Gold Member");
             case "search": return t("খুঁজুন", "Search");
             case "features": return t("সব Feature", "All Features");
             case "privacy": return "Privacy Policy";
@@ -1286,6 +1303,7 @@ public class MainActivity extends Activity {
             case "profile": return t("নাম, ছবি আর নিজের তথ্য", "Name, photo & your info");
             case "security": return t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy");
             case "help": return t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us");
+            case "gold": return t("Verified badge আর premium feature", "Verified badge & premium features");
             case "savings": return t("লক্ষ্য, streak, graph আর জরুরি তহবিল", "Goal, streak, graph & emergency fund");
             case "search": return t("হিসাব, খাত, পেজ খুঁজুন", "Search entries, categories, screens");
             case "features": return t("এই অ্যাপে কী কী আছে", "Everything this app can do");
@@ -1389,6 +1407,7 @@ public class MainActivity extends Activity {
             {"🛡️", t("Permissions", "Permissions"), t("কী কী অনুমতি লাগে", "What permissions are used"), "privacy"},
             {"🛡️", "Security", t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy"), "security"},
             {"❓", "Help & Support", t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us"), "help"},
+            {"👑", "Gold Member", t("Verified badge আর premium feature", "Verified badge & premium features"), "gold"},
             {"🔒", t("এখনই Lock করুন", "Lock now"), t("Password দিয়ে বন্ধ করুন", "Lock with password"), "lock"},
         };
         for (String[] it : items) {
@@ -2236,7 +2255,7 @@ public class MainActivity extends Activity {
         dispMid.addView(evalView);
         dispRow.addView(dispMid, lpWeight());
         Button voice = btn(t("🎙️ বলুন", "🎙️ Voice"), false);
-        voice.setOnClickListener(v -> startVoiceEntry());
+        voice.setOnClickListener(v -> { if (requireGold("Voice দিয়ে হিসাব লেখা","Voice entry")) startVoiceEntry(); });
         dispRow.addView(voice);
         calc.addView(dispRow, lpW());
         gap(calc, 10);
@@ -2415,6 +2434,13 @@ public class MainActivity extends Activity {
         EditText memberEt = input(t("যেমন: মা, বাবা, নিজে", "e.g. Mother, Father, Myself"),
                 fMember, false);
         memberEt.addTextChangedListener(simpleWatcher(s -> fMember = s));
+        if (!isGold()) {
+            memberEt.setEnabled(false);
+            memberEt.setHint(t("🔒👑 পরিবারের সদস্য — Gold Member feature",
+                    "🔒👑 Family member — Gold Member feature"));
+            memberEt.setOnClickListener(v -> requireGold(
+                    "পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking"));
+        }
         fc.addView(memberEt, lpW());
         gap(fc, 12);
         fieldLabel(fc, t("রসিদের ছবি (Receipt) — ইচ্ছা হলে", "Receipt photo (optional)"));
@@ -2422,7 +2448,7 @@ public class MainActivity extends Activity {
         Button recBtn = btn(fReceipt.isEmpty()
                 ? t("🧾 রসিদের ছবি দিন", "🧾 Add receipt photo")
                 : t("🧾 রসিদ বদলান", "🧾 Change receipt"), false);
-        recBtn.setOnClickListener(v -> pickReceiptPhoto());
+        recBtn.setOnClickListener(v -> { if (requireGold("রসিদের ছবি","Receipt photo")) pickReceiptPhoto(); });
         recRow.addView(recBtn, lpWeight());
         if (!fReceipt.isEmpty()) {
             gapH(recRow, 8);
@@ -2919,6 +2945,11 @@ public class MainActivity extends Activity {
         }
     }
     void accountDialog(Db.Account existing) {
+        if (existing == null && !isGold() && db().listAccounts().size() >= 3) {
+            requireGold("সীমাহীন খাতা (সাধারণদের ৩টি পর্যন্ত)",
+                    "Unlimited accounts (free: up to 3)");
+            return;
+        }
         LinearLayout box = col(); pad(box, 20, 10, 20, 0);
         fieldLabel(box, t("খাতার নাম", "Account name"));
         EditText nameEt = input(t("যেমন: নগদ, বিকাশ, ব্যাংক", "e.g. Cash, bKash, Bank"),
@@ -3068,6 +3099,12 @@ public class MainActivity extends Activity {
         root.addView(addBtn, lpW());
     }
     void categoryDialog(Db.Category existing, String type) {
+        if (existing == null && !isGold()
+                && sp().getInt("custom_cat_count", 0) >= 10) {
+            requireGold("সীমাহীন নিজের খাত (সাধারণদের ১০টি পর্যন্ত)",
+                    "Unlimited custom categories (free: up to 10)");
+            return;
+        }
         LinearLayout box = col(); pad(box, 20, 10, 20, 0);
         ScrollView sv = new ScrollView(this);
         sv.addView(box);
@@ -3176,7 +3213,10 @@ public class MainActivity extends Activity {
                     cat.icon = iconSel[0];
                     cat.type = typeSel[0];
                     cat.color = colorSel[0];
-                    if (existing == null) db().addCategory(cat); else db().updateCategory(cat);
+                    if (existing == null) { db().addCategory(cat);
+                        sp().edit().putInt("custom_cat_count",
+                                sp().getInt("custom_cat_count", 0) + 1).apply();
+                    } else db().updateCategory(cat);
                     catTab = typeSel[0];
                     toast(t("✅ খাত Save হয়েছে।", "✅ Category saved."));
                     render();
@@ -4133,6 +4173,7 @@ public class MainActivity extends Activity {
 
     // ---------- ANALYSIS ----------
     void screenAnalysis(LinearLayout root) {
+        if (analysisTab.equals("year") && !isGold()) analysisTab = "month";
         String month = thisMonth();
         LinearLayout tabs = row();
         String[][] tabDef = {
@@ -4142,7 +4183,11 @@ public class MainActivity extends Activity {
         for (String[] td : tabDef) {
             Button b = btn(td[1], td[0].equals(analysisTab));
             final String tab = td[0];
-            b.setOnClickListener(v -> { analysisTab = tab; render(); });
+            b.setOnClickListener(v -> {
+                if (tab.equals("year") && !requireGold(
+                        "বাৎসরিক Analysis আর তুলনা", "Yearly analysis & comparison")) return;
+                analysisTab = tab; render();
+            });
             tabs.addView(b, lpWeight());
             if (!td[0].equals("year")) gapH(tabs, 7);
         }
@@ -4470,6 +4515,8 @@ public class MainActivity extends Activity {
 
     // ---------- ZAKAT ----------
     void screenZakat(LinearLayout root) {
+        if (!isGold()) { goldLockedCard(root,
+                t("যাকাত হিসাব", "Zakat calculator")); return; }
         LinearLayout head = card(root);
         head.addView(tv(t("🕌 যাকাত হিসাব", "🕌 Zakat Calculator"), 17, true, TEXT));
         gap(head, 5);
@@ -4605,16 +4652,16 @@ public class MainActivity extends Activity {
         LinearLayout share = card(root);
         share.addView(tv(t("📤 শেয়ার করুন", "📤 Share"), 15, true, TEXT));
         gap(share, 10);
-        Button csvBtn = btn(t("📊 CSV ফাইল শেয়ার করুন", "📊 Share CSV file"), true);
-        csvBtn.setOnClickListener(v -> shareReportCsv());
+        Button csvBtn = btn(t("📊 CSV ফাইল শেয়ার করুন", "📊 Share CSV file") + goldLock(), true);
+        csvBtn.setOnClickListener(v -> { if (requireGold("Excel/CSV বিস্তারিত রিপোর্ট","Detailed Excel/CSV reports")) shareReportCsv(); });
         share.addView(csvBtn, lpW());
         gap(share, 9);
         Button imgBtn = btn(t("🖼️ ছবির কার্ড শেয়ার করুন", "🖼️ Share image card"), false);
         imgBtn.setOnClickListener(v -> shareReportImage());
         share.addView(imgBtn, lpW());
         gap(share, 9);
-        Button pdfBtn = btn(t("📕 PDF রিপোর্ট শেয়ার করুন", "📕 Share PDF report"), false);
-        pdfBtn.setOnClickListener(v -> shareReportPdf());
+        Button pdfBtn = btn(t("📕 PDF রিপোর্ট শেয়ার করুন", "📕 Share PDF report") + goldLock(), false);
+        pdfBtn.setOnClickListener(v -> { if (requireGold("PDF বিস্তারিত রিপোর্ট","Detailed PDF reports")) shareReportPdf(); });
         share.addView(pdfBtn, lpW());
         gap(share, 8);
         share.addView(tv(t("CSV Excel/Google Sheets-এ খুলবে, ছবি আর PDF যেকোনো জায়গায় পাঠানো যাবে।",
@@ -5162,6 +5209,11 @@ public class MainActivity extends Activity {
                         12.5f, true, ACCENT2));
                 if (!added) {
                     line.setOnClickListener(v -> {
+                        if (!isGold() && !Gold.freeCurrency(cur.symbol)) {
+                            requireGold("সব currency/crypto (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)",
+                                    "All currencies/crypto (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)");
+                            return;
+                        }
                         if (CurrencyRates.add(this, cur.symbol, cur.name,
                                 cur.type, cur.cgId)) {
                             toast(t("✅ ", "✅ ") + cur.symbol
@@ -5181,6 +5233,7 @@ public class MainActivity extends Activity {
         dlg.show();
     }
     void customCurrencyDialog() {
+        if (!requireGold("নিজের বানানো currency/crypto", "Custom currencies/crypto")) return;
         LinearLayout box = col(); pad(box, 20, 10, 20, 0);
         fieldLabel(box, t("মুদ্রার Symbol (যেমন: SOL, USD)", "Symbol (e.g. SOL, USD)"));
         EditText symEt = input("SOL", "", false);
@@ -5367,8 +5420,22 @@ public class MainActivity extends Activity {
         hr.addView(avatarView(72));
         gapH(hr, 14);
         LinearLayout mid = col();
-        mid.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
+        LinearLayout nameRow = row();
+        nameRow.addView(tv(Prefs.isNameSet(this) ? Prefs.name(this)
                 : t("নাম বসান", "Add your name"), 20, true, TEXT));
+        if (isGold()) {
+            gapH(nameRow, 6);
+            nameRow.addView(tv("✔", 15, true,
+                    Color.parseColor(themeDark ? "#38BDF8" : "#0284C7")));
+        }
+        mid.addView(nameRow, lpW());
+        if (isGold()) {
+            gap(mid, 4);
+            TextView goldBadge = tv("👑 Gold Member  •  Verified ✔", 11.5f, true, GOLD2);
+            goldBadge.setBackground(roundBg(iconBg(), GOLD, 999));
+            pad(goldBadge, 10, 4, 10, 4);
+            mid.addView(goldBadge);
+        }
         if (!email.isEmpty()) mid.addView(tv("✉️ " + email, 12, false, MUTED));
         if (!phone.isEmpty()) mid.addView(tv("☎️ " + phone, 12, false, MUTED));
         mid.addView(tv(t("এ মাসে খরচ ", "Spent this month ")
@@ -5573,9 +5640,175 @@ public class MainActivity extends Activity {
                 t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us"),
                 "", () -> go("help"));
         divider(menu);
+        profileMenuRow(menu, "👑", "Gold Member",
+                isGold() ? t("Verified ✔ — সব premium feature চালু", "Verified ✔ — all premium features on")
+                        : t("Verified badge আর premium feature", "Verified badge & premium features"),
+                isGold() ? "✔" : "🔒", () -> go("gold"));
+        divider(menu);
         profileMenuRow(menu, "⚙️", "Settings",
                 t("ভাষা, থিম, Backup ও Update", "Language, theme, backup & update"),
                 "", () -> goRoot("settings"));
+    }
+
+
+    // ---------- GOLD MEMBER ----------
+    void goldLockedCard(LinearLayout root, String feature) {
+        LinearLayout c = card(root);
+        c.setBackground(cardBg(22));
+        c.addView(tv("👑 " + feature, 17, true, GOLD2));
+        gap(c, 6);
+        c.addView(tv(t("🔒 এই feature শুধু Verified Gold Member-দের জন্য।",
+                "🔒 This feature is for Verified Gold Members only."),
+                13, false, MUTED));
+        gap(c, 12);
+        Button b = btn(t("👑 Gold Member দেখুন", "👑 See Gold Member"), true);
+        b.setOnClickListener(v -> go("gold"));
+        c.addView(b, lpW());
+    }
+
+    void screenGold(LinearLayout root) {
+        LinearLayout head = card(root);
+        head.setBackground(cardBg(22));
+        head.addView(tv("👑 Gold Member", 20, true, GOLD2));
+        gap(head, 5);
+        if (isGold()) {
+            head.addView(tv(t("✔ Verified — আপনি Gold Member! আলহামদুলিল্লাহ। সব premium feature চালু আছে।",
+                    "✔ Verified — you are a Gold Member! All premium features are on."),
+                    13.5f, true, ACCENT2));
+            gap(head, 5);
+            head.addView(tv("✉️ " + Gold.goldEmail(this), 12.5f, false, MUTED));
+        } else {
+            head.addView(tv(t("Verified ✔ badge আর সব premium feature পেতে Email-এ অনুরোধ পাঠান। অনুমতি পেলে শুধু আপনার Email-এর জন্য আলাদা code দেওয়া হবে — অন্য কারো code আপনার কাজে লাগবে না, আপনার code-ও অন্য কারো কাজে লাগবে না।",
+                    "Request by email to get the Verified ✔ badge and all premium features. If approved, you receive a code made only for your email — nobody else's code works for you, and yours works for nobody else."),
+                    13, false, MUTED));
+        }
+
+        LinearLayout feats = card(root);
+        feats.addView(tv(t("👑 Gold Member-দের premium feature", "👑 Gold premium features"),
+                15.5f, true, TEXT));
+        String[][] goldFeats = {
+            {"✔", t("Verified badge + Gold Member পরিচয়", "Verified badge + Gold Member identity")},
+            {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
+            {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৩ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 3 / 10)")},
+            {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
+            {"💱", t("সব currency ও crypto, নিজের বানানোও (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)", "All currencies & crypto incl. custom (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)")},
+            {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
+            {"💾", t("Auto Backup (নিজে থেকে Backup)", "Auto Backup")},
+            {"🎙️", t("Voice দিয়ে হিসাব লেখা", "Voice entry")},
+            {"🧾", t("রসিদের ছবি", "Receipt photo")},
+            {"📊", t("বাৎসরিক Analysis আর তুলনা", "Yearly analysis & comparison")},
+            {"🕌", t("যাকাত হিসাব", "Zakat calculator")},
+            {"🌙", t("ঈদ ও রমজান বাজেট", "Eid & Ramadan budget")},
+            {"🧩", t("Widget-এর সব ধরন", "All widget types")},
+            {"🙈", t("গোপন Mode আর Fingerprint দিয়ে খোলা", "Privacy mode & fingerprint unlock")},
+        };
+        for (String[] f : goldFeats) {
+            gap(feats, 9);
+            LinearLayout line = row();
+            line.addView(goldCircle(f[0], 36));
+            gapH(line, 10);
+            line.addView(tv(f[1], 13, false, TEXT), lpWeight());
+            line.addView(tv(isGold() ? "✔" : "🔒", 13, true, isGold() ? ACCENT2 : GOLD2));
+            feats.addView(line, lpW());
+        }
+        gap(feats, 10);
+        feats.addView(tv(t("আগের সব হিসাব যেমন আছে তেমনই থাকবে — Gold না হলেও কোনো তথ্য মুছবে না।",
+                "All your existing data stays as it is — nothing is deleted without Gold."),
+                12, false, MUTED));
+
+        if (!isGold()) {
+            LinearLayout req = card(root);
+            req.addView(tv(t("✉️ ১) অনুরোধ পাঠান", "✉️ 1) Send a request"), 15.5f, true, TEXT));
+            gap(req, 6);
+            req.addView(tv(t("নিচের বোতামে আপনার নাম আর Email সহ অনুরোধ যাবে। অনুমতি পেলে সেই Email-এই code পাঠানো হবে।",
+                    "The button below sends your name and email. If approved, the code is sent to that email."),
+                    12.5f, false, MUTED));
+            gap(req, 10);
+            fieldLabel(req, t("আপনার নাম", "Your name"));
+            EditText nameEt = input(t("নাম লিখুন", "Your name"), Prefs.name(this), false);
+            req.addView(nameEt, lpW());
+            gap(req, 10);
+            fieldLabel(req, "Email");
+            EditText emailEt = input("you@example.com",
+                    sp().getString("profile_email", ""), false);
+            emailEt.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+            req.addView(emailEt, lpW());
+            gap(req, 12);
+            Button send = btn(t("✉️ Email-এ অনুরোধ পাঠান", "✉️ Request by Email"), true);
+            send.setOnClickListener(v -> {
+                String em = Gold.normalizeEmail(emailEt.getText().toString());
+                String nm = nameEt.getText().toString().trim();
+                if (!em.contains("@")) {
+                    toast(t("আগে ঠিক Email লিখুন।", "Enter a valid email first."));
+                    return;
+                }
+                sp().edit().putString("profile_email", em).apply();
+                Intent i = new Intent(Intent.ACTION_SENDTO,
+                        Uri.parse("mailto:whyitworks.science@gmail.com"));
+                i.putExtra(Intent.EXTRA_SUBJECT,
+                        "My Expense — Gold Member Request");
+                i.putExtra(Intent.EXTRA_TEXT,
+                        "Assalamu Alaikum,\n\nI want to become a Verified Gold Member of My Expense.\n"
+                        + "Name: " + nm + "\nEmail: " + em
+                        + "\n\nPlease send my activation code to this email.");
+                externalIntent = true;
+                try { startActivity(i); }
+                catch (Exception e) {
+                    externalIntent = false;
+                    toastLong(t("Email app পাওয়া যায়নি। whyitworks.science@gmail.com-এ নিজে Email পাঠান।",
+                            "No email app found. Email whyitworks.science@gmail.com yourself."));
+                }
+            });
+            req.addView(send, lpW());
+
+            LinearLayout act = card(root);
+            act.addView(tv(t("🔑 ২) Code পেলে এখানে বসান", "🔑 2) Enter your code"),
+                    15.5f, true, TEXT));
+            gap(act, 6);
+            act.addView(tv(t("Code শুধু যে Email-এর জন্য দেওয়া, সেই Email দিয়েই কাজ করবে। ভুল code-এ কিছুই চালু হবে না।",
+                    "The code works only with the email it was made for. A wrong code activates nothing."),
+                    12.5f, false, MUTED));
+            gap(act, 10);
+            fieldLabel(act, "Email");
+            EditText actEmail = input("you@example.com",
+                    sp().getString("profile_email", ""), false);
+            actEmail.setInputType(InputType.TYPE_CLASS_TEXT
+                    | InputType.TYPE_TEXT_VARIATION_EMAIL_ADDRESS);
+            act.addView(actEmail, lpW());
+            gap(act, 10);
+            fieldLabel(act, t("Activation Code", "Activation Code"));
+            EditText codeEt = input("XXXX-XXXX-XXXX", "", false);
+            act.addView(codeEt, lpW());
+            gap(act, 12);
+            Button activate = btn(t("👑 Gold Member চালু করুন", "👑 Activate Gold Member"), true);
+            activate.setOnClickListener(v -> {
+                if (Gold.activate(this, actEmail.getText().toString(),
+                        codeEt.getText().toString())) {
+                    sp().edit().putString("profile_email",
+                            Gold.normalizeEmail(actEmail.getText().toString())).apply();
+                    toastLong(t("🎉 আলহামদুলিল্লাহ! Verified Gold Member চালু হয়েছে।",
+                            "🎉 Verified Gold Member activated!"));
+                    render();
+                } else {
+                    toastLong(t("❌ Code মেলেনি। Email আর Code ঠিকমতো বসান — code শুধু নিজের Email-এর জন্যই কাজ করে।",
+                            "❌ Code does not match. Check email and code — a code works only for its own email."));
+                }
+            });
+            act.addView(activate, lpW());
+        } else {
+            LinearLayout act = card(root);
+            Button off = btn(t("Gold Member বন্ধ করুন", "Deactivate Gold Member"), false);
+            off.setOnClickListener(v -> new AlertDialog.Builder(this, dialogStyle())
+                    .setTitle(t("Gold Member বন্ধ করবেন?", "Deactivate Gold Member?"))
+                    .setMessage(t("Badge আর premium feature বন্ধ হয়ে যাবে। হিসাবের তথ্য মুছবে না, code দিয়ে আবার চালু করা যাবে।",
+                            "Badge and premium features turn off. Your data is not deleted; the code can reactivate."))
+                    .setPositiveButton(t("বন্ধ করুন", "Deactivate"), (d, w) -> {
+                        Gold.deactivate(this); render();
+                    })
+                    .setNegativeButton(t("বাতিল", "Cancel"), null).show());
+            act.addView(off, lpW());
+        }
     }
 
     // ---------- SECURITY ----------
@@ -5597,6 +5830,7 @@ public class MainActivity extends Activity {
                                 "Fingerprint works alongside your password"),
                 sp().getBoolean("fingerprint_on", false), () -> {
                     boolean on = !sp().getBoolean("fingerprint_on", false);
+                    if (on && !requireGold("Fingerprint দিয়ে খোলা", "Fingerprint unlock")) return;
                     sp().edit().putBoolean("fingerprint_on", on).apply();
                     if (on) toast(t("✅ Fingerprint চালু। পরেরবার খুললে চাইবে।",
                             "✅ Fingerprint on. It will be offered next open."));
@@ -5626,6 +5860,7 @@ public class MainActivity extends Activity {
                         "Balances hidden as ••••, tap to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
+                    if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
                     sp().edit().putBoolean("privacy_mode", on).apply();
                     balanceRevealed = false;
                     render();
@@ -5837,21 +6072,27 @@ public class MainActivity extends Activity {
         gap(plan, 8);
         LinearLayout er = row();
         Button eidBtn = btn(t("🌙 ঈদ বাজেট", "🌙 Eid budget"), false);
-        eidBtn.setOnClickListener(v -> inputDialog(t("ঈদের বাজেট কত টাকা?", "Eid budget (BDT)?"),
+        eidBtn.setOnClickListener(v -> {
+            if (!requireGold("ঈদ বাজেট", "Eid budget")) return;
+            inputDialog(t("ঈদের বাজেট কত টাকা?", "Eid budget (BDT)?"),
                 eidBudget > 0 ? trimNum(eidBudget) : "", true, val -> {
                     sp().edit().putFloat("eid_budget", (float) Math.max(0, parseD(val))).apply();
                     render();
-                }));
+                });
+        });
         er.addView(eidBtn, lpWeight());
         gapH(er, 8);
         Button ramBtn = btn(t("🌙 রমজান বাজেট", "🌙 Ramadan budget"), false);
-        ramBtn.setOnClickListener(v -> inputDialog(
+        ramBtn.setOnClickListener(v -> {
+            if (!requireGold("রমজান বাজেট", "Ramadan budget")) return;
+            inputDialog(
                 t("রমজানের বাজেট কত টাকা?", "Ramadan budget (BDT)?"),
                 ramadanBudget > 0 ? trimNum(ramadanBudget) : "", true, val -> {
                     sp().edit().putFloat("ramadan_budget",
                             (float) Math.max(0, parseD(val))).apply();
                     render();
-                }));
+                });
+        });
         er.addView(ramBtn, lpWeight());
         plan.addView(er, lpW());
 
@@ -5933,6 +6174,7 @@ public class MainActivity extends Activity {
             {"⚙️ Settings সেটিংস backup theme ভাষা", "settings"},
             {"🌟 Features ফিচার", "features"}, {"📄 Privacy Policy গোপনীয়তা", "privacy"},
             {"👨‍💻 Developer Info", "developer"}, {"ℹ️ About", "about"},
+            {"👑 Gold Member verified premium", "gold"},
         };
         List<String[]> screenHits = new ArrayList<>();
         for (String[] s : screens)
@@ -6109,6 +6351,7 @@ public class MainActivity extends Activity {
                                 "Fingerprint works alongside your password"),
                 sp().getBoolean("fingerprint_on", false), () -> {
                     boolean on = !sp().getBoolean("fingerprint_on", false);
+                    if (on && !requireGold("Fingerprint দিয়ে খোলা", "Fingerprint unlock")) return;
                     sp().edit().putBoolean("fingerprint_on", on).apply();
                     if (on) toast(t("✅ Fingerprint চালু। পরেরবার খুললে চাইবে।",
                             "✅ Fingerprint on. It will be offered next open."));
@@ -6186,6 +6429,11 @@ public class MainActivity extends Activity {
                 accentLabels[accSelF],
                 () -> showPicker(t("Accent Color বেছে নিন", "Choose accent colour"),
                         accentLabels, accSelF, idx -> {
+                            if (accentKeys[idx].equals("gold") && !isGold()
+                                    && !Prefs.accent(this).equals("gold")) {
+                                requireGold("সোনালি theme/icon রঙ", "Gold theme/icon accents");
+                                return;
+                            }
                             Prefs.setAccent(this, accentKeys[idx]);
                             uiCacheKey = "";
                             render();
@@ -6235,6 +6483,7 @@ public class MainActivity extends Activity {
                         "Balances show as ••••; tap in Profile to reveal"),
                 sp().getBoolean("privacy_mode", false), () -> {
                     boolean on = !sp().getBoolean("privacy_mode", false);
+                    if (on && !requireGold("গোপন Mode", "Privacy mode")) return;
                     sp().edit().putBoolean("privacy_mode", on).apply();
                     balanceRevealed = false;
                     render();
@@ -6258,6 +6507,8 @@ public class MainActivity extends Activity {
                 widgetLabels[wSelF],
                 () -> showPicker(t("Widget-এর ধরন", "Widget type"), widgetLabels, wSelF,
                         idx -> {
+                            if (!widgetKeys[idx].equals("expense")
+                                    && !requireGold("Widget-এর সব ধরন", "All widget types")) return;
                             sp().edit().putString("widget_type", widgetKeys[idx]).apply();
                             try { ExpenseWidget.updateAll(this); } catch (Exception ignored) {}
                             render();
@@ -6485,6 +6736,7 @@ public class MainActivity extends Activity {
         }
     }
     void pickAutoBackupFolder() {
+        if (!requireGold("Auto Backup", "Auto Backup")) return;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
