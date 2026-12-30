@@ -31,8 +31,6 @@ package com.mashrafe.myexpense;
 
 import android.Manifest;
 import android.app.Activity;
-import android.app.AlertDialog;
-import android.app.DatePickerDialog;
 import android.app.Dialog;
 import android.content.Intent;
 import android.content.SharedPreferences;
@@ -42,6 +40,7 @@ import android.graphics.BitmapFactory;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.Paint;
+import android.graphics.Rect;
 import android.graphics.RectF;
 import android.graphics.Typeface;
 import android.graphics.drawable.Drawable;
@@ -56,6 +55,9 @@ import android.os.Looper;
 import android.provider.Settings;
 import android.speech.RecognizerIntent;
 import android.text.InputType;
+import android.text.SpannableString;
+import android.text.Spanned;
+import android.text.style.ImageSpan;
 import android.view.Gravity;
 import android.view.MotionEvent;
 import android.view.View;
@@ -121,7 +123,7 @@ public class MainActivity extends Activity {
     boolean wentBackground = false;
     String updateDismissedVersion = ""; // Later: show again next open
     boolean externalIntent = false;
-    boolean profileEditing = false, balanceRevealed = false;
+    boolean balanceRevealed = false;
     String pendingBackupPassword = ""; // memory only, never saved
     View undoBar = null;
     Runnable undoDismiss = null;
@@ -147,14 +149,12 @@ public class MainActivity extends Activity {
     /** Gate a Gold-only feature. Free users see lock dialog + Gold page. */
     boolean requireGold(String featureBn, String featureEn) {
         if (isGold()) return true;
-        new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("👑 Gold Member feature", "👑 Gold Member feature"))
-                .setMessage(t("🔒 ", "🔒 ") + t(featureBn, featureEn)
+        messageDialog(t("👑 Gold Member feature", "👑 Gold Member feature"),
+                t("🔒 ", "🔒 ") + t(featureBn, featureEn)
                         + t(" শুধু Verified Gold Member-দের জন্য। Gold পেতে নিজের Username দিয়ে Email-এ অনুরোধ পাঠান — অনুমতি পেলে শুধু আপনার Username-এর জন্য আলাদা code দেওয়া হবে।",
-                             " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username."))
-                .setPositiveButton(t("👑 Gold Member দেখুন", "👑 See Gold Member"),
-                        (d, w) -> go("gold"))
-                .setNegativeButton(t("পরে", "Later"), null).show();
+                             " is for Verified Gold Members only. Request by email with your username — if approved you get a code made only for your username."),
+                t("👑 Gold Member দেখুন", "👑 See Gold Member"),
+                () -> go("gold"), t("পরে", "Later"));
         return false;
     }
     String goldLock() { return isGold() ? "" : " 🔒👑"; }
@@ -493,6 +493,190 @@ public class MainActivity extends Activity {
         parent.addView(tv(label, 13, true, MUTED));
         gap(parent, 4);
     }
+
+    // ---------- app-style dialogs (v2.9) ----------
+    // EVERY dialog/picker in the app uses this: rounded gradient
+    // card, gold border, icon header, themed buttons — never a
+    // plain system AlertDialog / DatePickerDialog.
+    class AppDialog extends Dialog {
+        Button positiveButton, negativeButton, neutralButton;
+        AppDialog() { super(MainActivity.this, dialogStyle()); }
+    }
+    class MaxHeightScrollView extends ScrollView {
+        final int maxH;
+        MaxHeightScrollView(int maxH) { super(MainActivity.this); this.maxH = maxH; }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int capped = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+            super.onMeasure(wSpec, capped);
+        }
+    }
+    class MaxHeightFrameLayout extends FrameLayout {
+        final int maxH;
+        MaxHeightFrameLayout(int maxH) { super(MainActivity.this); this.maxH = maxH; }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int capped = MeasureSpec.makeMeasureSpec(maxH, MeasureSpec.AT_MOST);
+            super.onMeasure(wSpec, capped);
+        }
+    }
+    String[] splitLeadingIcon(String text, String fallbackIcon) {
+        String tx = text == null ? "" : text.trim();
+        int sp = tx.indexOf(' ');
+        if (sp > 0 && sp <= 6) {
+            String head = tx.substring(0, sp);
+            int cp = head.codePointAt(0);
+            if (cp >= 0x2190 || cp == 0x2B50 || cp == 0x2764)
+                return new String[]{head, tx.substring(sp + 1).trim()};
+        }
+        return new String[]{fallbackIcon, tx};
+    }
+    Button dangerBtn(String label) {
+        Button b = btn(label, false);
+        b.setTextColor(RED);
+        b.setBackground(roundBg(iconBg(), RED, 14));
+        return b;
+    }
+    AppDialog appDialog(String title, View content,
+                        String posLabel, Runnable posAction,
+                        String negLabel, Runnable negAction,
+                        String neuLabel, Runnable neuAction) {
+        AppDialog dlg = new AppDialog();
+        LinearLayout cardBox = col();
+        GradientDrawable bg = themeDark
+                ? gradBg(Color.parseColor("#0B3D26"),
+                        Color.parseColor("#041F13"), GOLD, 26)
+                : gradBg(Color.parseColor("#FFFFFF"),
+                        Color.parseColor("#FFF6DC"), GOLD, 26);
+        bg.setStroke(dp(1.6f), GOLD);
+        cardBox.setBackground(bg);
+        cardBox.setElevation(dp(10));
+        pad(cardBox, 18, 16, 18, 16);
+        // header: gold icon circle + title + close
+        String[] parts = splitLeadingIcon(title, "✨");
+        LinearLayout head = row();
+        head.addView(goldCircle(parts[0], 44));
+        gapH(head, 11);
+        TextView titleTv = tv(parts[1], 17.5f, true, TEXT);
+        head.addView(titleTv, lpWeight());
+        TextView close = tv("✕", 15, true, MUTED);
+        close.setGravity(Gravity.CENTER);
+        close.setLayoutParams(lp(dp(34), dp(34)));
+        close.setBackground(roundBg(iconBg(), BORDER, 999));
+        close.setContentDescription(t("বন্ধ করুন", "Close"));
+        close.setOnClickListener(v -> dlg.dismiss());
+        head.addView(close);
+        cardBox.addView(head, lpW());
+        gap(cardBox, 10);
+        divider(cardBox);
+        gap(cardBox, 12);
+        if (content != null) {
+            int maxH = (int) (getResources().getDisplayMetrics().heightPixels
+                    * 0.62f);
+            if (content instanceof ScrollView) {
+                // Cap tall form/picker scroll areas inside the card
+                // (the inner ScrollView keeps its own scrolling).
+                MaxHeightFrameLayout wrap = new MaxHeightFrameLayout(maxH);
+                if (content.getParent() instanceof ViewGroup)
+                    ((ViewGroup) content.getParent()).removeView(content);
+                wrap.addView(content);
+                cardBox.addView(wrap, lpW());
+            } else {
+                MaxHeightScrollView wrap = new MaxHeightScrollView(maxH);
+                wrap.addView(content);
+                cardBox.addView(wrap, lpW());
+            }
+        }
+        boolean danger = isDangerLabel(posLabel) || isDangerLabel(title);
+        if (neuLabel != null && !neuLabel.isEmpty()) {
+            gap(cardBox, 12);
+            Button neu = isDangerLabel(neuLabel)
+                    ? dangerBtn(neuLabel) : btn(neuLabel, false);
+            neu.setOnClickListener(v -> {
+                dlg.dismiss();
+                if (neuAction != null) neuAction.run();
+            });
+            dlg.neutralButton = neu;
+            cardBox.addView(neu, lpW());
+        }
+        if ((posLabel != null && !posLabel.isEmpty())
+                || (negLabel != null && !negLabel.isEmpty())) {
+            gap(cardBox, 12);
+            LinearLayout btnRow = row();
+            if (negLabel != null && !negLabel.isEmpty()) {
+                Button neg = btn(negLabel, false);
+                neg.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    if (negAction != null) negAction.run();
+                });
+                dlg.negativeButton = neg;
+                btnRow.addView(neg, lpWeight());
+                if (posLabel != null && !posLabel.isEmpty()) gapH(btnRow, 9);
+            }
+            if (posLabel != null && !posLabel.isEmpty()) {
+                Button pos = danger ? dangerBtn(posLabel) : btn(posLabel, true);
+                pos.setOnClickListener(v -> {
+                    dlg.dismiss();
+                    if (posAction != null) posAction.run();
+                });
+                dlg.positiveButton = pos;
+                btnRow.addView(pos, lpWeight());
+            }
+            cardBox.addView(btnRow, lpW());
+        }
+        dlg.setContentView(cardBox);
+        android.view.Window win = dlg.getWindow();
+        if (win != null) {
+            win.setBackgroundDrawable(new android.graphics.drawable.ColorDrawable(
+                    Color.TRANSPARENT));
+            int w = Math.min(dp(560),
+                    (int) (getResources().getDisplayMetrics().widthPixels * 0.94f));
+            win.setLayout(w, ViewGroup.LayoutParams.WRAP_CONTENT);
+            win.setGravity(Gravity.CENTER);
+            win.setSoftInputMode(android.view.WindowManager.LayoutParams
+                    .SOFT_INPUT_ADJUST_RESIZE);
+        }
+        dlg.show();
+        return dlg;
+    }
+    boolean isDangerLabel(String label) {
+        if (label == null) return false;
+        String l = label.toLowerCase(Locale.US);
+        return l.contains("delete") || l.contains("deactivate")
+                || l.contains("remove") || label.contains("মুছ")
+                || label.contains("বন্ধ করুন") || label.contains("সরিয়ে")
+                || label.contains("সরান");
+    }
+    AppDialog messageDialog(String title, String body,
+                            String posLabel, Runnable posAction,
+                            String negLabel) {
+        TextView msg = tv(body, 14.5f, false, TEXT);
+        msg.setLineSpacing(0, 1.25f);
+        return appDialog(title, msg, posLabel, posAction, negLabel, null,
+                null, null);
+    }
+    /** Custom radio/checkbox picker row: icon, label, gold radio. */
+    LinearLayout pickerChoiceRow(String icon, String label,
+                                 boolean selected, boolean checkbox) {
+        LinearLayout line = row();
+        LinearLayout.LayoutParams lp2 = lpW();
+        lp2.topMargin = dp(4); lp2.bottomMargin = dp(4);
+        line.setLayoutParams(lp2);
+        line.setBackground(roundBg(selected ? iconBg() : BG,
+                selected ? GOLD : BORDER, 15));
+        pad(line, 10, 9, 12, 9);
+        line.addView(goldCircle(icon, 40));
+        gapH(line, 11);
+        TextView lb = tv(label, 14.5f, selected, TEXT);
+        line.addView(lb, lpWeight());
+        TextView radio = tv(selected ? "✓" : "", 14, true,
+                selected ? ONACCENT : MUTED);
+        radio.setGravity(Gravity.CENTER);
+        radio.setIncludeFontPadding(false);
+        radio.setLayoutParams(lp(dp(27), dp(27)));
+        radio.setBackground(roundBg(selected ? ACCENT : BG, GOLD,
+                checkbox ? 8 : 999));
+        line.addView(radio);
+        return line;
+    }
     void toast(String s) { Toast.makeText(this, s, Toast.LENGTH_SHORT).show(); }
     void toastLong(String s) { Toast.makeText(this, s, Toast.LENGTH_LONG).show(); }
     /** Undo bar after a delete (v2.5): 8 seconds to bring it back. */
@@ -532,13 +716,11 @@ public class MainActivity extends Activity {
         undoBar = null;
     }
     void infoDialog(String title, String body) {
-        new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setMessage(body)
-                .setPositiveButton(t("ঠিক আছে", "OK"), null).show();
+        messageDialog(title, body, t("ঠিক আছে", "OK"), null, null);
     }
     void confirmDialog(String title, String body, Runnable yes) {
-        new AlertDialog.Builder(this, dialogStyle()).setTitle(title).setMessage(body)
-                .setPositiveButton(t("হ্যাঁ, করুন", "Yes"), (d, w) -> yes.run())
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        messageDialog(title, body, t("হ্যাঁ, করুন", "Yes"), yes,
+                t("বাতিল", "Cancel"));
     }
     interface InputCb { void done(String v); }
     /** Return an error message to keep the dialog open (typed text
@@ -549,18 +731,17 @@ public class MainActivity extends Activity {
     }
     void inputDialogChecked(String title, String initial, boolean numeric,
                             ValidInputCb cb) {
-        LinearLayout box = col(); pad(box, 20, 8, 20, 0);
+        LinearLayout box = col();
         EditText et = input(title, initial, numeric);
         box.addView(et, lpW());
         TextView err = tv("", 12.5f, true, RED);
         err.setVisibility(View.GONE);
         gap(box, 8);
         box.addView(err, lpW());
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(title).setView(box)
-                .setPositiveButton(t("Save করুন", "Save"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        AppDialog dlg = appDialog(title, box,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null, null, null);
+        dlg.positiveButton.setOnClickListener(v -> {
             String error = cb.done(et.getText().toString().trim());
             if (error != null) {
                 err.setText("⚠️ " + error);
@@ -574,9 +755,9 @@ public class MainActivity extends Activity {
     }
     /** Form dialog: Save runs {@code save}; a non-null return is an
      *  error shown while the dialog (and all typed values) stays. */
-    void wireSaveButton(AlertDialog dlg,
+    void wireSaveButton(AppDialog dlg,
                 java.util.function.Supplier<String> save) {
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        dlg.positiveButton.setOnClickListener(v -> {
             String error = save.get();
             if (error != null) { toastLong(error); return; }
             dlg.dismiss();
@@ -584,9 +765,40 @@ public class MainActivity extends Activity {
     }
     interface PickCb { void picked(int idx); }
     void showPicker(String title, String[] items, int selected, PickCb cb) {
-        new AlertDialog.Builder(this, dialogStyle()).setTitle(title)
-                .setSingleChoiceItems(items, selected, (d, w) -> { d.dismiss(); cb.picked(w); })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        LinearLayout list = col();
+        ScrollView sv = new ScrollView(this);
+        sv.setScrollbarFadingEnabled(false);
+        sv.addView(list);
+        int listH = Math.min(dp(460),
+                Math.max(dp(120), items.length * dp(68)));
+        sv.setLayoutParams(new LinearLayout.LayoutParams(-1, listH));
+        AppDialog dlg = appDialog(title, sv, null, null,
+                t("বাতিল", "Cancel"), null, null, null);
+        for (int i = 0; i < items.length; i++) {
+            String[] parts = splitLeadingIcon(items[i], "✨");
+            LinearLayout line = pickerChoiceRow(parts[0], parts[1],
+                    i == selected, false);
+            final int idx = i;
+            line.setOnClickListener(v -> { dlg.dismiss(); cb.picked(idx); });
+            list.addView(line);
+        }
+        if (selected > 2)
+            sv.post(() -> sv.scrollTo(0, (selected - 2) * dp(68)));
+    }
+    /** Action menu (long-press etc.): icon rows with chevron. */
+    void menuDialog(String title, String[] items, PickCb cb) {
+        LinearLayout list = col();
+        AppDialog dlg = appDialog(title, list, null, null,
+                t("বাতিল", "Cancel"), null, null, null);
+        for (int i = 0; i < items.length; i++) {
+            String[] parts = splitLeadingIcon(items[i], "✨");
+            LinearLayout line = pickerAccountRow(goldCircle(parts[0], 42),
+                    parts[1], "", "›",
+                    isDangerLabel(items[i]) ? RED : 0);
+            final int idx = i;
+            line.setOnClickListener(v -> { dlg.dismiss(); cb.picked(idx); });
+            list.addView(line);
+        }
     }
     /** Settings-style row: icon, title, subtitle, value, chevron. */
     void settingRow(LinearLayout parent, String icon, String title, String sub,
@@ -850,12 +1062,12 @@ public class MainActivity extends Activity {
             days[i] = weekDayName(i + 1, true);
             checked[i] = current.contains(i + 1);
         }
-        new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("🏖️ সাপ্তাহিক ছুটি — যেকোনো কয়েকদিন বেছে নিন",
-                        "🏖️ Weekly holidays — pick any days"))
-                .setMultiChoiceItems(days, checked,
-                        (d, which, isChecked) -> checked[which] = isChecked)
-                .setPositiveButton(t("Save করুন", "Save"), (d, w) -> {
+        LinearLayout list = col();
+        AppDialog dlg = appDialog(
+                t("🏖️ সাপ্তাহিক ছুটি — যেকোনো কয়েকদিন বেছে নিন",
+                        "🏖️ Weekly holidays — pick any days"),
+                list,
+                t("Save করুন", "Save"), () -> {
                     StringBuilder sb = new StringBuilder();
                     for (int i = 0; i < 7; i++) if (checked[i]) {
                         if (sb.length() > 0) sb.append(",");
@@ -863,8 +1075,23 @@ public class MainActivity extends Activity {
                     }
                     sp().edit().putString("weekly_holidays", sb.toString()).apply();
                     render();
-                })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                },
+                t("বাতিল", "Cancel"), null, null, null);
+        Runnable[] build = {null};
+        build[0] = () -> {
+            list.removeAllViews();
+            for (int i = 0; i < 7; i++) {
+                LinearLayout line = pickerChoiceRow("🏖️", days[i],
+                        checked[i], true);
+                final int idx = i;
+                line.setOnClickListener(v -> {
+                    checked[idx] = !checked[idx];
+                    build[0].run();
+                });
+                list.addView(line);
+            }
+        };
+        build[0].run();
     }
     String weekDayName(int dow, boolean full) {
         String[] bnF = {"রবিবার", "সোমবার", "মঙ্গলবার", "বুধবার", "বৃহস্পতিবার", "শুক্রবার", "শনিবার"};
@@ -1173,11 +1400,10 @@ public class MainActivity extends Activity {
         TextView err = tv("", 12.5f, true, RED);
         err.setVisibility(View.GONE);
         gap(box, 8); box.addView(err, lpW());
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(title).setView(box)
-                .setPositiveButton(t("ঠিক আছে", "OK"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        AppDialog dlg = appDialog(title, box,
+                t("ঠিক আছে", "OK"), null,
+                t("বাতিল", "Cancel"), null, null, null);
+        dlg.positiveButton.setOnClickListener(v -> {
             long wait = lockoutRemainingMs();
             String error;
             if (wait > 0) {
@@ -1716,6 +1942,7 @@ public class MainActivity extends Activity {
             case "currencies": screenCurrencies(content); break;
             case "profile": screenProfile(content); break;
             case "profiledetails": screenProfileDetails(content); break;
+            case "profileedit": screenProfileEdit(content); break;
             case "security": screenSecurity(content); break;
             case "help": screenHelp(content); break;
             case "gold": screenGold(content); break;
@@ -1822,6 +2049,7 @@ public class MainActivity extends Activity {
             case "currencies": return t("মুদ্রা ও লাইভ দাম", "Currencies & Live Prices");
             case "profile": return "Profile";
             case "profiledetails": return "Profile Details";
+            case "profileedit": return t("✏️ Profile Edit", "✏️ Edit Profile");
             case "security": return t("Security (সুরক্ষা)", "Security");
             case "help": return t("Help & Support", "Help & Support");
             case "gold": return t("👑 Gold Member", "👑 Gold Member");
@@ -1854,6 +2082,7 @@ public class MainActivity extends Activity {
             case "currencies": return t("USD, SOL, BTC — লাইভ BDT দাম", "USD, SOL, BTC — live BDT prices");
             case "profile": return t("নাম, ছবি আর নিজের তথ্য", "Name, photo & your info");
             case "profiledetails": return t("সব তথ্য এক জায়গায়", "All your info in one place");
+            case "profileedit": return t("নাম, ছবি, Username আর কার্ড বদলান", "Change name, photo, username & card");
             case "security": return t("Password, Fingerprint ও গোপনীয়তা", "PIN, fingerprint & privacy");
             case "help": return t("প্রশ্নের উত্তর ও যোগাযোগ", "FAQs and contact us");
             case "gold": return t("Verified badge আর premium feature", "Verified badge & premium features");
@@ -2015,7 +2244,9 @@ public class MainActivity extends Activity {
         spacer.setLayoutParams(lp(dp(56), dp(1)));
         nav.addView(spacer);
         nav.addView(navItem("👛", "Wallet", screen.equals("accounts"), () -> goRoot("accounts")));
-        nav.addView(navItem("👤", "Profile", screen.equals("profile"), () -> goRoot("profile")));
+        nav.addView(navItem("👤", "Profile", screen.equals("profile")
+                || screen.equals("profiledetails")
+                || screen.equals("profileedit"), () -> goRoot("profile")));
         FrameLayout.LayoutParams np = new FrameLayout.LayoutParams(-1, -2);
         np.leftMargin = dp(10); np.rightMargin = dp(10);
         np.topMargin = dp(20); np.bottomMargin = dp(10);
@@ -2362,13 +2593,12 @@ public class MainActivity extends Activity {
         LinearLayout list = col();
         sv.addView(list);
         box.addView(sv, new LinearLayout.LayoutParams(-1, dp(430)));
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle("bank".equals(kind) ? t("🏦 ব্যাংক বেছে নিন", "🏦 Choose a bank")
+        AppDialog dlg = appDialog("bank".equals(kind)
+                        ? t("🏦 ব্যাংক বেছে নিন", "🏦 Choose a bank")
                         : "exchange".equals(kind)
                                 ? t("🪙 ডিজিটাল এক্সচেঞ্জ বেছে নিন", "🪙 Choose a digital exchange")
-                                : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"))
-                .setView(box)
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                                : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"),
+                box, null, null, t("বাতিল", "Cancel"), null, null, null);
         Runnable build = () -> {
             list.removeAllViews();
             String q = search.getText().toString().trim().toLowerCase(Locale.US);
@@ -2817,13 +3047,12 @@ public class MainActivity extends Activity {
             box.addView(tv(t("নোট: ", "Note: ") + tx.note, 13, false, TEXT));
         if (tx.member != null && !tx.member.isEmpty())
             box.addView(tv(t("কার জন্য: ", "For: ") + tx.member, 13, false, TEXT));
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("হিসাবের বিবরণ", "Entry details")).setView(box)
-                .setPositiveButton(t("✏️ বদলান (Edit)", "✏️ Edit"), (d, w) -> openAdd(tx.type, tx.id))
-                .setNegativeButton(t("বন্ধ করুন", "Close"), null);
-        if (tx.receipt != null && !tx.receipt.isEmpty())
-            b.setNeutralButton(t("🧾 রসিদ দেখুন", "🧾 Receipt"), (d, w) -> showReceipt(tx.receipt));
-        AlertDialog dlg = b.show();
+        boolean hasReceipt = tx.receipt != null && !tx.receipt.isEmpty();
+        AppDialog dlg = appDialog(t("🧾 হিসাবের বিবরণ", "🧾 Entry details"), box,
+                t("✏️ বদলান (Edit)", "✏️ Edit"), () -> openAdd(tx.type, tx.id),
+                t("বন্ধ করুন", "Close"), null,
+                hasReceipt ? t("🧾 রসিদ দেখুন", "🧾 Receipt") : null,
+                hasReceipt ? () -> showReceipt(tx.receipt) : null);
         // Delete lives below the details so it is never tapped by accident.
         Button del = btn(t("🗑️ এই হিসাব মুছে ফেলুন", "🗑️ Delete this entry"), false);
         del.setTextColor(RED);
@@ -2861,9 +3090,8 @@ public class MainActivity extends Activity {
             iv.setScaleType(ImageView.ScaleType.FIT_CENTER);
             ScrollView sv = new ScrollView(this);
             sv.addView(iv);
-            new AlertDialog.Builder(this, dialogStyle())
-                    .setTitle(t("🧾 রসিদ", "🧾 Receipt")).setView(sv)
-                    .setPositiveButton(t("বন্ধ করুন", "Close"), null).show();
+            appDialog(t("🧾 রসিদ", "🧾 Receipt"), sv,
+                    t("বন্ধ করুন", "Close"), null, null, null, null, null);
         } catch (Exception e) {
             toast(t("রসিদের ছবি খোলা যায়নি।", "Could not open receipt photo."));
         }
@@ -3332,15 +3560,10 @@ public class MainActivity extends Activity {
 
     void screenAdd(LinearLayout root) {
         List<Db.Account> accounts = db().listAccounts();
-        if (accounts.isEmpty()) {
-            emptyState(root, "👛",
-                    t("আগে একটি খাতা বানান", "Create an account first"),
-                    t("হিসাব যোগ করতে আগে নগদ/ব্যাংক/বিকাশ — একটি খাতা লাগবে।",
-                            "You need one account (cash/bank/mobile banking) before adding entries."),
-                    t("➕ খাতা বানান", "➕ Add Account"), () -> accountDialog(null));
-            return;
-        }
-        if (fAccountId == 0 || accountById(fAccountId) == null)
+        // No account yet is fine (v2.9): the account picker lists
+        // every possible account and creates the chosen one.
+        if ((fAccountId == 0 || accountById(fAccountId) == null)
+                && !accounts.isEmpty())
             fAccountId = accounts.get(0).id;
 
         // type tabs
@@ -3587,20 +3810,25 @@ public class MainActivity extends Activity {
         fieldLabel(fc, fType.equals("transfer")
                 ? t("কোন খাতা থেকে (From Account)", "From account")
                 : t("কোন খাতায় (Account)", "Account"));
-        Button accBtn = btn(accountTypeIcon(accountById(fAccountId) == null ? ""
-                : accountById(fAccountId).type) + "  " + accountName(fAccountId) + "  ▾", false);
+        Button accBtn = btn(accountById(fAccountId) == null
+                ? t("👛 খাতা বেছে নিন — সব খাতা আছে ▾",
+                        "👛 Choose account — all accounts ▾")
+                : accountTypeIcon(accountById(fAccountId).type) + "  "
+                        + accountName(fAccountId) + "  ▾", false);
         accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
                 id -> {
                     fAccountId = id;
-                    if (fType.equals("transfer")) {
-                        Db.Account src = accountById(id);
-                        if (src != null && src.currency != null) {
-                            fCurrency = src.currency;
-                            double live = CurrencyRates.rateBdt(this, fCurrency);
-                            fRate = live > 0 && !"BDT".equals(fCurrency)
-                                    ? trimNum(live) : "";
-                            fToEdited = false; fToExpr = "";
-                        }
+                    Db.Account sel = accountById(id);
+                    if (sel != null && sel.currency != null
+                            && !sel.currency.isEmpty()
+                            && !sel.currency.equals(fCurrency)) {
+                        // Entry currency follows the chosen account
+                        // (e.g. a newly created Binance = USDT).
+                        fCurrency = sel.currency;
+                        double live = CurrencyRates.rateBdt(this, fCurrency);
+                        fRate = live > 0 && !"BDT".equals(fCurrency)
+                                ? trimNum(live) : "";
+                        fToEdited = false; fToExpr = "";
                     }
                     render();
                 }));
@@ -3727,77 +3955,422 @@ public class MainActivity extends Activity {
         };
     }
     interface IdCb { void picked(long id); }
-    void pickAccount(String title, IdCb cb) {
-        // ALL accounts are listed — zero/negative balance and hidden
-        // accounts included; there is deliberately no balance filter.
-        List<Db.Account> accs = db().listAccounts();
-        if (accs.isEmpty()) {
-            toast(t("আগে একটি খাতা বানান।", "Create an account first."));
+    String normalizeAccountName(String name) {
+        return name == null ? "" : name.toLowerCase(Locale.US)
+                .replaceAll("[^\\p{L}\\p{N}]", "");
+    }
+    Db.Account findExistingPickerAccount(String type, String cardType,
+                                         String... names) {
+        for (Db.Account a : db().listAccounts()) {
+            boolean sameType = type.equals(a.type)
+                    || ("other".equals(type) && a.type != null
+                            && a.type.startsWith("other"));
+            if (!sameType) continue;
+            if (cardType != null && !cardType.isEmpty()
+                    && !cardType.equalsIgnoreCase(
+                            a.cardType == null ? "" : a.cardType)) continue;
+            String existing = normalizeAccountName(a.name);
+            for (String n : names)
+                if (!existing.isEmpty()
+                        && existing.equals(normalizeAccountName(n))) return a;
+        }
+        return null;
+    }
+    /** Select an existing account, or create it on the spot (v2.9:
+     *  the Add Entry picker lists every possible account, not only
+     *  the ones already created). Free 5-account limit still applies. */
+    void pickOrCreateAccount(AppDialog dlg, String name, String type,
+                             String cardType, int color, IdCb cb,
+                             String... aliases) {
+        Db.Account existing = findExistingPickerAccount(type, cardType,
+                aliases.length > 0 ? aliases : new String[]{name});
+        if (existing != null) {
+            dlg.dismiss();
+            cb.picked(existing.id);
             return;
         }
+        if (!isGold() && db().listAccounts().size() >= 5) {
+            dlg.dismiss();
+            requireGold("সীমাহীন খাতা (সাধারণদের ৫টি পর্যন্ত)",
+                    "Unlimited accounts (free: up to 5)");
+            return;
+        }
+        Db.Account a = new Db.Account();
+        a.name = name;
+        a.type = type;
+        a.cardType = cardType == null ? "" : cardType;
+        a.currency = "exchange".equals(type) ? "USDT" : "BDT";
+        a.opening = 0;
+        a.branch = "";
+        a.color = color;
+        a.pinned = 0;
+        a.hidden = 0;
+        long id = db().addAccount(a);
+        dlg.dismiss();
+        toast(t("✅ নতুন খাতা তৈরি হয়েছে: ", "✅ New account created: ") + name);
+        cb.picked(id);
+    }
+    void promptCustomPickerAccount(AppDialog dlg, String type, IdCb cb) {
+        dlg.dismiss();
+        inputDialogChecked(t("✏️ অন্যান্য — খাতার নাম লিখুন",
+                        "✏️ Other — write the account name"),
+                "", false, val -> {
+                    String n = val.trim();
+                    if (n.isEmpty()) return t("নাম লিখুন।", "Enter a name.");
+                    Db.Account existing =
+                            findExistingPickerAccount(type, "", n);
+                    if (existing != null) { cb.picked(existing.id); return null; }
+                    if (!isGold() && db().listAccounts().size() >= 5) {
+                        requireGold("সীমাহীন খাতা (সাধারণদের ৫টি পর্যন্ত)",
+                                "Unlimited accounts (free: up to 5)");
+                        return null;
+                    }
+                    Db.Account a = new Db.Account();
+                    a.name = n;
+                    a.type = type;
+                    a.cardType = "";
+                    a.currency = "exchange".equals(type) ? "USDT" : "BDT";
+                    a.opening = 0;
+                    a.branch = "";
+                    a.color = Color.parseColor("#78716C");
+                    long id = db().addAccount(a);
+                    toast(t("✅ নতুন খাতা তৈরি হয়েছে: ",
+                            "✅ New account created: ") + n);
+                    cb.picked(id);
+                    return null;
+                });
+    }
+    LinearLayout pickerAccountRow(View badge, String title, String sub,
+                                  String right, int border) {
+        LinearLayout line = row();
+        LinearLayout.LayoutParams lp2 = lpW();
+        lp2.topMargin = dp(4); lp2.bottomMargin = dp(4);
+        line.setLayoutParams(lp2);
+        line.setBackground(roundBg(BG, border != 0 ? border : BORDER, 14));
+        pad(line, 10, 8, 10, 8);
+        line.addView(badge);
+        gapH(line, 11);
+        LinearLayout mid = col();
+        mid.addView(tv(title, 14.5f, true, TEXT));
+        if (sub != null && !sub.isEmpty())
+            mid.addView(tv(sub, 11.5f, false, MUTED));
+        line.addView(mid, lpWeight());
+        if (right != null && !right.isEmpty()) {
+            TextView rv = tv(right, 13, true, GOLD2);
+            rv.setGravity(Gravity.END);
+            line.addView(rv);
+        }
+        return line;
+    }
+    TextView pickerSectionHeader(String text) {
+        TextView h = tv(text, 13.5f, true, GOLD2);
+        h.setPadding(dp(2), dp(12), dp(2), dp(4));
+        return h;
+    }
+    void pickAccount(String title, IdCb cb) {
+        // v2.9: existing accounts first (ALL of them — zero/negative
+        // balance and hidden included), then EVERY possible new
+        // account: all mobile banking, all Bangladesh banks, all
+        // digital exchanges, cash, card types, wallet and custom.
+        // Tapping a not-yet-created one creates it immediately.
         LinearLayout box = col(); pad(box, 18, 8, 18, 0);
-        box.addView(tv(t("সব খাতা (" + bnNum(String.valueOf(accs.size()))
-                        + "টি) — ০ ব্যালেন্সের খাতাও আছে",
-                        "All accounts (" + accs.size()
-                        + ") — zero-balance accounts included"),
+        box.addView(tv(t("আপনার খাতা, আর নতুন সব খাতা — যেটায় চাপ দেবেন সেটাই তৈরি হয়ে বেছে যাবে।",
+                        "Your accounts plus every new one — tap any and it is created and selected."),
                 12, true, MUTED));
+        gap(box, 7);
+        EditText search = input(t("🔎 বাংলা বা English-এ খুঁজুন (বিকাশ, bank, Binance…)",
+                        "🔎 Search Bangla or English (bKash, bank, Binance…)"),
+                "", false);
+        box.addView(search, lpW());
         gap(box, 6);
         ScrollView sv = new ScrollView(this);
         sv.setFillViewport(true);
         sv.setScrollbarFadingEnabled(false);
         LinearLayout list = col();
         sv.addView(list);
-        int listH = Math.min(dp(520),
-                Math.max(dp(150), accs.size() * dp(78)));
-        box.addView(sv, new LinearLayout.LayoutParams(-1, listH));
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(title).setView(box)
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
-        for (Db.Account a : accs) {
-            LinearLayout line = row();
-            LinearLayout.LayoutParams lp2 = lpW();
-            lp2.topMargin = dp(5); lp2.bottomMargin = dp(5);
-            line.setLayoutParams(lp2);
-            line.setBackground(roundBg(BG, a.color != 0 ? a.color : BORDER, 14));
-            pad(line, 10, 8, 10, 8);
-            line.addView(accountBadge(a, 46));
-            gapH(line, 11);
-            LinearLayout mid = col();
-            mid.addView(tv((a.pinned != 0 ? "📌 " : "") + a.name, 14.5f, true, TEXT));
-            String sub = accountTypeLabel(a.type)
-                    + (a.cardType != null && !a.cardType.isEmpty() ? " • " + a.cardType : "")
-                    + (a.branch != null && !a.branch.isEmpty()
-                            ? " • " + t("শাখা: ", "Branch: ") + a.branch : "")
-                    + (a.hidden != 0 ? " • " + t("মোটে যোগ হয় না", "not in total") : "");
-            mid.addView(tv(sub, 11.5f, false, MUTED));
-            line.addView(mid, lpWeight());
-            String cur2 = a.currency == null ? "BDT" : a.currency;
-            double bal2 = db().accountBalance(a.id);
-            LinearLayout amt = col(); amt.setGravity(Gravity.END);
-            TextView bv = tv(moneyCur(bal2, cur2), 14, true, bal2 < 0 ? RED : TEXT);
-            bv.setGravity(Gravity.END);
-            amt.addView(bv);
-            String bracket = bdtBracket(bal2, cur2);
-            if (bracket != null && !bracket.isEmpty()) {
-                TextView bb = tv(bracket, 11, true, GOLD2);
-                bb.setGravity(Gravity.END);
-                amt.addView(bb);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(520)));
+        AppDialog dlg = appDialog(title, box, null, null,
+                t("বাতিল", "Cancel"), null, null, null);
+        Runnable build = () -> {
+            list.removeAllViews();
+            String q = search.getText().toString().trim()
+                    .toLowerCase(Locale.US);
+            boolean limitReached = !isGold()
+                    && db().listAccounts().size() >= 5;
+            int shown = 0;
+            // ---- existing accounts ----
+            List<Db.Account> accs = db().listAccounts();
+            LinearLayout existingBox = col();
+            int existingShown = 0;
+            for (Db.Account a : accs) {
+                String hay = ((a.name == null ? "" : a.name) + " "
+                        + accountTypeLabel(a.type) + " "
+                        + (a.cardType == null ? "" : a.cardType))
+                        .toLowerCase(Locale.US);
+                if (!q.isEmpty() && !hay.contains(q)) continue;
+                existingShown++;
+                String sub = accountTypeLabel(a.type)
+                        + (a.cardType != null && !a.cardType.isEmpty()
+                                ? " • " + a.cardType : "")
+                        + (a.branch != null && !a.branch.isEmpty()
+                                ? " • " + t("শাখা: ", "Branch: ") + a.branch : "")
+                        + (a.hidden != 0 ? " • "
+                                + t("মোটে যোগ হয় না", "not in total") : "");
+                String cur2 = a.currency == null ? "BDT" : a.currency;
+                double bal2 = db().accountBalance(a.id);
+                String right = moneyCur(bal2, cur2);
+                String bracket = bdtBracket(bal2, cur2);
+                if (bracket != null && !bracket.isEmpty())
+                    right += "\n" + bracket;
+                LinearLayout line = pickerAccountRow(accountBadge(a, 44),
+                        (a.pinned != 0 ? "📌 " : "") + a.name, sub, right,
+                        a.color);
+                final long aid = a.id;
+                line.setOnClickListener(v -> { dlg.dismiss(); cb.picked(aid); });
+                existingBox.addView(line);
             }
-            line.addView(amt);
-            line.setOnClickListener(v -> { dlg.dismiss(); cb.picked(a.id); });
-            list.addView(line);
-        }
+            if (existingShown > 0) {
+                list.addView(pickerSectionHeader(t("👛 আমার খাতা (",
+                        "👛 My accounts (") + bnNum(String.valueOf(accs.size()))
+                        + t("টি) — ০ ব্যালেন্সের খাতাও আছে",
+                                ") — zero-balance accounts included")));
+                list.addView(existingBox);
+                shown += existingShown;
+            }
+            // ---- every possible new account ----
+            String[][][] brandGroups = {MOBILE_BD, BANKS_BD, EXCHANGES};
+            String[] groupTypes = {"mobile", "bank", "exchange"};
+            String[] groupHeads = {
+                t("📱 মোবাইল ব্যাংকিং — সব (", "📱 Mobile banking — all (")
+                        + bnNum(String.valueOf(MOBILE_BD.length)) + ")",
+                t("🏦 ব্যাংক — বাংলাদেশের সব (", "🏦 Banks — all Bangladesh (")
+                        + bnNum(String.valueOf(BANKS_BD.length)) + ")",
+                t("🪙 ডিজিটাল এক্সচেঞ্জ — সব (", "🪙 Digital exchanges — all (")
+                        + bnNum(String.valueOf(EXCHANGES.length)) + ")",
+            };
+            for (int g = 0; g < brandGroups.length; g++) {
+                LinearLayout groupBox = col();
+                int groupShown = 0;
+                for (String[] e : brandGroups[g]) {
+                    String hay = (e[0] + " " + e[1] + " " + e[5] + " " + e[6]
+                            + " " + accountTypeLabel(groupTypes[g]))
+                            .toLowerCase(Locale.US);
+                    if (!q.isEmpty() && !hay.contains(q)) continue;
+                    groupShown++;
+                    Db.Account already = findExistingPickerAccount(
+                            groupTypes[g], "", e[0], e[1]);
+                    String sub = (bn() ? e[0] : e[1]) + " • "
+                            + (bn() ? e[5] : e[6]) + " • "
+                            + (already != null
+                                    ? t("✓ খাতা আছে — চাপ দিলে বেছে যাবে",
+                                            "✓ already added — tap to select")
+                                    : t("চাপ দিলেই নতুন খাতা তৈরি হবে",
+                                            "tap to create this account"));
+                    int col;
+                    try { col = Color.parseColor(e[4]); }
+                    catch (Exception ex) { col = 0; }
+                    LinearLayout line = pickerAccountRow(
+                            brandBadge(e[3], e[4], e[2], 44),
+                            bn() ? e[1] : e[0], sub,
+                            already != null ? "✓"
+                                    : (limitReached ? "🔒👑" : "➕"), col);
+                    final String type = groupTypes[g];
+                    final String[] entry = e;
+                    final int color = col;
+                    line.setOnClickListener(v -> pickOrCreateAccount(dlg,
+                            bn() ? entry[1] : entry[0], type, "", color, cb,
+                            entry[0], entry[1]));
+                    groupBox.addView(line);
+                }
+                // custom name inside each group
+                String customHay = ("other custom অন্যান্য নিজের "
+                        + accountTypeLabel(groupTypes[g])).toLowerCase(Locale.US);
+                if (q.isEmpty() || customHay.contains(q)) {
+                    groupShown++;
+                    LinearLayout line = pickerAccountRow(
+                            goldCircle("✏️", 44),
+                            t("অন্যান্য (Custom)", "Other (Custom)"),
+                            t("নিজের নাম লিখে নতুন খাতা তৈরি করুন",
+                                    "Write your own name to create it"),
+                            limitReached ? "🔒👑" : "➕", 0);
+                    final String type = groupTypes[g];
+                    line.setOnClickListener(v ->
+                            promptCustomPickerAccount(dlg, type, cb));
+                    groupBox.addView(line);
+                }
+                if (groupShown > 0) {
+                    list.addView(pickerSectionHeader(groupHeads[g]));
+                    list.addView(groupBox);
+                    shown += groupShown;
+                }
+            }
+            // ---- cash / card / wallet / other types ----
+            String[][] generic = {
+                {"cash", "", t("নগদ (Cash)", "Cash"), "💵"},
+                {"wallet", "", t("ওয়ালেট (Wallet)", "Wallet"), "👛"},
+                {"card", "Visa Debit", "Visa Debit Card", "💳"},
+                {"card", "Visa Credit", "Visa Credit Card", "💳"},
+                {"card", "Mastercard Debit", "Mastercard Debit Card", "💳"},
+                {"card", "Mastercard Credit", "Mastercard Credit Card", "💳"},
+            };
+            LinearLayout genericBox = col();
+            int genericShown = 0;
+            for (String[] gen : generic) {
+                String hay = (gen[2] + " " + gen[0] + " " + gen[1] + " "
+                        + accountTypeLabel(gen[0])).toLowerCase(Locale.US);
+                if (!q.isEmpty() && !hay.contains(q)) continue;
+                genericShown++;
+                Db.Account already = findExistingPickerAccount(
+                        gen[0], gen[1], gen[2]);
+                LinearLayout line = pickerAccountRow(goldCircle(gen[3], 44),
+                        gen[2],
+                        accountTypeLabel(gen[0]) + " • " + (already != null
+                                ? t("✓ খাতা আছে — চাপ দিলে বেছে যাবে",
+                                        "✓ already added — tap to select")
+                                : t("চাপ দিলেই নতুন খাতা তৈরি হবে",
+                                        "tap to create this account")),
+                        already != null ? "✓"
+                                : (limitReached ? "🔒👑" : "➕"), 0);
+                final String[] gg = gen;
+                line.setOnClickListener(v -> pickOrCreateAccount(dlg,
+                        gg[2], gg[0], gg[1], 0, cb, gg[2]));
+                genericBox.addView(line);
+            }
+            String otherHay = "other custom অন্যান্য নিজের ধরন";
+            if (q.isEmpty() || otherHay.contains(q)) {
+                genericShown++;
+                LinearLayout line = pickerAccountRow(goldCircle("🧾", 44),
+                        t("অন্যান্য ধরন (Custom)", "Other type (Custom)"),
+                        t("নিজের নাম লিখে নতুন খাতা তৈরি করুন",
+                                "Write your own name to create it"),
+                        limitReached ? "🔒👑" : "➕", 0);
+                line.setOnClickListener(v ->
+                        promptCustomPickerAccount(dlg, "other", cb));
+                genericBox.addView(line);
+            }
+            if (genericShown > 0) {
+                list.addView(pickerSectionHeader(
+                        t("💵 নগদ, কার্ড, ওয়ালেট ও অন্যান্য",
+                                "💵 Cash, card, wallet & other")));
+                list.addView(genericBox);
+                shown += genericShown;
+            }
+            if (shown == 0)
+                list.addView(tv(t("কিছু পাওয়া যায়নি। অন্য নামে খুঁজুন।",
+                        "Nothing found. Try another name."),
+                        12.5f, false, MUTED));
+            if (limitReached)
+                list.addView(tv(t("🔒👑 সাধারণদের ৫টি খাতা পর্যন্ত — নতুন খাতা বানাতে Gold Member লাগবে।",
+                        "🔒👑 Free includes up to 5 accounts — creating more needs Gold Member."),
+                        11.5f, true, GOLD2));
+        };
+        search.addTextChangedListener(simpleWatcher(v -> build.run()));
+        build.run();
     }
     void pickDate(String current, InputCb cb) {
-        Calendar c = calOf(current == null || current.isEmpty() ? today() : current);
-        DatePickerDialog dlg = new DatePickerDialog(this, dialogStyle(),
-                (view, y, m, d) -> {
-                    Calendar picked = Calendar.getInstance();
-                    picked.set(y, m, d);
-                    cb.done(fmtDate(picked));
-                },
-                c.get(Calendar.YEAR), c.get(Calendar.MONTH), c.get(Calendar.DAY_OF_MONTH));
-        dlg.show();
+        // Custom app-style calendar (never the system DatePicker):
+        // gold-bordered card, month arrows, week-start aware,
+        // today ring, selected day filled, holidays marked.
+        final Calendar shown = calOf(current == null || current.isEmpty()
+                ? today() : current);
+        shown.set(Calendar.DAY_OF_MONTH, 1);
+        final String[] selected = {current == null || current.isEmpty()
+                ? today() : current};
+        LinearLayout box = col();
+        AppDialog dlg = appDialog(t("📅 তারিখ বেছে নিন", "📅 Choose date"),
+                box,
+                t("ঠিক আছে", "OK"), () -> cb.done(selected[0]),
+                t("বাতিল", "Cancel"), null,
+                t("আজ", "Today"), () -> cb.done(today()));
+        Runnable[] build = {null};
+        build[0] = () -> {
+            box.removeAllViews();
+            String monthIso = fmtDate(shown).substring(0, 7);
+            LinearLayout nav = row();
+            TextView prev = tv("‹", 24, true, GOLD2);
+            prev.setGravity(Gravity.CENTER);
+            prev.setLayoutParams(lp(dp(42), dp(42)));
+            prev.setBackground(roundBg(iconBg(), GOLD, 999));
+            prev.setContentDescription(t("আগের মাস", "Previous month"));
+            prev.setOnClickListener(v -> {
+                shown.add(Calendar.MONTH, -1); build[0].run();
+            });
+            nav.addView(prev);
+            TextView monthTv = tv(monthLabel(monthIso), 17, true, TEXT);
+            monthTv.setGravity(Gravity.CENTER);
+            nav.addView(monthTv, lpWeight());
+            TextView next = tv("›", 24, true, GOLD2);
+            next.setGravity(Gravity.CENTER);
+            next.setLayoutParams(lp(dp(42), dp(42)));
+            next.setBackground(roundBg(iconBg(), GOLD, 999));
+            next.setContentDescription(t("পরের মাস", "Next month"));
+            next.setOnClickListener(v -> {
+                shown.add(Calendar.MONTH, 1); build[0].run();
+            });
+            nav.addView(next);
+            box.addView(nav, lpW());
+            gap(box, 8);
+            TextView selTv = tv(dateLabel(selected[0]), 13, true, GOLD2);
+            selTv.setGravity(Gravity.CENTER);
+            box.addView(selTv, lpW());
+            gap(box, 8);
+            int startDow = weekStartDay();
+            LinearLayout headRow = row();
+            for (int i = 0; i < 7; i++) {
+                int dow = ((startDow - 1 + i) % 7) + 1;
+                TextView h = tv(weekDayName(dow, false), 11.5f, true,
+                        weeklyHolidays().contains(dow) ? RED : MUTED);
+                h.setGravity(Gravity.CENTER);
+                headRow.addView(h, lpWeight());
+            }
+            box.addView(headRow, lpW());
+            gap(box, 5);
+            Calendar first = (Calendar) shown.clone();
+            int offset = (first.get(Calendar.DAY_OF_WEEK) - startDow + 7) % 7;
+            int days = first.getActualMaximum(Calendar.DAY_OF_MONTH);
+            int cells = offset + days;
+            int rows = (cells + 6) / 7;
+            for (int r = 0; r < rows; r++) {
+                LinearLayout week = row();
+                LinearLayout.LayoutParams wp = lpW();
+                wp.bottomMargin = dp(4);
+                week.setLayoutParams(wp);
+                for (int colI = 0; colI < 7; colI++) {
+                    int dayNum = r * 7 + colI - offset + 1;
+                    if (dayNum < 1 || dayNum > days) {
+                        View empty = new View(this);
+                        week.addView(empty, lpWeight());
+                        continue;
+                    }
+                    Calendar dc = (Calendar) shown.clone();
+                    dc.set(Calendar.DAY_OF_MONTH, dayNum);
+                    String iso = fmtDate(dc);
+                    boolean isSel = iso.equals(selected[0]);
+                    boolean isToday = iso.equals(today());
+                    boolean holiday = weeklyHolidays()
+                            .contains(dc.get(Calendar.DAY_OF_WEEK));
+                    TextView cell = tv(bnNum(String.valueOf(dayNum)),
+                            14.5f, isSel || isToday,
+                            isSel ? ONACCENT : holiday ? RED : TEXT);
+                    cell.setGravity(Gravity.CENTER);
+                    cell.setIncludeFontPadding(false);
+                    cell.setLayoutParams(new LinearLayout.LayoutParams(
+                            0, dp(42), 1f));
+                    cell.setBackground(roundBg(
+                            isSel ? ACCENT : isToday ? iconBg() : BG,
+                            isSel || isToday ? GOLD : BORDER, 12));
+                    cell.setContentDescription(dateLabel(iso));
+                    cell.setOnClickListener(v -> {
+                        selected[0] = iso;
+                        build[0].run();
+                    });
+                    week.addView(cell);
+                    if (colI < 6) gapH(week, 4);
+                }
+                box.addView(week, lpW());
+            }
+        };
+        build[0].run();
     }
     void saveTxn() {
         double amount = evalExpr(fExpr);
@@ -4444,14 +5017,10 @@ public class MainActivity extends Activity {
         String[] items = {
                 t("✏️ খাতা ও ব্যালেন্স বদলান", "✏️ Edit account & balance"),
                 t("🗑️ খাতা মুছে ফেলুন", "🗑️ Delete account")};
-        new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(a.name)
-                .setItems(items, (d, which) -> {
-                    if (which == 0) accountDialog(a);
-                    else confirmDeleteAccount(a);
-                })
-                .setNegativeButton(t("বাতিল", "Cancel"), null)
-                .show();
+        menuDialog("👛 " + a.name, items, which -> {
+            if (which == 0) accountDialog(a);
+            else confirmDeleteAccount(a);
+        });
     }
     void accountDialog(Db.Account existing) {
         if (existing == null && !isGold() && db().listAccounts().size() >= 5) {
@@ -4762,28 +5331,15 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("➕ নতুন খাতা", "➕ New Account")
-                        : t("✏️ খাতা ও ব্যালেন্স বদলান", "✏️ Edit Account & Balance"))
-                .setView(acctSv)
-                .setPositiveButton(t("Save করুন", "Save"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null);
-        if (existing != null)
-            b.setNeutralButton(t("🗑️ মুছুন", "🗑️ Delete"), null);
-        AlertDialog dlg = b.show();
+        AppDialog dlg = appDialog(existing == null
+                        ? t("➕ নতুন খাতা", "➕ New Account")
+                        : t("✏️ খাতা ও ব্যালেন্স বদলান", "✏️ Edit Account & Balance"),
+                acctSv,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null,
+                existing != null ? t("🗑️ মুছুন", "🗑️ Delete") : null,
+                existing != null ? () -> confirmDeleteAccount(existing) : null);
         wireSaveButton(dlg, saveAction);
-        if (existing != null) {
-            // Fixed Delete button in the dialog bar — always visible,
-            // no scrolling to the bottom of the form to find it.
-            Button del = dlg.getButton(AlertDialog.BUTTON_NEUTRAL);
-            if (del != null) {
-                del.setTextColor(RED);
-                del.setOnClickListener(v -> {
-                    dlg.dismiss();
-                    confirmDeleteAccount(existing);
-                });
-            }
-        }
     }
 
     // ---------- CATEGORIES ----------
@@ -4986,13 +5542,10 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("➕ নতুন খাত", "➕ New Category")
-                        : t("✏️ খাত বদলান", "✏️ Edit Category"))
-                .setView(sv)
-                .setPositiveButton(t("Save করুন", "Save"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null);
-        AlertDialog dlg = b.show();
+        AppDialog dlg = appDialog(existing == null ? t("➕ নতুন খাত", "➕ New Category")
+                        : t("✏️ খাত বদলান", "✏️ Edit Category"), sv,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null, null, null);
         wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
@@ -5332,8 +5885,13 @@ public class MainActivity extends Activity {
         gap(box, 12);
         fieldLabel(box, t("কোন খাতায় (Account)", "Account"));
         final long[] accSel = {existing == null
-                ? db().listAccounts().get(0).id : existing.accountId};
-        Button accBtn = btn(accountName(accSel[0]) + "  ▾", false);
+                ? (db().listAccounts().isEmpty() ? 0
+                        : db().listAccounts().get(0).id)
+                : existing.accountId};
+        Button accBtn = btn(accSel[0] == 0
+                ? t("👛 খাতা বেছে নিন — সব খাতা আছে ▾",
+                        "👛 Choose account — all accounts ▾")
+                : accountName(accSel[0]) + "  ▾", false);
         accBtn.setOnClickListener(v -> pickAccount(t("খাতা বেছে নিন", "Choose account"),
                 id -> { accSel[0] = id; accBtn.setText(accountName(id) + "  ▾"); }));
         box.addView(accBtn, lpW());
@@ -5390,6 +5948,9 @@ public class MainActivity extends Activity {
                     if (catSel[0] == 0) {
                         return t("খাত (Category) বেছে নিন।", "Choose a category.");
                     }
+                    if (accSel[0] == 0 || accountById(accSel[0]) == null) {
+                        return t("খাতা বেছে নিন।", "Choose an account.");
+                    }
                     Db.Recurring r = existing == null ? new Db.Recurring() : existing;
                     r.type = typeSel[0];
                     r.amount = amount;
@@ -5421,13 +5982,10 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("➕ নিয়মিত বিল/আয়", "➕ Add Recurring")
-                        : t("✏️ নিয়মিত হিসাব বদলান", "✏️ Edit Recurring"))
-                .setView(sv)
-                .setPositiveButton(t("Save করুন", "Save"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null);
-        AlertDialog dlg = b.show();
+        AppDialog dlg = appDialog(existing == null ? t("➕ নিয়মিত বিল/আয়", "➕ Add Recurring")
+                        : t("✏️ নিয়মিত হিসাব বদলান", "✏️ Edit Recurring"), sv,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null, null, null);
         wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
@@ -5644,13 +6202,10 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(existing == null ? t("🐷 নতুন লক্ষ্য", "🐷 New Goal")
-                        : t("✏️ লক্ষ্য বদলান", "✏️ Edit Goal"))
-                .setView(box)
-                .setPositiveButton(t("Save করুন", "Save"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null);
-        AlertDialog dlg = b.show();
+        AppDialog dlg = appDialog(existing == null ? t("🐷 নতুন লক্ষ্য", "🐷 New Goal")
+                        : t("✏️ লক্ষ্য বদলান", "✏️ Edit Goal"), box,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null, null, null);
         wireSaveButton(dlg, saveAction);
         if (existing != null) {
             gap(box, 14);
@@ -5932,13 +6487,10 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
-        AlertDialog.Builder b = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(isNew ? t("➕ পাওনা/দেনা যোগ করুন", "➕ Add Debt/Loan")
-                        : t("✏️ পাওনা/দেনা বদলান", "✏️ Edit Debt/Loan"))
-                .setView(sv)
-                .setPositiveButton(t("Save করুন", "Save"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null);
-        AlertDialog dlg = b.show();
+        AppDialog dlg = appDialog(isNew ? t("➕ পাওনা/দেনা যোগ করুন", "➕ Add Debt/Loan")
+                        : t("✏️ পাওনা/দেনা বদলান", "✏️ Edit Debt/Loan"), sv,
+                t("Save করুন", "Save"), null,
+                t("বাতিল", "Cancel"), null, null, null);
         wireSaveButton(dlg, saveAction);
         if (!isNew) {
             gap(box, 14);
@@ -7096,10 +7648,9 @@ public class MainActivity extends Activity {
                     : t("🔄 এই মুদ্রার দাম আনুন", "🔄 Refresh this price"),
             t("🗑️ মুদ্রা সরিয়ে দিন", "🗑️ Remove currency"),
         };
-        new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(cur.symbol + " — " + cur.name
-                        + (rate > 0 ? "\n1 " + cur.symbol + " = " + money(rate) : ""))
-                .setItems(items, (d, w) -> {
+        menuDialog("💱 " + cur.symbol + " — " + cur.name
+                        + (rate > 0 ? " · 1 " + cur.symbol + " = " + money(rate) : ""),
+                items, w -> {
                     if (w == 0) {
                         inputDialogChecked(t("1 " + cur.symbol + " = কত টাকা? (Manual)",
                                         "1 " + cur.symbol + " = BDT? (Manual)"),
@@ -7126,8 +7677,7 @@ public class MainActivity extends Activity {
                                     render();
                                 });
                     }
-                })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                });
     }
     /** Searchable picker over the built-in fiat + crypto catalogs, plus custom. */
     void currencyPickerDialog() {
@@ -7141,13 +7691,11 @@ public class MainActivity extends Activity {
         sv.addView(listBox);
         int maxH = (int) (getResources().getDisplayMetrics().heightPixels * 0.52f);
         box.addView(sv, new LinearLayout.LayoutParams(-1, maxH));
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("➕ মুদ্রা যোগ করুন", "➕ Add Currency"))
-                .setView(box)
-                .setNeutralButton(t("✏️ নিজে বানান (Custom)", "✏️ Custom"), (d, w) ->
-                        customCurrencyDialog())
-                .setNegativeButton(t("বাতিল", "Cancel"), null)
-                .create();
+        AppDialog dlg = appDialog(t("➕ মুদ্রা যোগ করুন", "➕ Add Currency"), box,
+                null, null,
+                t("বাতিল", "Cancel"), null,
+                t("✏️ নিজে বানান (Custom)", "✏️ Custom"),
+                () -> customCurrencyDialog());
         Runnable rebuild = () -> {
             listBox.removeAllViews();
             String q = searchEt.getText().toString();
@@ -7208,7 +7756,6 @@ public class MainActivity extends Activity {
         };
         searchEt.addTextChangedListener(simpleWatcher(s -> rebuild.run()));
         rebuild.run();
-        dlg.show();
     }
     void customCurrencyDialog() {
         if (!requireGold("নিজের বানানো currency/crypto", "Custom currencies/crypto")) return;
@@ -7263,11 +7810,10 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("✏️ নিজের মুদ্রা বানান", "✏️ Custom Currency"))
-                .setView(box)
-                .setPositiveButton(t("যোগ করুন", "Add"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+        AppDialog dlg = appDialog(t("✏️ নিজের মুদ্রা বানান", "✏️ Custom Currency"),
+                box,
+                t("যোগ করুন", "Add"), null,
+                t("বাতিল", "Cancel"), null, null, null);
         wireSaveButton(dlg, saveAction);
     }
 
@@ -7549,20 +8095,112 @@ public class MainActivity extends Activity {
     }
     class GoldBadgeView extends View {
         final String label;
-        GoldBadgeView(String label) {
+        final int heightDp;
+        GoldBadgeView(String label) { this(label, 34); }
+        GoldBadgeView(String label, int heightDp) {
             super(MainActivity.this);
             this.label = label;
+            this.heightDp = heightDp;
             setContentDescription(label);
         }
         @Override protected void onMeasure(int wSpec, int hSpec) {
-            int h = dp(34);
+            int h = dp(heightDp);
             int w = Math.round(goldBadgeWidth(label, h));
+            int wMode = MeasureSpec.getMode(wSpec);
+            int wSize = MeasureSpec.getSize(wSpec);
+            if (wMode != MeasureSpec.UNSPECIFIED && wSize > 0 && w > wSize) {
+                // Never overflow the parent: shrink the whole pill
+                // proportionally instead of clipping its right edge.
+                h = Math.max(dp(22), Math.round(h * (wSize / (float) w)));
+                w = wSize;
+            }
+            int hMode = MeasureSpec.getMode(hSpec);
+            int hSize = MeasureSpec.getSize(hSpec);
+            if (hMode != MeasureSpec.UNSPECIFIED && hSize > 0 && h > hSize) {
+                w = Math.round(w * (hSize / (float) h));
+                h = hSize;
+            }
             setMeasuredDimension(w, h);
         }
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
             drawGoldBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3), label);
         }
+    }
+    // Recognisable verified seal: blue scalloped badge + white tick,
+    // drawn (not an emoji) so it is always visible beside the name.
+    void drawVerifiedSeal(Canvas c, float cx, float cy, float r) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        android.graphics.Path seal = new android.graphics.Path();
+        int bumps = 12;
+        for (int i = 0; i < bumps * 2; i++) {
+            double ang = Math.PI * i / bumps - Math.PI / 2;
+            float rad = (i % 2 == 0) ? r : r * 0.86f;
+            float x = cx + (float) Math.cos(ang) * rad;
+            float y = cy + (float) Math.sin(ang) * rad;
+            if (i == 0) seal.moveTo(x, y); else seal.lineTo(x, y);
+        }
+        seal.close();
+        p.setShader(new android.graphics.LinearGradient(cx, cy - r, cx, cy + r,
+                new int[]{Color.parseColor("#38BDF8"), Color.parseColor("#0369A1")},
+                null, android.graphics.Shader.TileMode.CLAMP));
+        c.drawPath(seal, p);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(Math.max(1f, r * 0.08f));
+        p.setColor(Color.argb(220, 255, 255, 255));
+        c.drawPath(seal, p);
+        p.setStrokeCap(Paint.Cap.ROUND);
+        p.setStrokeJoin(Paint.Join.ROUND);
+        p.setStrokeWidth(r * 0.24f);
+        p.setColor(Color.WHITE);
+        android.graphics.Path tick = new android.graphics.Path();
+        tick.moveTo(cx - r * 0.46f, cy + r * 0.02f);
+        tick.lineTo(cx - r * 0.14f, cy + r * 0.36f);
+        tick.lineTo(cx + r * 0.50f, cy - r * 0.38f);
+        c.drawPath(tick, p);
+        p.setStyle(Paint.Style.FILL);
+    }
+    class VerifiedDrawable extends Drawable {
+        @Override public void draw(Canvas c) {
+            Rect b = getBounds();
+            drawVerifiedSeal(c, b.centerX(), b.centerY(),
+                    Math.min(b.width(), b.height()) / 2f - 1f);
+        }
+        @Override public void setAlpha(int alpha) {}
+        @Override public void setColorFilter(android.graphics.ColorFilter cf) {}
+        @Override public int getOpacity() {
+            return android.graphics.PixelFormat.TRANSLUCENT;
+        }
+    }
+    float profileNameTextSize(String name, float base) {
+        int n = name == null ? 0 : name.trim().length();
+        if (n <= 16) return base;
+        if (n <= 22) return base - 2;
+        if (n <= 30) return base - 5;
+        if (n <= 42) return base - 8;
+        return Math.max(15f, base - 10);
+    }
+    /** Full name, never ellipsised: it wraps inside its own width and
+     *  the verified seal rides inline right after the last word. */
+    void setNameWithVerified(TextView v, String name, boolean gold, int sealDp) {
+        v.setSingleLine(false);
+        v.setEllipsize(null);
+        v.setMaxLines(4);
+        if (!gold) {
+            v.setText(name);
+            v.setContentDescription(name);
+            return;
+        }
+        SpannableString ss = new SpannableString(name + " \uFFFC");
+        VerifiedDrawable seal = new VerifiedDrawable();
+        int sz = dp(sealDp);
+        seal.setBounds(0, 0, sz, sz);
+        ss.setSpan(new ImageSpan(seal, ImageSpan.ALIGN_BASELINE),
+                name.length() + 1, name.length() + 2,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
+        v.setText(ss);
+        v.setContentDescription(name + " — Verified Gold Member");
     }
     void drawMemberCard(Canvas c, float w, float h, boolean back) {
         float u = w / 360f; // design units
@@ -7641,7 +8279,7 @@ public class MainActivity extends Activity {
         p.setTextSize(8.5f * u); p.setColor(Color.argb(200, 255, 255, 255));
         c.drawText("MEMBER ID", pad + 50 * u, h * 0.40f + 36 * u, p);
         // photo circle right
-        float cx = w - pad - 34 * u, cy = h * 0.52f, cr = 34 * u;
+        float cx = w - pad - 31 * u, cy = h * 0.50f, cr = 31 * u;
         Bitmap photo = null;
         String uri = sp().getString("user_photo_uri", "");
         if (uri != null && !uri.isEmpty()) {
@@ -7671,39 +8309,104 @@ public class MainActivity extends Activity {
         p.setColor(Color.parseColor("#D4AF37"));
         c.drawCircle(cx, cy, cr, p);
         p.setStyle(Paint.Style.FILL);
-        // member since + name
-        float y = h * 0.74f;
-        p.setTextSize(8.5f * u); p.setColor(Color.argb(200, 255, 255, 255));
-        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        c.drawText(t("সদস্য হয়েছেন", "MEMBER SINCE"), pad, y, p);
-        c.drawText(t("সদস্যের নাম", "MEMBER NAME"), pad + 74 * u, y, p);
-        p.setColor(Color.WHITE);
-        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        p.setTextSize(15 * u);
-        c.drawText(memberSince(), pad, y + 20 * u, p);
+        // Bottom grid (v2.9): the member name gets the full left
+        // width, auto-shrinks, then wraps — it is NEVER ellipsised.
+        // Balance keeps its own reserved column on the right, and
+        // the verified seal is drawn right after the last name line.
         String name = Prefs.isNameSet(this) ? Prefs.name(this)
                 : t("নাম বসান", "Your name");
-        if (isGold()) name += " ✔";
-        p.setTextSize(18.5f * u);
-        c.drawText(ellipsize(p, name, w * 0.50f), pad + 74 * u, y + 21 * u, p);
-        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
-        p.setTextSize(10.5f * u); p.setColor(Color.parseColor("#F0D98C"));
-        String un = Gold.username(this);
-        String line2 = (!un.isEmpty() ? "@" + un : "")
-                + (!sp().getString("profile_email", "").isEmpty()
-                   ? (un.isEmpty() ? "" : "  ·  ")
-                     + sp().getString("profile_email", "") : "");
-        if (!line2.isEmpty())
-            c.drawText(ellipsize(p, line2, w * 0.66f), pad + 74 * u, y + 37 * u, p);
-        // balance bottom-right
-        p.setTextAlign(Paint.Align.RIGHT);
-        p.setTextSize(8.5f * u); p.setColor(Color.argb(200, 255, 255, 255));
-        c.drawText("BALANCE", w - pad, y, p);
-        p.setColor(Color.parseColor("#F0D98C"));
+        String balance = money(totalBalanceBdt());
         p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         p.setTextSize(16 * u);
-        c.drawText(money(totalBalanceBdt()), w - pad, y + 21 * u, p);
+        float balanceW = Math.max(58 * u, p.measureText(balance) + 10 * u);
+        float sealReserve = isGold() ? 22 * u : 0;
+        float nameAvail = Math.max(90 * u,
+                w - pad * 2 - balanceW - sealReserve - 8 * u);
+        float nameSize = 19 * u;
+        p.setTextSize(nameSize);
+        while (nameSize > 14.5f * u && p.measureText(name) > nameAvail) {
+            nameSize -= 0.5f * u;
+            p.setTextSize(nameSize);
+        }
+        java.util.List<String> nameLines =
+                wrapCanvasText(p, name, nameAvail);
+        if (nameLines.size() > 2) {
+            nameSize = 13.5f * u;
+            p.setTextSize(nameSize);
+            nameLines = wrapCanvasText(p, name, nameAvail);
+        }
+        float lineH = nameSize * 1.18f;
+        float metaY = h - 17 * u;
+        float firstBaseline = metaY - 19 * u
+                - (nameLines.size() - 1) * lineH;
+        float labelY = firstBaseline - nameSize - 7 * u;
+        // labels
         p.setTextAlign(Paint.Align.LEFT);
+        p.setTextSize(8.5f * u);
+        p.setColor(Color.argb(200, 255, 255, 255));
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        c.drawText(t("সদস্যের নাম", "MEMBER NAME"), pad, labelY, p);
+        p.setTextAlign(Paint.Align.RIGHT);
+        c.drawText("BALANCE", w - pad, labelY, p);
+        p.setTextAlign(Paint.Align.LEFT);
+        // full name lines + verified seal after the last line
+        p.setColor(Color.WHITE);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(nameSize);
+        float ny = firstBaseline;
+        for (String ln : nameLines) {
+            c.drawText(ln, pad, ny, p);
+            ny += lineH;
+        }
+        if (isGold() && !nameLines.isEmpty()) {
+            String last = nameLines.get(nameLines.size() - 1);
+            float sealCx = pad + p.measureText(last) + 12 * u;
+            float sealCy = firstBaseline + (nameLines.size() - 1) * lineH
+                    - nameSize * 0.34f;
+            drawVerifiedSeal(c, sealCx, sealCy, 8.5f * u);
+        }
+        // balance, right column, aligned with the first name line
+        p.setTextAlign(Paint.Align.RIGHT);
+        p.setTextSize(16 * u);
+        p.setColor(Color.parseColor("#F0D98C"));
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        c.drawText(balance, w - pad, firstBaseline, p);
+        p.setTextAlign(Paint.Align.LEFT);
+        // meta line: member since + username + email
+        p.setTypeface(Typeface.create("sans-serif", Typeface.NORMAL));
+        p.setTextSize(10 * u);
+        p.setColor(Color.parseColor("#F0D98C"));
+        String un = Gold.username(this);
+        String email = sp().getString("profile_email", "");
+        StringBuilder meta = new StringBuilder();
+        meta.append(t("সদস্য হয়েছেন ", "MEMBER SINCE "))
+                .append(memberSince());
+        if (!un.isEmpty()) meta.append("  ·  @").append(un);
+        if (!email.isEmpty()) meta.append("  ·  ").append(email);
+        c.drawText(ellipsize(p, meta.toString(), w - pad * 2), pad, metaY, p);
+    }
+    /** Word-wrap for canvas text; a single over-long word is broken
+     *  by characters so nothing is ever cut off with an ellipsis. */
+    java.util.List<String> wrapCanvasText(Paint p, String text, float maxW) {
+        java.util.List<String> lines = new ArrayList<>();
+        String[] words = (text == null ? "" : text.trim()).split("\\s+");
+        String cur = "";
+        for (String word : words) {
+            if (word.isEmpty()) continue;
+            while (p.measureText(word) > maxW && word.length() > 1) {
+                int cut = word.length() - 1;
+                while (cut > 1 && p.measureText(word.substring(0, cut)) > maxW)
+                    cut--;
+                if (!cur.isEmpty()) { lines.add(cur); cur = ""; }
+                lines.add(word.substring(0, cut));
+                word = word.substring(cut);
+            }
+            String trial = cur.isEmpty() ? word : cur + " " + word;
+            if (p.measureText(trial) <= maxW || cur.isEmpty()) cur = trial;
+            else { lines.add(cur); cur = word; }
+        }
+        if (!cur.isEmpty() || lines.isEmpty()) lines.add(cur);
+        return lines;
     }
     void drawCardBack(Canvas c, float w, float h, float u, float pad, Paint p) {
         float y = h * 0.36f;
@@ -7811,19 +8514,23 @@ public class MainActivity extends Activity {
             toast(t("কার্ড Share করা যায়নি।", "Could not share the card."));
         }
     }
-    void memberCardSection(LinearLayout root) {
+    void memberCardSection(LinearLayout root) { memberCardSection(root, true); }
+    void memberCardSection(LinearLayout root, boolean showEditIcon) {
         LinearLayout sec = card(root);
         sec.setBackground(cardBg(22));
         LinearLayout hr = row();
         hr.addView(tv(t("⭐ আমার Member Card", "⭐ My Member Card"),
                 16, true, TEXT), lpWeight());
-        TextView editIc = tv("✏️", 16, true, GOLD2);
-        editIc.setGravity(Gravity.CENTER);
-        editIc.setLayoutParams(lp(dp(38), dp(38)));
-        editIc.setBackground(roundBg(iconBg(), GOLD, 999));
-        editIc.setContentDescription(t("Profile বদলান", "Edit Profile"));
-        editIc.setOnClickListener(v -> { profileEditing = !profileEditing; render(); });
-        hr.addView(editIc);
+        if (showEditIcon) {
+            TextView editIc = tv("✏️", 16, true, GOLD2);
+            editIc.setGravity(Gravity.CENTER);
+            editIc.setLayoutParams(lp(dp(38), dp(38)));
+            editIc.setBackground(roundBg(iconBg(), GOLD, 999));
+            editIc.setContentDescription(t("Profile বদলান", "Edit Profile"));
+            // Pencil opens a NEW Edit Profile page (not scroll-down).
+            editIc.setOnClickListener(v -> go("profileedit"));
+            hr.addView(editIc);
+        }
         sec.addView(hr, lpW());
         gap(sec, 4);
         sec.addView(tv(t("আপনার member কার্ড — কার্ডে চাপ দিলে উল্টে যাবে।",
@@ -7917,19 +8624,19 @@ public class MainActivity extends Activity {
         hr.addView(avatarView(72));
         gapH(hr, 14);
         LinearLayout mid = col();
-        LinearLayout detailNameRow = row();
-        detailNameRow.setGravity(Gravity.CENTER_VERTICAL);
-        TextView detailName = tv(Prefs.isNameSet(this) ? Prefs.name(this)
-                : t("নাম বসান", "Add your name"), 24, true, TEXT);
-        detailName.setSingleLine(true);
-        detailName.setMaxWidth(dp(isGold() ? 150 : 230));
-        detailName.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        detailNameRow.addView(detailName);
+        String detailFullName = Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("নাম বসান", "Add your name");
+        TextView detailName = tv(detailFullName,
+                profileNameTextSize(detailFullName, 23), true, TEXT);
+        setNameWithVerified(detailName, detailFullName, isGold(), 21);
+        mid.addView(detailName, lpW());
         if (isGold()) {
-            gapH(detailNameRow, 7);
-            detailNameRow.addView(new GoldBadgeView("Gold Member"));
+            gap(mid, 7);
+            LinearLayout badgeRow = row();
+            badgeRow.addView(new GoldBadgeView("Gold Member", 32));
+            mid.addView(badgeRow, lpW());
+            gap(mid, 5);
         }
-        mid.addView(detailNameRow, lpW());
         if (!Gold.username(this).isEmpty())
             mid.addView(tv("@" + Gold.username(this), 13, true, GOLD2));
         mid.addView(tv(isGold()
@@ -7970,7 +8677,7 @@ public class MainActivity extends Activity {
         }
         gap(info, 10);
         Button edit = btn(t("✏️ Edit — তথ্য বদলান", "✏️ Edit details"), true);
-        edit.setOnClickListener(v -> { profileEditing = true; goRoot("profile"); });
+        edit.setOnClickListener(v -> go("profileedit"));
         info.addView(edit, lpW());
         gap(info, 8);
         info.addView(tv(t("নাম, ছবি, Email আর Phone সম্পূর্ণ ইচ্ছাধীন — কিছুই আগে থেকে বসানো নেই, আর এগুলো ফোনেই থাকে।",
@@ -7978,60 +8685,70 @@ public class MainActivity extends Activity {
                 11.5f, false, MUTED));
     }
     void profileIdentityHeader(LinearLayout root) {
-        // v2.5: big bold name like the mockup, realistic gold badge beside it
+        // v2.9 professional identity header: full name on its own
+        // full-width lines (wraps, never truncated), verified seal
+        // inline after the name, Gold badge centred on the next line
+        // fully inside the card — nothing can clip at either edge.
         LinearLayout head = card(root);
         head.setBackground(cardBg(22));
         head.setGravity(Gravity.CENTER_HORIZONTAL);
         head.addView(avatarView(88));
         gap(head, 10);
-        LinearLayout nameRow = row();
-        nameRow.setGravity(Gravity.CENTER);
-        TextView nameTv = tv(Prefs.isNameSet(this) ? Prefs.name(this)
-                : t("আপনার নাম", "Your name"), 27, true, TEXT);
-        nameTv.setSingleLine(true);
-        nameTv.setMaxWidth(dp(isGold() ? 185 : 300));
-        nameTv.setEllipsize(android.text.TextUtils.TruncateAt.END);
-        nameRow.addView(nameTv);
+        String fullName = Prefs.isNameSet(this) ? Prefs.name(this)
+                : t("আপনার নাম", "Your name");
+        TextView nameTv = tv(fullName,
+                profileNameTextSize(fullName, 27), true, TEXT);
+        nameTv.setGravity(Gravity.CENTER);
+        setNameWithVerified(nameTv, fullName, isGold(), 24);
+        head.addView(nameTv, lpW());
         if (isGold()) {
-            gapH(nameRow, 8);
-            nameRow.addView(new GoldBadgeView("Gold Member"));
+            gap(head, 8);
+            LinearLayout badgeRow = row();
+            badgeRow.setGravity(Gravity.CENTER);
+            badgeRow.addView(new GoldBadgeView("Gold Member", 36));
+            head.addView(badgeRow, lpW());
         }
-        head.addView(nameRow, lpW());
         String email = sp().getString("profile_email", "");
         String phone = sp().getString("profile_phone", "");
         String un = Gold.username(this);
         if (!un.isEmpty()) {
-            gap(head, 3);
-            head.addView(tv("@" + un, 13.5f, true, GOLD2));
+            gap(head, 7);
+            TextView unTv = tv("@" + un, 13.5f, true, GOLD2);
+            unTv.setGravity(Gravity.CENTER);
+            head.addView(unTv, lpW());
         }
         if (!email.isEmpty()) {
             gap(head, 3);
-            head.addView(tv("✉️ " + email, 13, false, MUTED));
+            TextView emailTv = tv("✉️ " + email, 13, false, MUTED);
+            emailTv.setGravity(Gravity.CENTER);
+            head.addView(emailTv, lpW());
         }
         if (!phone.isEmpty()) {
             gap(head, 2);
-            head.addView(tv("☎️ " + phone, 13, false, MUTED));
+            TextView phoneTv = tv("☎️ " + phone, 13, false, MUTED);
+            phoneTv.setGravity(Gravity.CENTER);
+            head.addView(phoneTv, lpW());
         }
         if (!isGold()) {
             gap(head, 10);
-            GoldBadgeView premium = new GoldBadgeView("Gold Member");
+            GoldBadgeView premium = new GoldBadgeView("Gold Member", 36);
             premium.setOnClickListener(v -> go("gold"));
             head.addView(premium);
             gap(head, 4);
-            head.addView(tv(t("Verified badge আর premium feature পেতে চাপ দিন",
+            TextView hint = tv(t("Verified badge আর premium feature পেতে চাপ দিন",
                     "Tap for the Verified badge & premium features"),
-                    11.5f, false, MUTED));
+                    11.5f, false, MUTED);
+            hint.setGravity(Gravity.CENTER);
+            head.addView(hint, lpW());
         }
     }
-    void screenProfile(LinearLayout root) {
-        String month = thisMonth();
+    void screenProfileEdit(LinearLayout root) {
+        // v2.9: dedicated Edit Profile page (pencil opens this new
+        // screen). Preview on top, every edit option below it, then
+        // the member-card colour / download / share options.
         String email = sp().getString("profile_email", "");
         String phone = sp().getString("profile_phone", "");
-
         profileIdentityHeader(root);
-        // v2.4: beautiful member card (small edit icon, no big button)
-        memberCardSection(root);
-        if (profileEditing) {
             LinearLayout head = card(root);
             head.setBackground(cardBg(22));
             fieldLabel(head, t("আপনার নাম (Name) — ইচ্ছা হলে", "Your name (optional)"));
@@ -8088,14 +8805,17 @@ public class MainActivity extends Activity {
                         .putString("username", un)
                         .putString("profile_email", em)
                         .putString("profile_phone", ph).apply();
-                profileEditing = false;
                 toast(t("✅ Save হয়েছে।", "✅ Saved."));
-                render();
+                if (!stack.isEmpty()) onBackPressed();
+                else goRoot("profile");
             });
             br.addView(save, lpWeight());
             gapH(br, 8);
             Button cancel = btn(t("বাতিল", "Cancel"), false);
-            cancel.setOnClickListener(v -> { profileEditing = false; render(); });
+            cancel.setOnClickListener(v -> {
+                if (!stack.isEmpty()) onBackPressed();
+                else goRoot("profile");
+            });
             br.addView(cancel, lpWeight());
             head.addView(br, lpW());
             gap(head, 8);
@@ -8126,8 +8846,16 @@ public class MainActivity extends Activity {
                 });
                 head.addView(rm);
             }
-        }
+        memberCardSection(root, false);
+    }
+    void screenProfile(LinearLayout root) {
+        String month = thisMonth();
+        String email = sp().getString("profile_email", "");
+        String phone = sp().getString("profile_phone", "");
 
+        profileIdentityHeader(root);
+        // v2.4: beautiful member card (small edit icon, no big button)
+        memberCardSection(root);
         // Gold Member: prominent, right under the profile card so it is
         // easy to find (user request 2026-12-30; was at the very bottom).
         LinearLayout goldCard = card(root);
@@ -8143,10 +8871,17 @@ public class MainActivity extends Activity {
                     "Tap here for the Verified badge & all premium features"),
                 12, false, MUTED));
         goldRow.addView(goldMid, lpWeight());
-        goldRow.addView(new GoldBadgeView(isGold() ? "Gold Member" : "Premium"));
-        gapH(goldRow, 4);
+        gapH(goldRow, 6);
         goldRow.addView(tv("›", 24, true, GOLD));
         goldCard.addView(goldRow, lpW());
+        gap(goldCard, 9);
+        LinearLayout goldBadgeRow = row();
+        View goldBadgeSpacer = new View(this);
+        goldBadgeSpacer.setLayoutParams(lp(dp(58), dp(1)));
+        goldBadgeRow.addView(goldBadgeSpacer);
+        goldBadgeRow.addView(new GoldBadgeView(
+                isGold() ? "Gold Member" : "Premium", 32));
+        goldCard.addView(goldBadgeRow, lpW());
         goldCard.setOnClickListener(v -> go("gold"));
 
         // My Savings: header + See All, then 3 beautiful cards
@@ -8521,16 +9256,16 @@ public class MainActivity extends Activity {
         } else {
             LinearLayout act = card(root);
             Button off = btn(t("Gold Member বন্ধ করুন", "Deactivate Gold Member"), false);
-            off.setOnClickListener(v -> new AlertDialog.Builder(this, dialogStyle())
-                    .setTitle(t("Gold Member বন্ধ করবেন?", "Deactivate Gold Member?"))
-                    .setMessage(t("Badge আর premium feature বন্ধ হয়ে যাবে। হিসাবের তথ্য মুছবে না, code দিয়ে আবার চালু করা যাবে।",
-                            "Badge and premium features turn off. Your data is not deleted; the code can reactivate."))
-                    .setPositiveButton(t("বন্ধ করুন", "Deactivate"), (d, w) -> {
+            off.setOnClickListener(v -> messageDialog(
+                    t("👑 Gold Member বন্ধ করবেন?", "👑 Deactivate Gold Member?"),
+                    t("Badge আর premium feature বন্ধ হয়ে যাবে। হিসাবের তথ্য মুছবে না, code দিয়ে আবার চালু করা যাবে।",
+                            "Badge and premium features turn off. Your data is not deleted; the code can reactivate."),
+                    t("বন্ধ করুন", "Deactivate"), () -> {
                         Gold.deactivate(this);
                         sp().edit().putBoolean("gold_request_sent", false).apply();
                         render();
-                    })
-                    .setNegativeButton(t("বাতিল", "Cancel"), null).show());
+                    },
+                    t("বাতিল", "Cancel")));
             act.addView(off, lpW());
         }
     }
@@ -8919,7 +9654,7 @@ public class MainActivity extends Activity {
             {"🤝 Debts পাওনা দেনা loan emi", "debts"}, {"🕌 Zakat যাকাত", "zakat"},
             {"📄 Reports রিপোর্ট csv pdf", "reports"}, {"🗓️ Calendar ক্যালেন্ডার", "calendar"},
             {"💱 Currencies মুদ্রা dollar btc sol rate দাম", "currencies"},
-            {"🔔 Notifications নোটিফিকেশন", "notifs"}, {"👤 Profile প্রোফাইল নাম", "profile"}, {"👤 Profile Details তথ্য edit", "profiledetails"},
+            {"🔔 Notifications নোটিফিকেশন", "notifs"}, {"👤 Profile প্রোফাইল নাম", "profile"}, {"👤 Profile Details তথ্য", "profiledetails"}, {"✏️ Edit Profile প্রোফাইল বদলান", "profileedit"},
             {"⚙️ Settings সেটিংস backup theme ভাষা", "settings"},
             {"🌟 Features ফিচার", "features"}, {"📄 Privacy Policy গোপনীয়তা", "privacy"},
             {"👨‍💻 Developer Info", "developer"}, {"ℹ️ About", "about"},
@@ -9547,18 +10282,17 @@ public class MainActivity extends Activity {
     }
     void stayDialog() {
         boolean stay = UpdateChecker.stayOn(this);
-        new AlertDialog.Builder(this, dialogStyle()).setTitle("Stay")
-                .setMessage(t("বর্তমান version-এই থাকতে চাইলে Update-এর খবর আর দেখাবে না। পরে যেকোনো সময় \"Check For Updates\" চেপে নিজে চেক করতে পারবেন।",
-                        "Staying on the current version turns off update alerts. You can still check manually any time."))
-                .setPositiveButton(stay
-                        ? t("Update-এর খবর চালু করুন", "Turn update alerts on")
+        messageDialog(t("🔄 Stay — এই version-এই থাকুন", "🔄 Stay on this version"),
+                t("বর্তমান version-এই থাকতে চাইলে Update-এর খবর আর দেখাবে না। পরে যেকোনো সময় \"Check For Updates\" চেপে নিজে চেক করতে পারবেন।",
+                        "Staying on the current version turns off update alerts. You can still check manually any time."),
+                stay ? t("Update-এর খবর চালু করুন", "Turn update alerts on")
                         : t("বর্তমান version-এই থাকুন", "Stay on current version"),
-                        (d, w) -> {
-                            UpdateChecker.setStay(this, !stay);
-                            render();
-                            if (stay) maybeAutoUpdateCheck(true);
-                        })
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                () -> {
+                    UpdateChecker.setStay(this, !stay);
+                    render();
+                    if (stay) maybeAutoUpdateCheck(true);
+                },
+                t("বাতিল", "Cancel"));
     }
     boolean notifPermissionMissing() {
         return Build.VERSION.SDK_INT >= 33
@@ -9603,14 +10337,12 @@ public class MainActivity extends Activity {
     }
     void maybeAskNotifPermission() {
         if (UpdateChecker.notificationsAllowed(this)) return;
-        new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("🔔 Notification চালু করুন", "🔔 Enable notifications"))
-                .setMessage(t("নতুন version, বিল, Budget আর সারাংশের খবর জানাতে Notification permission লাগবে। পরের ধাপে ফোন জিজ্ঞেস করলে Allow চাপুন।",
-                        "New-version, bill, budget and summary alerts need the Notification permission. Tap Allow on the next screen."))
-                .setPositiveButton(t("ঠিক আছে, চালু করুন", "OK, enable"),
-                        (d, w) -> requestNotifPermissionOrSettings())
-                .setNegativeButton(t("এখন না", "Not now"), null)
-                .show();
+        messageDialog(t("🔔 Notification চালু করুন", "🔔 Enable notifications"),
+                t("নতুন version, বিল, Budget আর সারাংশের খবর জানাতে Notification permission লাগবে। পরের ধাপে ফোন জিজ্ঞেস করলে Allow চাপুন।",
+                        "New-version, bill, budget and summary alerts need the Notification permission. Tap Allow on the next screen."),
+                t("ঠিক আছে, চালু করুন", "OK, enable"),
+                () -> requestNotifPermissionOrSettings(),
+                t("এখন না", "Not now"));
     }
     /** One contextual ask after entering the app (v2.7), only while
      *  auto-check is ON and notifications cannot be shown. The
@@ -9699,12 +10431,11 @@ public class MainActivity extends Activity {
         TextView err = tv("", 12.5f, true, RED);
         err.setVisibility(View.GONE);
         gap(box, 8); box.addView(err, lpW());
-        AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                .setTitle(t("🔐 Encrypted Backup", "🔐 Encrypted Backup"))
-                .setView(box)
-                .setPositiveButton(t("ফাইল সেভ করুন", "Save file"), null)
-                .setNegativeButton(t("বাতিল", "Cancel"), null).show();
-        dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+        AppDialog dlg = appDialog(t("🔐 Encrypted Backup", "🔐 Encrypted Backup"),
+                box,
+                t("ফাইল সেভ করুন", "Save file"), null,
+                t("বাতিল", "Cancel"), null, null, null);
+        dlg.positiveButton.setOnClickListener(v -> {
             String p1 = pw.getText().toString();
             String p2 = pw2.getText().toString();
             String error = p1.length() < 6
@@ -9784,13 +10515,12 @@ public class MainActivity extends Activity {
     void reloadAutoBackup() {
         if (!requireGold("Auto Backup", "Auto Backup")) return;
         if (BackupUtil.autoBackupFolder(this).isEmpty()) {
-            new AlertDialog.Builder(this, dialogStyle())
-                    .setTitle(t("Auto Backup Folder", "Auto Backup Folder"))
-                    .setMessage(t("একবার Folder বেছে দিন (যেমন Documents/Downloads)। এরপর প্রতিবার একই Folder-এ Backup হবে, আর জিজ্ঞেস করবে না।",
-                            "Pick a folder once (e.g. Documents/Downloads). Backups then always go to that same folder."))
-                    .setPositiveButton(t("Folder বেছে নিন", "Pick folder"),
-                            (d, w) -> pickAutoBackupFolder())
-                    .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+            messageDialog(t("💾 Auto Backup Folder", "💾 Auto Backup Folder"),
+                    t("একবার Folder বেছে দিন (যেমন Documents/Downloads)। এরপর প্রতিবার একই Folder-এ Backup হবে, আর জিজ্ঞেস করবে না।",
+                            "Pick a folder once (e.g. Documents/Downloads). Backups then always go to that same folder."),
+                    t("Folder বেছে নিন", "Pick folder"),
+                    () -> pickAutoBackupFolder(),
+                    t("বাতিল", "Cancel"));
             return;
         }
         toast(t("Backup নেওয়া হচ্ছে…", "Backing up…"));
@@ -9867,7 +10597,7 @@ public class MainActivity extends Activity {
         updateSheetShowing = true;
         Dialog dialog = new Dialog(this, dialogStyle());
         LinearLayout sheet = col();
-        sheet.setBackground(roundBg(CARD, BORDER, 24));
+        sheet.setBackground(roundBg(CARD, GOLD, 26));
         pad(sheet, 20, 18, 20, 18);
         TextView ver = tv(version.startsWith("v") || version.startsWith("V")
                 ? version : "v" + version, 26, true, ACCENT2);
@@ -9926,11 +10656,10 @@ public class MainActivity extends Activity {
         });
         update.setOnClickListener(v -> {
             if (!UpdateChecker.canRequestPackageInstalls(this)) {
-                new AlertDialog.Builder(this, dialogStyle())
-                        .setTitle(t("Install-এর অনুমতি লাগবে", "Install permission needed"))
-                        .setMessage(t("Update install করতে ফোনের Settings-এ এই অ্যাপকে \"Unknown apps install\" অনুমতি দিতে হবে। Settings খুলে অনুমতি দিয়ে ফিরে এসে আবার Update চাপুন।",
-                                "To install the update, allow this app to install unknown apps in Settings, then tap Update again."))
-                        .setPositiveButton(t("Settings খুলুন", "Open Settings"), (d, w) -> {
+                messageDialog(t("⬇️ Install-এর অনুমতি লাগবে", "⬇️ Install permission needed"),
+                        t("Update install করতে ফোনের Settings-এ এই অ্যাপকে \"Unknown apps install\" অনুমতি দিতে হবে। Settings খুলে অনুমতি দিয়ে ফিরে এসে আবার Update চাপুন।",
+                                "To install the update, allow this app to install unknown apps in Settings, then tap Update again."),
+                        t("Settings খুলুন", "Open Settings"), () -> {
                             externalIntent = true;
                             try { startActivity(UpdateChecker.installPermissionIntent(this)); }
                             catch (Exception e) {
@@ -9938,8 +10667,8 @@ public class MainActivity extends Activity {
                                         Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES)); }
                                 catch (Exception ignored) {}
                             }
-                        })
-                        .setNegativeButton(t("বাতিল", "Cancel"), null).show();
+                        },
+                        t("বাতিল", "Cancel"));
                 return;
             }
             if (UpdateChecker.pendingApkUrl(this).isEmpty()) {
@@ -10080,6 +10809,9 @@ public class MainActivity extends Activity {
         featureRow(c, "💳", t("কার্ডের ধরন, রঙ, Pin, লুকানো, শাখা", "Card type, colour, pin, hide, branch"),
                 t("Visa/Mastercard Debit-Credit, খাতার নিজের রঙ, 📌 প্রিয় খাতা উপরে, মোট থেকে লুকানো, শাখার নাম/নম্বর",
                         "Visa/Mastercard debit-credit, account colour, 📌 pin on top, hide from total, branch name/number"), "accounts");
+        featureRow(c, "👛", t("সব খাতা এক জায়গায় বাছুন", "Every account in one picker"),
+                t("হিসাব যোগের সময় নিজের খাতা ছাড়াও সব মোবাইল ব্যাংকিং, বাংলাদেশের সব ব্যাংক, সব Digital Exchange, নগদ, কার্ড, ওয়ালেট ও Custom — যেটায় চাপ দেবেন সেটাই তৈরি হয়ে বেছে যাবে, বাংলা/English খোঁজা যায়",
+                        "When adding an entry: your accounts plus all mobile banking, all Bangladesh banks, all digital exchanges, cash, card, wallet & custom — tap any and it is created and selected; Bangla/English search"), "add");
         featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
                 t("নিজের মতো আইকন আর রং দিয়ে সাজান, Other বাছলে নতুন খাত তৈরি হয়",
                         "Your own icons and colours; Other creates a new category"), "categories");
@@ -10110,8 +10842,8 @@ public class MainActivity extends Activity {
                 t("মাসিক লক্ষ্য, badge, streak, graph, আয়ের % সঞ্চয়, সেরা মাস, জরুরি তহবিল",
                         "Monthly goal, badge, streak, graph, % of income, best month, emergency fund"), "savings");
         featureRow(c, "👤", t("Profile", "Profile"),
-                t("বড় bold নামের পাশে ঝকঝকে সোনালি Gold Member badge, সুন্দর Member Card (চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details",
-                        "Shiny gold Gold Member badge beside your big bold name, beautiful member card (tap to flip, colours, download/share), small edit icon, Profile Details in Settings"), "profile");
+                t("পুরো বড় bold নাম (কখনো কাটা নয়), নামের পাশে Verified ✔ seal, ঝকঝকে সোনালি Gold Member badge, সুন্দর Member Card (পুরো নামসহ, চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details",
+                        "Your full big bold name (never cut off), Verified seal beside it, shiny Gold Member badge, beautiful member card with your full name (tap to flip, colours, download/share), small edit icon, Profile Details in Settings"), "profile");
         featureRow(c, "🕌", t("👑 যাকাত হিসাব", "👑 Zakat Calculator"),
                 t("নিসাবসহ ২.৫% হিসাব, হিজরি তারিখে যাকাতের Reminder", "2.5% with nisab check, Hijri-date zakat reminder"), "zakat");
         featureRow(c, "🌙", t("👑 ঈদ ও রমজান বাজেট", "👑 Eid & Ramadan Budget"),
@@ -10137,8 +10869,8 @@ public class MainActivity extends Activity {
                 t("একাধিক দিন (শুক্র/শনি ইত্যাদি) বেছে নিন — Calendar ও সাপ্তাহিক Analysis-এ 🏖️ চিহ্ন থাকবে",
                         "Pick multiple days (Fri/Sat etc.) — marked 🏖️ in Calendar & weekly analysis"), "settings");
         featureRow(c, "🎨", t("Theme ও সাজ", "Themes & Appearance"),
-                t("Dark/Mid/Light/System, Accent Color (👑 সোনালি), Text Size, বাংলা/English, সংখ্যা ও তারিখের ধরন",
-                        "Dark/Mid/Light/System, accent colour (👑 gold), text size, Bangla/English, number & date formats"), "settings");
+                t("Dark/Mid/Light/System, Accent Color (👑 সোনালি), Text Size, বাংলা/English, সংখ্যা ও তারিখের ধরন; সব picker/dialog গোল কার্ড, সোনালি border আর iconসহ অ্যাপের নিজের design-এ",
+                        "Dark/Mid/Light/System, accent colour (👑 gold), text size, Bangla/English, number & date formats; every picker/dialog in the app's own rounded gold-bordered design with icons"), "settings");
         featureRow(c, "🔄", "App Update",
                 t("অ্যাপ খুললেই ও প্রায় প্রতি ১৫ মিনিটে নিজে থেকে খুঁজে notification ও popup-এ জানাবে, অ্যাপের ভেতরেই download",
                         "Checks on open and about every 15 minutes; announced by notification & popup, in-app download"), "settings");
@@ -10444,12 +11176,11 @@ public class MainActivity extends Activity {
             TextView err = tv("", 12.5f, true, RED);
             err.setVisibility(View.GONE);
             gap(box, 8); box.addView(err, lpW());
-            AlertDialog dlg = new AlertDialog.Builder(this, dialogStyle())
-                    .setTitle(t("🔐 Encrypted Backup", "🔐 Encrypted Backup"))
-                    .setView(box)
-                    .setPositiveButton(t("খুলুন", "Unlock"), null)
-                    .setNegativeButton(t("বাতিল", "Cancel"), null).show();
-            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+            AppDialog dlg = appDialog(t("🔐 Encrypted Backup", "🔐 Encrypted Backup"),
+                    box,
+                    t("খুলুন", "Unlock"), null,
+                    t("বাতিল", "Cancel"), null, null, null);
+            dlg.positiveButton.setOnClickListener(v -> {
                 String password = pw.getText().toString();
                 new Thread(() -> {
                     String plain = BackupUtil.decryptBackupJson(text, password);
