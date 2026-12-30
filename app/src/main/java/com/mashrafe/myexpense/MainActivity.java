@@ -158,6 +158,74 @@ public class MainActivity extends Activity {
         return false;
     }
     String goldLock() { return isGold() ? "" : " 🔒👑"; }
+    /** Tapping the Verified seal / Gold badge shows every premium
+     *  benefit, with a button through to the Gold Member page. */
+    void goldBenefitsDialog() {
+        LinearLayout box = col(); pad(box, 20, 8, 20, 0);
+        LinearLayout badgeRow = row();
+        badgeRow.setGravity(Gravity.CENTER);
+        GoldBadgeView headBadge = new GoldBadgeView("Gold Member", 44);
+        headBadge.setClickable(false);
+        headBadge.setOnClickListener(null);
+        badgeRow.addView(headBadge);
+        box.addView(badgeRow, lpW());
+        gap(box, 8);
+        TextView status = tv(isGold()
+                ? t("✔ Verified — আপনার সব premium feature চালু আছে।",
+                        "✔ Verified — all your premium features are on.")
+                    + (Gold.expiryIso(this).isEmpty() ? ""
+                       : t(" মেয়াদ শেষ: ", " Expires: ")
+                               + dateShort(Gold.expiryIso(this)))
+                : t("Verified ✔ badge আর নিচের সব premium feature Gold Member-দের জন্য।",
+                        "The Verified ✔ badge and every premium feature below are for Gold Members."),
+                13, true, GOLD2);
+        status.setGravity(Gravity.CENTER);
+        box.addView(status, lpW());
+        gap(box, 10);
+        ScrollView sv = new ScrollView(this);
+        LinearLayout list = col();
+        sv.addView(list);
+        box.addView(sv, new LinearLayout.LayoutParams(-1, dp(420)));
+        String[][] feats = {
+            {"✔", t("Verified badge + Gold Member পরিচয় (Profile, Member Card সব জায়গায়)", "Verified badge + Gold Member identity (Profile & Member Card)")},
+            {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৫ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 5 / 10)")},
+            {"💱", t("সব currency ও crypto, নিজের বানানোও (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)", "All currencies & crypto incl. custom (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)")},
+            {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
+            {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
+            {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
+            {"💾", t("Auto Backup (নিজে থেকে Backup)", "Auto Backup")},
+            {"🎙️", t("Voice দিয়ে হিসাব লেখা", "Voice entry")},
+            {"🧾", t("রসিদের ছবি", "Receipt photo")},
+            {"📊", t("বাৎসরিক Analysis আর তুলনা", "Yearly analysis & comparison")},
+            {"🕌", t("যাকাত হিসাব + হিজরি Reminder", "Zakat calculator + Hijri reminder")},
+            {"🌙", t("ঈদ ও রমজান বাজেট", "Eid & Ramadan budget")},
+            {"🧩", t("Widget-এর সব ধরন (Balance-সহ)", "All widget types (incl. balance)")},
+            {"🙈", t("গোপন Mode আর Fingerprint দিয়ে খোলা", "Privacy mode & fingerprint unlock")},
+        };
+        for (String[] f : feats) {
+            LinearLayout line = row();
+            LinearLayout.LayoutParams lp2 = lpW();
+            lp2.topMargin = dp(4); lp2.bottomMargin = dp(4);
+            line.setLayoutParams(lp2);
+            line.setBackground(roundBg(BG, BORDER, 14));
+            pad(line, 10, 8, 10, 8);
+            line.addView(goldCircle(f[0], 38));
+            gapH(line, 10);
+            line.addView(tv(f[1], 13, false, TEXT), lpWeight());
+            line.addView(tv(isGold() ? "✔" : "🔒", 13, true,
+                    isGold() ? ACCENT2 : GOLD2));
+            list.addView(line);
+        }
+        gap(box, 8);
+        box.addView(tv(t("আগের সব হিসাব যেমন আছে তেমনই থাকবে — Gold না হলেও কোনো তথ্য মুছবে না।",
+                "All your existing data stays as it is — nothing is deleted without Gold."),
+                11.5f, false, MUTED));
+        appDialog(t("👑 Gold Member-এর সুবিধা", "👑 Gold Member benefits"),
+                box,
+                t("👑 Gold Member page", "👑 Gold Member page"),
+                () -> go("gold"),
+                t("বন্ধ করুন", "Close"), null, null, null);
+    }
     String t(String bn, String en) { return bn() ? bn : en; }
     Db db() { return Db.get(this); }
     int dp(float v) {
@@ -2389,6 +2457,10 @@ public class MainActivity extends Activity {
             {"city bank|সিটি ব্যাংক", "C", "#ED1C24", "City Bank", "city"},
             {"eastern|ইস্টার্ন", "E", "#00843D", "Eastern Bank", "eastern"},
             {"sibl|social islami|সোশ্যাল", "S", "#009444", "Social Islami Bank", "socialislami"},
+            {"global islami|গ্লোবাল ইসলামী", "G", "#009444", "Global Islami Bank", ""},
+            {"shahjalal|শাহজালাল", "SJ", "#009444", "Shahjalal Islami Bank", ""},
+            {"al.?arafah|আল-আরাফাহ", "AA", "#009444", "Al-Arafah Islami Bank", ""},
+            {"fsibl|first security|ফার্স্ট সিকিউরিটি", "FS", "#0057A8", "First Security Islami Bank", ""},
             {"islami|ইসলামী", "I", "#009444", "Islami Bank", "islami"},
             {"pubali|পূবালী", "P", "#F26522", "Pubali Bank", "pubali"},
             {"sonali|সোনালী", "S", "#FFC72C", "Sonali Bank", "sonali"},
@@ -2404,8 +2476,6 @@ public class MainActivity extends Activity {
             {"trust bank|ট্রাস্ট", "T", "#007A3D", "Trust Bank", ""},
             {"standard chartered", "SC", "#0072AA", "Standard Chartered", ""},
             {"hsbc", "H", "#DB0011", "HSBC", ""},
-            {"shahjalal|শাহজালাল", "SJ", "#009444", "Shahjalal Islami Bank", ""},
-            {"al.?arafah|আল-আরাফাহ", "AA", "#009444", "Al-Arafah Islami Bank", ""},
             {"exim|এক্সিম", "EX", "#0057A8", "EXIM Bank", "exim"},
             {"one bank|ওয়ান ব্যাংক", "1", "#ED1C24", "ONE Bank", "onebank"},
             {"premier|প্রিমিয়ার", "P", "#0057A8", "Premier Bank", ""},
@@ -2416,7 +2486,6 @@ public class MainActivity extends Activity {
             {"midland|মিডল্যান্ড", "M", "#ED1C24", "Midland Bank", "midland"},
             {"jamuna|যমুনা", "J", "#0057A8", "Jamuna Bank", "jamuna"},
             {"padma|পদ্মা", "P", "#ED1C24", "Padma Bank", ""},
-            {"global islami|গ্লোবাল ইসলামী", "G", "#009444", "Global Islami Bank", ""},
             {"union bank|ইউনিয়ন", "U", "#0057A8", "Union Bank", ""},
             {"bengal commercial|বেঙ্গল", "B", "#007A3D", "Bengal Commercial Bank", ""},
             {"community bank|কমিউনিটি", "C", "#0057A8", "Community Bank", ""},
@@ -2429,10 +2498,10 @@ public class MainActivity extends Activity {
             {"karmasangsthan|কর্মসংস্থান", "K", "#009444", "Karmasangsthan Bank", ""},
             {"rajshahi krishi|রাজশাহী কৃষি", "R", "#009444", "Rajshahi Krishi Bank", ""},
             {"dhaka bank|ঢাকা ব্যাংক", "D", "#0057A8", "Dhaka Bank", "dhaka"},
+            {"national bank of pakistan|ন্যাশনাল ব্যাংক অব পাকিস্তান", "NBP", "#009444", "National Bank of Pakistan", ""},
             {"national bank|ন্যাশনাল", "N", "#ED1C24", "National Bank", ""},
             {"uttara bank|উত্তরা", "U", "#007A3D", "Uttara Bank", "uttara"},
             {"ab bank|এবি ব্যাংক", "AB", "#ED1C24", "AB Bank", "abbank"},
-            {"fsibl|first security|ফার্স্ট সিকিউরিটি", "FS", "#0057A8", "First Security Islami Bank", ""},
             {"standard bank|স্ট্যান্ডার্ড ব্যাংক", "S", "#007A3D", "Standard Bank", ""},
             {"simanto|সীমান্ত", "S", "#0057A8", "Simanto Bank", ""},
             {"police|পুলিশ", "P", "#003087", "Community Bank", ""},
@@ -2443,9 +2512,13 @@ public class MainActivity extends Activity {
             {"cellfin", "C", "#009444", "CellFin", ""},
             {"visa", "VISA", "#1A1F71", "Visa", ""},
             {"mastercard|master card", "MC", "#EB001B", "Mastercard", ""},
-            {"payoneer", "P", "#FF4800", "Payoneer", ""},
-            {"wise", "W", "#00B9A3", "Wise", ""},
-            {"paypal", "PP", "#003087", "PayPal", ""},
+            {"payoneer|পেওনিয়ার", "P", "#FF4800", "Payoneer", ""},
+            {"wise|ওয়াইজ", "W", "#00B9A3", "Wise", ""},
+            {"paypal|পেপ্যাল", "PP", "#003087", "PayPal", ""},
+            {"skrill|স্ক্রিল", "S", "#862165", "Skrill", ""},
+            {"neteller|নেটেলার", "N", "#8DC63F", "Neteller", ""},
+            {"trust wallet|ট্রাস্ট ওয়ালেট", "TW", "#3375BB", "Trust Wallet", ""},
+            {"metamask|মেটামাস্ক", "MM", "#E2761B", "MetaMask", ""},
             {"binance|বাইনান্স", "B", "#F0B90B", "Binance", "binance"},
             {"coinbase|কয়েনবেস", "C", "#0052FF", "Coinbase", "coinbase"},
             {"kraken|ক্র্যাকেন", "K", "#5741D9", "Kraken", "kraken"},
@@ -2488,6 +2561,9 @@ public class MainActivity extends Activity {
         return v;
     }
     View accountBadge(Db.Account a, int sizeDp) {
+        // "নগদ" means cash as well as Nagad — a Cash account must
+        // never wear the Nagad logo.
+        if ("cash".equals(a.type)) return goldCircle(accountTypeIcon(a.type), sizeDp);
         String probe = (a.name == null ? "" : a.name) + " "
                 + (a.cardType == null ? "" : a.cardType);
         String[] br = brandFor(probe, a.type);
@@ -2580,10 +2656,20 @@ public class MainActivity extends Activity {
         {"Bitget","বিটগেট","bitget","B","#00C9D6","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
         {"HTX","এইচটিএক্স","htx","H","#1B5AF9","ডিজিটাল এক্সচেঞ্জ","Digital Exchange"},
     };
+    static final String[][] WALLETS = {
+        {"Payoneer","পেওনিয়ার","","P","#FF4800","ডিজিটাল ওয়ালেট","Digital Wallet"},
+        {"Wise","ওয়াইজ","","W","#00B9A3","ডিজিটাল ওয়ালেট","Digital Wallet"},
+        {"PayPal","পেপ্যাল","","PP","#003087","ডিজিটাল ওয়ালেট","Digital Wallet"},
+        {"Skrill","স্ক্রিল","","S","#862165","ডিজিটাল ওয়ালেট","Digital Wallet"},
+        {"Neteller","নেটেলার","","N","#8DC63F","ডিজিটাল ওয়ালেট","Digital Wallet"},
+        {"Trust Wallet","ট্রাস্ট ওয়ালেট","","TW","#3375BB","ক্রিপ্টো ওয়ালেট","Crypto Wallet"},
+        {"MetaMask","মেটামাস্ক","","MM","#E2761B","ক্রিপ্টো ওয়ালেট","Crypto Wallet"},
+    };
     interface BrandCb { void picked(String[] entry); }
     void brandPicker(String kind, BrandCb cb) {
         String[][] all = "bank".equals(kind) ? BANKS_BD
-                : "exchange".equals(kind) ? EXCHANGES : MOBILE_BD;
+                : "exchange".equals(kind) ? EXCHANGES
+                : "wallet".equals(kind) ? WALLETS : MOBILE_BD;
         LinearLayout box = col(); pad(box, 18, 8, 18, 0);
         EditText search = input(t("🔎 বাংলা বা English-এ খুঁজুন", "🔎 Search Bangla or English"),
                 "", false);
@@ -2597,7 +2683,9 @@ public class MainActivity extends Activity {
                         ? t("🏦 ব্যাংক বেছে নিন", "🏦 Choose a bank")
                         : "exchange".equals(kind)
                                 ? t("🪙 ডিজিটাল এক্সচেঞ্জ বেছে নিন", "🪙 Choose a digital exchange")
-                                : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"),
+                                : "wallet".equals(kind)
+                                        ? t("👛 ওয়ালেট বেছে নিন", "👛 Choose a wallet")
+                                        : t("📱 মোবাইল ব্যাংকিং বেছে নিন", "📱 Choose mobile banking"),
                 box, null, null, t("বাতিল", "Cancel"), null, null, null);
         Runnable build = () -> {
             list.removeAllViews();
@@ -3833,6 +3921,10 @@ public class MainActivity extends Activity {
                     render();
                 }));
         fc.addView(accBtn, lpW());
+        gap(fc, 5);
+        fc.addView(tv(t("চাপ দিলে সব অপশন আসবে: 📱 মোবাইল ব্যাংকিং (বিকাশ, নগদ, রকেট, উপায়সহ সব) • 🏦 বাংলাদেশের সব ব্যাংক • 🪙 ডিজিটাল এক্সচেঞ্জ/ক্রিপ্টো • 👛 ওয়ালেট • 💵 নগদ • 💳 কার্ড",
+                        "Tap for every option: 📱 all mobile banking (bKash, Nagad, Rocket, Upay…) • 🏦 all Bangladesh banks • 🪙 digital exchanges/crypto • 👛 wallets • 💵 cash • 💳 cards"),
+                11.5f, false, MUTED));
         if (fType.equals("transfer")) {
             gap(fc, 12);
             fieldLabel(fc, t("কোন খাতায় যাবে (To Account)", "To account"));
@@ -3999,7 +4091,9 @@ public class MainActivity extends Activity {
         a.name = name;
         a.type = type;
         a.cardType = cardType == null ? "" : cardType;
-        a.currency = "exchange".equals(type) ? "USDT" : "BDT";
+        a.currency = "exchange".equals(type) ? "USDT"
+                : "wallet".equals(type) && !"ওয়ালেট (Wallet)".equals(name)
+                        && !"Wallet".equals(name) ? "USD" : "BDT";
         a.opening = 0;
         a.branch = "";
         a.color = color;
@@ -4138,15 +4232,17 @@ public class MainActivity extends Activity {
                 shown += existingShown;
             }
             // ---- every possible new account ----
-            String[][][] brandGroups = {MOBILE_BD, BANKS_BD, EXCHANGES};
-            String[] groupTypes = {"mobile", "bank", "exchange"};
+            String[][][] brandGroups = {MOBILE_BD, BANKS_BD, EXCHANGES, WALLETS};
+            String[] groupTypes = {"mobile", "bank", "exchange", "wallet"};
             String[] groupHeads = {
                 t("📱 মোবাইল ব্যাংকিং — সব (", "📱 Mobile banking — all (")
                         + bnNum(String.valueOf(MOBILE_BD.length)) + ")",
                 t("🏦 ব্যাংক — বাংলাদেশের সব (", "🏦 Banks — all Bangladesh (")
                         + bnNum(String.valueOf(BANKS_BD.length)) + ")",
-                t("🪙 ডিজিটাল এক্সচেঞ্জ — সব (", "🪙 Digital exchanges — all (")
+                t("🪙 ডিজিটাল এক্সচেঞ্জ / ক্রিপ্টো — সব (", "🪙 Digital exchanges / crypto — all (")
                         + bnNum(String.valueOf(EXCHANGES.length)) + ")",
+                t("👛 ওয়ালেট — সব (", "👛 Wallets — all (")
+                        + bnNum(String.valueOf(WALLETS.length)) + ")",
             };
             for (int g = 0; g < brandGroups.length; g++) {
                 LinearLayout groupBox = col();
@@ -4206,12 +4302,12 @@ public class MainActivity extends Activity {
             }
             // ---- cash / card / wallet / other types ----
             String[][] generic = {
-                {"cash", "", t("নগদ (Cash)", "Cash"), "💵"},
-                {"wallet", "", t("ওয়ালেট (Wallet)", "Wallet"), "👛"},
-                {"card", "Visa Debit", "Visa Debit Card", "💳"},
-                {"card", "Visa Credit", "Visa Credit Card", "💳"},
-                {"card", "Mastercard Debit", "Mastercard Debit Card", "💳"},
-                {"card", "Mastercard Credit", "Mastercard Credit Card", "💳"},
+                {"cash", "", t("নগদ (Cash)", "Cash"), "💵", "Cash|নগদ|নগদ (Cash)"},
+                {"wallet", "", t("ওয়ালেট (Wallet)", "Wallet"), "👛", "Wallet|ওয়ালেট|ওয়ালেট (Wallet)"},
+                {"card", "Visa Debit", "Visa Debit Card", "💳", "Visa Debit Card"},
+                {"card", "Visa Credit", "Visa Credit Card", "💳", "Visa Credit Card"},
+                {"card", "Mastercard Debit", "Mastercard Debit Card", "💳", "Mastercard Debit Card"},
+                {"card", "Mastercard Credit", "Mastercard Credit Card", "💳", "Mastercard Credit Card"},
             };
             LinearLayout genericBox = col();
             int genericShown = 0;
@@ -4221,7 +4317,7 @@ public class MainActivity extends Activity {
                 if (!q.isEmpty() && !hay.contains(q)) continue;
                 genericShown++;
                 Db.Account already = findExistingPickerAccount(
-                        gen[0], gen[1], gen[2]);
+                        gen[0], gen[1], gen[4].split("\\|"));
                 LinearLayout line = pickerAccountRow(goldCircle(gen[3], 44),
                         gen[2],
                         accountTypeLabel(gen[0]) + " • " + (already != null
@@ -4233,7 +4329,7 @@ public class MainActivity extends Activity {
                                 : (limitReached ? "🔒👑" : "➕"), 0);
                 final String[] gg = gen;
                 line.setOnClickListener(v -> pickOrCreateAccount(dlg,
-                        gg[2], gg[0], gg[1], 0, cb, gg[2]));
+                        gg[2], gg[0], gg[1], 0, cb, gg[4].split("\\|")));
                 genericBox.addView(line);
             }
             String otherHay = "other custom অন্যান্য নিজের ধরন";
@@ -4970,7 +5066,7 @@ public class MainActivity extends Activity {
         }
         gap(head, 10);
         LinearLayout btnRow = row();
-        Button add = btn(t("➕ নতুন খাতা", "➕ New Account"), true);
+        Button add = btn(t("➕ Balance / নতুন খাতা যোগ", "➕ Add Balance / New Account"), true);
         add.setOnClickListener(v -> accountDialog(null));
         btnRow.addView(add, lpWeight());
         gapH(btnRow, 8);
@@ -5032,6 +5128,40 @@ public class MainActivity extends Activity {
         ScrollView acctSv = new ScrollView(this);
         acctSv.addView(box);
         final Runnable[] refreshSections = {null};
+        // v3.0: EVERY wallet option visible at the top of Add
+        // Balance / New Account — all mobile banking, all banks,
+        // digital exchanges/crypto, wallets, cash and cards.
+        // (Before, the brand list only appeared after changing
+        // Type, so most options looked missing.)
+        fieldLabel(box, t("সব অপশন থেকে বেছে নিন", "Choose from every option"));
+        String[] quickLabels = {
+            t("📱 মোবাইল ব্যাংকিং (", "📱 Mobile banking (")
+                    + bnNum(String.valueOf(MOBILE_BD.length)) + t("টি)", ")"),
+            t("🏦 ব্যাংক — সব (", "🏦 Banks — all (")
+                    + bnNum(String.valueOf(BANKS_BD.length)) + t("টি)", ")"),
+            t("🪙 এক্সচেঞ্জ/ক্রিপ্টো (", "🪙 Exchange/crypto (")
+                    + bnNum(String.valueOf(EXCHANGES.length)) + t("টি)", ")"),
+            t("👛 ওয়ালেট (", "👛 Wallets (")
+                    + bnNum(String.valueOf(WALLETS.length)) + t("টি)", ")"),
+            t("💵 নগদ (Cash)", "💵 Cash"),
+            t("💳 কার্ড (Card)", "💳 Card"),
+        };
+        Button[] quickBtns = new Button[quickLabels.length];
+        for (int i = 0; i < quickLabels.length; i += 2) {
+            LinearLayout qr = row();
+            for (int j = i; j < Math.min(i + 2, quickLabels.length); j++) {
+                quickBtns[j] = btn(quickLabels[j], false);
+                quickBtns[j].setTextSize(ts(12.5f));
+                qr.addView(quickBtns[j], lpWeight());
+                if (j == i) gapH(qr, 8);
+            }
+            box.addView(qr, lpW());
+            gap(box, 8);
+        }
+        box.addView(tv(t("বিকাশ, নগদ, রকেট, উপায়, শিওরক্যাশসহ সব মোবাইল ব্যাংকিং • বাংলাদেশের সব ব্যাংক • Binanceসহ সব ডিজিটাল এক্সচেঞ্জ • Payoneer, Wise, PayPalসহ সব ওয়ালেট — যেটায় চাপ দেবেন নাম, logo আর ধরন নিজে বসে যাবে।",
+                        "All mobile banking (bKash, Nagad, Rocket, Upay, SureCash…) • all Bangladesh banks • all digital exchanges (Binance…) • all wallets (Payoneer, Wise, PayPal…) — tap any and its name, logo and type fill in."),
+                11.5f, false, MUTED));
+        gap(box, 12);
         fieldLabel(box, t("খাতার নাম", "Account name"));
         EditText nameEt = input(t("যেমন: নগদ, বিকাশ, ব্যাংক", "e.g. Cash, bKash, Bank"),
                 existing == null ? "" : existing.name, false);
@@ -5162,13 +5292,16 @@ public class MainActivity extends Activity {
         refreshSections[0] = () -> {
             String tk = typeKeys[typeSel[0]];
             brandBox.setVisibility("bank".equals(tk) || "mobile".equals(tk)
-                    || "exchange".equals(tk) ? View.VISIBLE : View.GONE);
+                    || "exchange".equals(tk) || "wallet".equals(tk)
+                    ? View.VISIBLE : View.GONE);
             brandBtn.setText("bank".equals(tk)
                     ? t("🏦 ব্যাংকের তালিকা থেকে বেছে নিন", "🏦 Choose from bank list")
                     : "exchange".equals(tk)
                             ? t("🪙 এক্সচেঞ্জের তালিকা থেকে বেছে নিন", "🪙 Choose from exchange list")
-                            : t("📱 মোবাইল ব্যাংকিংয়ের তালিকা থেকে বেছে নিন",
-                                    "📱 Choose from mobile banking list"));
+                            : "wallet".equals(tk)
+                                    ? t("👛 ওয়ালেটের তালিকা থেকে বেছে নিন", "👛 Choose from wallet list")
+                                    : t("📱 মোবাইল ব্যাংকিংয়ের তালিকা থেকে বেছে নিন",
+                                            "📱 Choose from mobile banking list"));
             cardBox.setVisibility("card".equals(tk) ? View.VISIBLE : View.GONE);
             drawBrandPreview.run();
         };
@@ -5331,8 +5464,57 @@ public class MainActivity extends Activity {
                     render();
                     return null;
         };
+        // Wire the all-options grid now that every control exists.
+        java.util.function.BiConsumer<String, String[]> applyBrand =
+                (kind, e) -> {
+                    for (int i = 0; i < typeKeys.length; i++)
+                        if (typeKeys[i].equals(kind)) typeSel[0] = i;
+                    typeBtn.setText(typeLabels[typeSel[0]] + "  ▾");
+                    customTypeBox.setVisibility(View.GONE);
+                    selectedBrand[0] = e;
+                    nameEt.setText(bn() ? e[1] : e[0]);
+                    try { colorSel[0] = Color.parseColor(e[4]); }
+                    catch (Exception ignored) {}
+                    String wantCur = "exchange".equals(kind) ? "USDT"
+                            : "wallet".equals(kind) ? "USD" : "BDT";
+                    int ci = curList.indexOf(wantCur);
+                    if (ci >= 0) {
+                        curSel[0] = ci;
+                        curBtn.setText(wantCur + "  ▾");
+                    }
+                    if (refreshSections[0] != null) refreshSections[0].run();
+                    toast(t("✅ বেছে নেওয়া হয়েছে: ", "✅ Selected: ")
+                            + (bn() ? e[1] : e[0]));
+                };
+        String[] quickKinds = {"mobile", "bank", "exchange", "wallet"};
+        for (int i = 0; i < quickKinds.length; i++) {
+            final String kind = quickKinds[i];
+            quickBtns[i].setOnClickListener(v ->
+                    brandPicker(kind, e -> applyBrand.accept(kind, e)));
+        }
+        quickBtns[4].setOnClickListener(v -> {
+            typeSel[0] = 0;
+            typeBtn.setText(typeLabels[0] + "  ▾");
+            customTypeBox.setVisibility(View.GONE);
+            selectedBrand[0] = null;
+            if (nameEt.getText().toString().trim().isEmpty())
+                nameEt.setText(t("নগদ (Cash)", "Cash"));
+            if (refreshSections[0] != null) refreshSections[0].run();
+        });
+        quickBtns[5].setOnClickListener(v -> {
+            for (int i = 0; i < typeKeys.length; i++)
+                if ("card".equals(typeKeys[i])) typeSel[0] = i;
+            typeBtn.setText(typeLabels[typeSel[0]] + "  ▾");
+            customTypeBox.setVisibility(View.GONE);
+            selectedBrand[0] = null;
+            if (refreshSections[0] != null) refreshSections[0].run();
+        });
+        brandBtn.setOnClickListener(v -> {
+            String kind = typeKeys[typeSel[0]];
+            brandPicker(kind, e -> applyBrand.accept(kind, e));
+        });
         AppDialog dlg = appDialog(existing == null
-                        ? t("➕ নতুন খাতা", "➕ New Account")
+                        ? t("➕ Balance / নতুন খাতা যোগ", "➕ Add Balance / New Account")
                         : t("✏️ খাতা ও ব্যালেন্স বদলান", "✏️ Edit Account & Balance"),
                 acctSv,
                 t("Save করুন", "Save"), null,
@@ -7999,10 +8181,10 @@ public class MainActivity extends Activity {
         p.setColor(Color.argb(95, 0, 0, 0));
         c.drawRoundRect(shadow, r.height() / 2, r.height() / 2, p);
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
-                new int[]{Color.parseColor("#FFF6BF"), Color.parseColor("#F7DC7A"),
-                        Color.parseColor("#D9A92E"), Color.parseColor("#8A5A08"),
-                        Color.parseColor("#F3D36B")},
-                new float[]{0f, 0.28f, 0.58f, 0.82f, 1f},
+                new int[]{Color.parseColor("#FFFBEA"), Color.parseColor("#FFEFA8"),
+                        Color.parseColor("#FFD95E"), Color.parseColor("#F5BE2E"),
+                        Color.parseColor("#FFE27A")},
+                new float[]{0f, 0.30f, 0.58f, 0.85f, 1f},
                 android.graphics.Shader.TileMode.CLAMP));
         c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
         p.setShader(null);
@@ -8013,11 +8195,11 @@ public class MainActivity extends Activity {
                 android.graphics.Path.Direction.CW);
         c.clipPath(clip);
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.centerY(),
-                Color.argb(190, 255, 255, 255), Color.argb(0, 255, 255, 255),
+                Color.argb(120, 255, 255, 255), Color.argb(0, 255, 255, 255),
                 android.graphics.Shader.TileMode.CLAMP));
         c.drawRect(r.left, r.top, r.right, r.centerY() + 2 * u, p);
         p.setShader(null);
-        p.setColor(Color.argb(70, 255, 255, 255));
+        p.setColor(Color.argb(45, 255, 255, 255));
         android.graphics.Path shine = new android.graphics.Path();
         shine.moveTo(r.left + r.width() * 0.55f, r.top);
         shine.lineTo(r.left + r.width() * 0.72f, r.top);
@@ -8066,15 +8248,22 @@ public class MainActivity extends Activity {
         p.setColor(Color.parseColor("#0F766E"));
         c.drawCircle(cx - 5.5f * u, cy + 3.5f * u, 1.5f * u, p);
         c.drawCircle(cx + 5.5f * u, cy + 3.5f * u, 1.5f * u, p);
-        // embossed label
+        // Large dark extra-bold label on bright gold — readable
+        // at a glance (stroke pass makes it heavier than BOLD).
         p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
-        p.setTextSize(11.5f * u);
-        float tx = r.left + 32 * u;
-        float ty = r.centerY() + 4.2f * u;
-        p.setColor(Color.argb(170, 255, 248, 210));
-        c.drawText(label, tx, ty + 1 * u, p);
-        p.setColor(Color.parseColor("#4A2C00"));
+        p.setTextSize(13.5f * u);
+        p.setLetterSpacing(0.01f);
+        float tx = r.left + 33 * u;
+        float ty = r.centerY() + 4.9f * u;
+        p.setColor(Color.argb(140, 255, 252, 230));
+        c.drawText(label, tx, ty + 0.8f * u, p);
+        p.setColor(Color.parseColor("#2E1A00"));
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(0.55f * u);
         c.drawText(label, tx, ty, p);
+        p.setStyle(Paint.Style.FILL);
+        c.drawText(label, tx, ty, p);
+        p.setLetterSpacing(0f);
         // sparkle
         float sx = r.right - 9 * u, sy = r.top + 7 * u;
         p.setColor(Color.WHITE);
@@ -8090,18 +8279,22 @@ public class MainActivity extends Activity {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         float u = heightPx / 30f;
-        p.setTextSize(11.5f * u);
-        return 32 * u + p.measureText(label) + 15 * u;
+        p.setTextSize(13.5f * u);
+        p.setLetterSpacing(0.01f);
+        return 33 * u + p.measureText(label) + 16 * u;
     }
     class GoldBadgeView extends View {
         final String label;
         final int heightDp;
-        GoldBadgeView(String label) { this(label, 34); }
+        GoldBadgeView(String label) { this(label, 40); }
         GoldBadgeView(String label, int heightDp) {
             super(MainActivity.this);
             this.label = label;
             this.heightDp = heightDp;
-            setContentDescription(label);
+            setContentDescription(label + " — "
+                    + t("সুবিধা দেখতে চাপ দিন", "tap to see benefits"));
+            setClickable(true);
+            setOnClickListener(v -> goldBenefitsDialog());
         }
         @Override protected void onMeasure(int wSpec, int hSpec) {
             int h = dp(heightDp);
@@ -8200,7 +8393,10 @@ public class MainActivity extends Activity {
                 name.length() + 1, name.length() + 2,
                 Spanned.SPAN_EXCLUSIVE_EXCLUSIVE);
         v.setText(ss);
-        v.setContentDescription(name + " — Verified Gold Member");
+        v.setContentDescription(name + " — Verified Gold Member — "
+                + t("সুবিধা দেখতে চাপ দিন", "tap to see benefits"));
+        v.setClickable(true);
+        v.setOnClickListener(x -> goldBenefitsDialog());
     }
     void drawMemberCard(Canvas c, float w, float h, boolean back) {
         float u = w / 360f; // design units
@@ -8251,8 +8447,16 @@ public class MainActivity extends Activity {
                 pad + 56 * u, pad + 37 * u, p);
         // realistic shiny gold badge pill top-right (v2.5)
         String badge = isGold() ? "Gold Member" : t("সদস্য", "Member");
-        float bh = 30 * u;
+        float bh = 34 * u;
         float bw = goldBadgeWidth(badge, bh);
+        // Never overlap the MY EXPENSE title: shrink to fit.
+        p.setTextSize(19 * u);
+        float titleEnd = pad + 56 * u + p.measureText("MY EXPENSE") + 8 * u;
+        float avail = w - pad - titleEnd;
+        if (bw > avail && avail > 60 * u) {
+            bh = Math.max(24 * u, bh * avail / bw);
+            bw = goldBadgeWidth(badge, bh);
+        }
         RectF br = new RectF(w - pad - bw, pad - 2 * u, w - pad, pad - 2 * u + bh);
         drawGoldBadge(c, br, badge);
         p.setStyle(Paint.Style.FILL);
@@ -8557,13 +8761,16 @@ public class MainActivity extends Activity {
             {"#92600A", t("সোনালি", "Gold")},
         };
         LinearLayout sw = row();
-        sw.setGravity(Gravity.CENTER);
+        // Top-aligned: every circle the same size on one line,
+        // labels below on one line — never vertically centred
+        // against a two-line label (which pushed circles up/down).
+        sw.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
         for (String[] col : cols) {
             int cval = Color.parseColor(col[0]);
             LinearLayout item = col();
-            item.setGravity(Gravity.CENTER_HORIZONTAL);
+            item.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
             View dot = new View(this);
-            dot.setLayoutParams(lp(dp(36), dp(36)));
+            dot.setLayoutParams(lp(dp(38), dp(38)));
             GradientDrawable bg = new GradientDrawable();
             bg.setShape(GradientDrawable.OVAL);
             bg.setColor(cval);
@@ -8574,7 +8781,10 @@ public class MainActivity extends Activity {
             item.addView(dot);
             TextView lb = tv(col[1], 9.5f, memberCardColor() == cval,
                     memberCardColor() == cval ? GOLD2 : MUTED);
-            lb.setGravity(Gravity.CENTER);
+            lb.setGravity(Gravity.TOP | Gravity.CENTER_HORIZONTAL);
+            lb.setMinLines(2);
+            lb.setMaxLines(2);
+            lb.setLayoutParams(new LinearLayout.LayoutParams(-1, dp(30)));
             item.addView(lb);
             item.setOnClickListener(v -> {
                 sp().edit().putInt("member_card_color", cval).apply();
@@ -8633,7 +8843,7 @@ public class MainActivity extends Activity {
         if (isGold()) {
             gap(mid, 7);
             LinearLayout badgeRow = row();
-            badgeRow.addView(new GoldBadgeView("Gold Member", 32));
+            badgeRow.addView(new GoldBadgeView("Gold Member", 38));
             mid.addView(badgeRow, lpW());
             gap(mid, 5);
         }
@@ -8705,7 +8915,7 @@ public class MainActivity extends Activity {
             gap(head, 8);
             LinearLayout badgeRow = row();
             badgeRow.setGravity(Gravity.CENTER);
-            badgeRow.addView(new GoldBadgeView("Gold Member", 36));
+            badgeRow.addView(new GoldBadgeView("Gold Member", 42));
             head.addView(badgeRow, lpW());
         }
         String email = sp().getString("profile_email", "");
@@ -8731,12 +8941,11 @@ public class MainActivity extends Activity {
         }
         if (!isGold()) {
             gap(head, 10);
-            GoldBadgeView premium = new GoldBadgeView("Gold Member", 36);
-            premium.setOnClickListener(v -> go("gold"));
+            GoldBadgeView premium = new GoldBadgeView("Gold Member", 42);
             head.addView(premium);
             gap(head, 4);
-            TextView hint = tv(t("Verified badge আর premium feature পেতে চাপ দিন",
-                    "Tap for the Verified badge & premium features"),
+            TextView hint = tv(t("Badge-এ চাপ দিলে Verified আর সব premium সুবিধা দেখা যাবে",
+                    "Tap the badge to see Verified & all premium benefits"),
                     11.5f, false, MUTED);
             hint.setGravity(Gravity.CENTER);
             head.addView(hint, lpW());
@@ -8880,7 +9089,7 @@ public class MainActivity extends Activity {
         goldBadgeSpacer.setLayoutParams(lp(dp(58), dp(1)));
         goldBadgeRow.addView(goldBadgeSpacer);
         goldBadgeRow.addView(new GoldBadgeView(
-                isGold() ? "Gold Member" : "Premium", 32));
+                isGold() ? "Gold Member" : "Premium", 38));
         goldCard.addView(goldBadgeRow, lpW());
         goldCard.setOnClickListener(v -> go("gold"));
 
@@ -10810,8 +11019,11 @@ public class MainActivity extends Activity {
                 t("Visa/Mastercard Debit-Credit, খাতার নিজের রঙ, 📌 প্রিয় খাতা উপরে, মোট থেকে লুকানো, শাখার নাম/নম্বর",
                         "Visa/Mastercard debit-credit, account colour, 📌 pin on top, hide from total, branch name/number"), "accounts");
         featureRow(c, "👛", t("সব খাতা এক জায়গায় বাছুন", "Every account in one picker"),
-                t("হিসাব যোগের সময় নিজের খাতা ছাড়াও সব মোবাইল ব্যাংকিং, বাংলাদেশের সব ব্যাংক, সব Digital Exchange, নগদ, কার্ড, ওয়ালেট ও Custom — যেটায় চাপ দেবেন সেটাই তৈরি হয়ে বেছে যাবে, বাংলা/English খোঁজা যায়",
-                        "When adding an entry: your accounts plus all mobile banking, all Bangladesh banks, all digital exchanges, cash, card, wallet & custom — tap any and it is created and selected; Bangla/English search"), "add");
+                t("Balance যোগ আর হিসাব যোগ — দুই জায়গাতেই সব অপশন: মোবাইল ব্যাংকিং ১০টি (বিকাশ, নগদ, রকেট, উপায়, শিওরক্যাশ…), বাংলাদেশের সব ৫৯ ব্যাংক, ডিজিটাল এক্সচেঞ্জ/ক্রিপ্টো ১০টি, ওয়ালেট ৭টি (Payoneer, Wise, PayPal…), নগদ, কার্ড ও Custom — বাংলা/English খোঁজা যায়",
+                        "Add Balance and Add Entry both show every option: 10 mobile banking (bKash, Nagad, Rocket, Upay, SureCash…), all 59 Bangladesh banks, 10 digital exchanges/crypto, 7 wallets (Payoneer, Wise, PayPal…), cash, card & custom — Bangla/English search"), "add");
+        featureRow(c, "👑", t("Verified / Gold badge-এ চাপ দিন", "Tap the Verified / Gold badge"),
+                t("Profile-এ নামের পাশের Verified seal বা সোনালি Gold Member badge-এ চাপ দিলেই সব premium সুবিধার তালিকা খুলবে",
+                        "Tap the Verified seal beside your name or the shiny Gold Member badge in Profile to see every premium benefit"), "gold");
         featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
                 t("নিজের মতো আইকন আর রং দিয়ে সাজান, Other বাছলে নতুন খাত তৈরি হয়",
                         "Your own icons and colours; Other creates a new category"), "categories");
