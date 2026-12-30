@@ -66,6 +66,7 @@ import android.view.inputmethod.EditorInfo;
 import android.widget.Button;
 import android.widget.EditText;
 import android.widget.FrameLayout;
+import android.widget.HorizontalScrollView;
 import android.widget.ImageView;
 import android.widget.LinearLayout;
 import android.widget.ProgressBar;
@@ -160,6 +161,89 @@ public class MainActivity extends Activity {
     String goldLock() { return isGold() ? "" : " 🔒👑"; }
     /** Tapping the Verified seal / Gold badge shows every premium
      *  benefit, with a button through to the Gold Member page. */
+
+    // ---- Verified tick colour (Gold/premium only, saved) ----
+    // key, Bangla name, English name, light, mid, dark, tick
+    static final String[][] VERIFIED_COLORS = {
+        {"blue", "নীল", "Sapphire Blue", "#7DD3FC", "#0284C7", "#0C4A6E", "#FFFFFF"},
+        {"gold", "সোনালি", "Royal Gold", "#FFF3A6", "#E8A90C", "#8A5A00", "#3A2200"},
+        {"red", "লাল", "Ruby Red", "#FCA5A5", "#DC2626", "#7F1D1D", "#FFFFFF"},
+        {"emerald", "সবুজ", "Emerald", "#6EE7B7", "#059669", "#064E3B", "#FFFFFF"},
+        {"purple", "বেগুনি", "Amethyst", "#C4B5FD", "#7C3AED", "#4C1D95", "#FFFFFF"},
+        {"pink", "গোলাপি", "Rose Pink", "#F9A8D4", "#DB2777", "#831843", "#FFFFFF"},
+        {"silver", "হীরা", "Diamond", "#FFFFFF", "#CBD5E1", "#64748B", "#334155"},
+        {"black", "কালো", "Onyx Black", "#9CA3AF", "#374151", "#030712", "#FFD94D"},
+    };
+    String verifiedColorKey() {
+        String k = sp().getString("verified_color", "blue");
+        for (String[] c : VERIFIED_COLORS) if (c[0].equals(k)) return k;
+        return "blue";
+    }
+    String[] verifiedPalette(String key) {
+        for (String[] c : VERIFIED_COLORS) if (c[0].equals(key)) return c;
+        return VERIFIED_COLORS[0];
+    }
+    class SealPreviewView extends View {
+        final String key;
+        SealPreviewView(String key) { super(MainActivity.this); this.key = key; }
+        @Override protected void onMeasure(int w, int h) {
+            setMeasuredDimension(dp(46), dp(46));
+        }
+        @Override protected void onDraw(Canvas c) {
+            drawVerifiedSeal(c, getWidth() / 2f, getHeight() / 2f,
+                    Math.min(getWidth(), getHeight()) / 2f - dp(3), key);
+        }
+    }
+    /** Colour picker for the Verified tick/seal. Premium only: free
+     *  users see the options locked; Gold users tap to save instantly. */
+    void addVerifiedColorPicker(LinearLayout parent) {
+        parent.addView(tv(t("✔ Verified tick-এর রঙ 👑", "✔ Verified tick colour 👑"),
+                14.5f, true, GOLD2));
+        gap(parent, 3);
+        parent.addView(tv(isGold()
+                ? t("পছন্দের রঙে চাপ দিন — Profile আর Member Card-এ সঙ্গে সঙ্গে বদলে যাবে, save থাকবে।",
+                    "Tap a colour — Profile & Member Card change at once and it stays saved.")
+                : t("🔒 এই রঙ বদলানো শুধু Gold Member-দের জন্য।",
+                    "🔒 Changing this colour is for Gold Members only."),
+                12, false, MUTED));
+        gap(parent, 8);
+        HorizontalScrollView hsv = new HorizontalScrollView(this);
+        hsv.setHorizontalScrollBarEnabled(false);
+        LinearLayout rowBox = row();
+        hsv.addView(rowBox);
+        parent.addView(hsv, lpW());
+        buildVerifiedColorCells(rowBox);
+    }
+    void buildVerifiedColorCells(LinearLayout rowBox) {
+        rowBox.removeAllViews();
+        String sel = verifiedColorKey();
+        for (String[] col : VERIFIED_COLORS) {
+            LinearLayout cell = col();
+            cell.setGravity(Gravity.CENTER_HORIZONTAL);
+            boolean selected = col[0].equals(sel) && isGold();
+            cell.setBackground(roundBg(selected ? BG : android.graphics.Color.TRANSPARENT,
+                    selected ? GOLD2 : android.graphics.Color.TRANSPARENT, 16));
+            pad(cell, 7, 7, 7, 7);
+            cell.addView(new SealPreviewView(col[0]));
+            TextView name = tv(t(col[1], col[2]), 11, selected, selected ? GOLD2 : TEXT);
+            name.setGravity(Gravity.CENTER);
+            cell.addView(name);
+            cell.addView(tv(selected ? "✔" : (isGold() ? "" : "🔒"),
+                    11, true, GOLD2));
+            cell.setContentDescription(t(col[1], col[2]));
+            cell.setClickable(true);
+            cell.setOnClickListener(v -> {
+                if (!requireGold("Verified tick-এর রঙ", "Verified tick colour")) return;
+                sp().edit().putString("verified_color", col[0]).apply();
+                buildVerifiedColorCells(rowBox);
+                toast(t("✔ Verified রঙ: ", "✔ Verified colour: ") + t(col[1], col[2]));
+                render();
+            });
+            LinearLayout.LayoutParams lp = new LinearLayout.LayoutParams(-2, -2);
+            lp.rightMargin = dp(6);
+            rowBox.addView(cell, lp);
+        }
+    }
     void goldBenefitsDialog() {
         LinearLayout box = col(); pad(box, 20, 8, 20, 0);
         LinearLayout badgeRow = row();
@@ -185,12 +269,19 @@ public class MainActivity extends Activity {
         ScrollView sv = new ScrollView(this);
         LinearLayout list = col();
         sv.addView(list);
+        LinearLayout colorCard = col();
+        colorCard.setBackground(roundBg(BG, BORDER, 14));
+        pad(colorCard, 12, 10, 12, 10);
+        addVerifiedColorPicker(colorCard);
+        list.addView(colorCard, lpW());
+        gap(list, 8);
         box.addView(sv, new LinearLayout.LayoutParams(-1, dp(420)));
         String[][] feats = {
             {"✔", t("Verified badge + Gold Member পরিচয় (Profile, Member Card সব জায়গায়)", "Verified badge + Gold Member identity (Profile & Member Card)")},
             {"👛", t("সীমাহীন খাতা ও নিজের খাত (সাধারণদের ৫ খাতা, ১০ খাত)", "Unlimited accounts & custom categories (free: 5 / 10)")},
             {"💱", t("সব currency ও crypto, নিজের বানানোও (সাধারণদের BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)", "All currencies & crypto incl. custom (free: BDT, USD, EUR, GBP, INR, USDT, BTC, ETH)")},
             {"📄", t("PDF আর Excel/CSV বিস্তারিত রিপোর্ট", "Detailed PDF & Excel/CSV reports")},
+            {"🎨", t("Verified tick-এর রঙ বেছে নেওয়া — নীল, সোনালি, লালসহ ৮টি সুন্দর রঙ", "Choose your Verified tick colour — 8 beautiful colours incl. blue, gold & red")},
             {"🟡", t("সোনালি theme/icon রঙ", "Gold theme/icon accents")},
             {"👨‍👩‍👧", t("পরিবারের সদস্য অনুযায়ী হিসাব", "Family member tracking")},
             {"💾", t("Auto Backup (নিজে থেকে Backup)", "Auto Backup")},
@@ -8172,108 +8263,301 @@ public class MainActivity extends Activity {
                 Math.min(255, (int) (Color.green(color) * f)),
                 Math.min(255, (int) (Color.blue(color) * f)));
     }
-    // Realistic shiny gold badge: metallic gradient, bevel, gloss,
-    // sparkle and a drawn crown (not an emoji), like the approved mockup.
+    // Ultra-premium realistic gold badge (v3.1): polished multi-band
+    // metallic gold, double bevel rim, faceted gem crown, embossed
+    // lettering, sparkles and a slow light sweep (phase 0..1).
     void drawGoldBadge(Canvas c, RectF r, String label) {
+        drawGoldBadge(c, r, label, 0.35f);
+    }
+    void drawGoldBadge(Canvas c, RectF r, String label, float phase) {
         float u = r.height() / 30f;
+        float rad = r.height() / 2f;
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
-        RectF shadow = new RectF(r.left, r.top + 2.2f * u, r.right, r.bottom + 2.2f * u);
-        p.setColor(Color.argb(95, 0, 0, 0));
-        c.drawRoundRect(shadow, r.height() / 2, r.height() / 2, p);
+        // layered soft shadow + warm gold glow
+        p.setColor(Color.argb(55, 120, 70, 0));
+        c.drawRoundRect(new RectF(r.left - 1.5f * u, r.top + 2.6f * u,
+                r.right + 1.5f * u, r.bottom + 4.2f * u), rad, rad, p);
+        p.setColor(Color.argb(85, 0, 0, 0));
+        c.drawRoundRect(new RectF(r.left, r.top + 1.8f * u,
+                r.right, r.bottom + 2.6f * u), rad, rad, p);
+        // polished metal: dark bronze edges, bright mirror band
         p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
-                new int[]{Color.parseColor("#FFFBEA"), Color.parseColor("#FFEFA8"),
-                        Color.parseColor("#FFD95E"), Color.parseColor("#F5BE2E"),
-                        Color.parseColor("#FFE27A")},
-                new float[]{0f, 0.30f, 0.58f, 0.85f, 1f},
+                new int[]{Color.parseColor("#9A6206"), Color.parseColor("#FFD94D"),
+                        Color.parseColor("#FFF8D6"), Color.parseColor("#FFC21F"),
+                        Color.parseColor("#FFE873"), Color.parseColor("#C07F08"),
+                        Color.parseColor("#FFDF6B")},
+                new float[]{0f, 0.18f, 0.38f, 0.55f, 0.72f, 0.9f, 1f},
                 android.graphics.Shader.TileMode.CLAMP));
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
+        c.drawRoundRect(r, rad, rad, p);
         p.setShader(null);
-        // gloss sweep across the top half
         c.save();
         android.graphics.Path clip = new android.graphics.Path();
-        clip.addRoundRect(r, r.height() / 2, r.height() / 2,
-                android.graphics.Path.Direction.CW);
+        clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
         c.clipPath(clip);
-        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.centerY(),
-                Color.argb(120, 255, 255, 255), Color.argb(0, 255, 255, 255),
+        // vertical sheen: bright top, deep bottom (cylindrical metal)
+        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
+                new int[]{Color.argb(165, 255, 255, 255), Color.argb(25, 255, 255, 255),
+                        Color.argb(0, 120, 70, 0), Color.argb(105, 110, 60, 0)},
+                new float[]{0f, 0.42f, 0.62f, 1f},
                 android.graphics.Shader.TileMode.CLAMP));
-        c.drawRect(r.left, r.top, r.right, r.centerY() + 2 * u, p);
+        c.drawRect(r, p);
         p.setShader(null);
-        p.setColor(Color.argb(45, 255, 255, 255));
-        android.graphics.Path shine = new android.graphics.Path();
-        shine.moveTo(r.left + r.width() * 0.55f, r.top);
-        shine.lineTo(r.left + r.width() * 0.72f, r.top);
-        shine.lineTo(r.left + r.width() * 0.52f, r.bottom);
-        shine.lineTo(r.left + r.width() * 0.38f, r.bottom);
-        shine.close();
-        c.drawPath(shine, p);
+        // travelling light sweep
+        float sweepX = r.left - r.width() * 0.35f + phase * r.width() * 1.7f;
+        p.setShader(new android.graphics.LinearGradient(
+                sweepX - 16 * u, r.top, sweepX + 16 * u, r.bottom,
+                new int[]{Color.argb(0, 255, 255, 255), Color.argb(150, 255, 255, 240),
+                        Color.argb(0, 255, 255, 255)},
+                new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        android.graphics.Path sweep = new android.graphics.Path();
+        sweep.moveTo(sweepX - 13 * u, r.bottom);
+        sweep.lineTo(sweepX + 3 * u, r.top);
+        sweep.lineTo(sweepX + 17 * u, r.top);
+        sweep.lineTo(sweepX + 1 * u, r.bottom);
+        sweep.close();
+        c.drawPath(sweep, p);
+        p.setShader(null);
+        // fine brushed-metal lines
+        p.setStrokeWidth(0.45f * u);
+        for (int i = 1; i < 7; i++) {
+            float y = r.top + r.height() * i / 7f;
+            p.setColor(Color.argb(i % 2 == 0 ? 26 : 16, 255, 255, 255));
+            c.drawLine(r.left, y, r.right, y, p);
+        }
         c.restore();
-        // bevel strokes
+        // double bevel rim: dark bronze outside, cream hairline, bronze inlay
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(1.5f * u);
-        p.setColor(Color.parseColor("#7A4D05"));
-        c.drawRoundRect(r, r.height() / 2, r.height() / 2, p);
-        RectF inner = new RectF(r.left + 2 * u, r.top + 2 * u,
-                r.right - 2 * u, r.bottom - 2 * u);
-        p.setStrokeWidth(1f * u);
-        p.setColor(Color.argb(220, 255, 246, 191));
-        c.drawRoundRect(inner, inner.height() / 2, inner.height() / 2, p);
+        p.setStrokeWidth(1.7f * u);
+        p.setColor(Color.parseColor("#6E4203"));
+        c.drawRoundRect(r, rad, rad, p);
+        RectF in1 = new RectF(r.left + 1.8f * u, r.top + 1.8f * u,
+                r.right - 1.8f * u, r.bottom - 1.8f * u);
+        p.setStrokeWidth(1.1f * u);
+        p.setColor(Color.argb(235, 255, 248, 205));
+        c.drawRoundRect(in1, in1.height() / 2, in1.height() / 2, p);
+        RectF in2 = new RectF(r.left + 3.4f * u, r.top + 3.4f * u,
+                r.right - 3.4f * u, r.bottom - 3.4f * u);
+        p.setStrokeWidth(0.7f * u);
+        p.setColor(Color.argb(150, 122, 77, 5));
+        c.drawRoundRect(in2, in2.height() / 2, in2.height() / 2, p);
         p.setStyle(Paint.Style.FILL);
-        // crown
-        float cx = r.left + 17 * u, cy = r.centerY();
+        // faceted crown with gems
+        float cx = r.left + 17.5f * u, cy = r.centerY() + 0.5f * u;
         android.graphics.Path crown = new android.graphics.Path();
-        crown.moveTo(cx - 9 * u, cy + 6 * u);
-        crown.lineTo(cx - 10 * u, cy - 5 * u);
-        crown.lineTo(cx - 4 * u, cy - 1 * u);
-        crown.lineTo(cx, cy - 8 * u);
-        crown.lineTo(cx + 4 * u, cy - 1 * u);
-        crown.lineTo(cx + 10 * u, cy - 5 * u);
-        crown.lineTo(cx + 9 * u, cy + 6 * u);
+        crown.moveTo(cx - 9.5f * u, cy + 5.5f * u);
+        crown.lineTo(cx - 10.5f * u, cy - 5.5f * u);
+        crown.lineTo(cx - 4.2f * u, cy - 1.2f * u);
+        crown.lineTo(cx, cy - 8.5f * u);
+        crown.lineTo(cx + 4.2f * u, cy - 1.2f * u);
+        crown.lineTo(cx + 10.5f * u, cy - 5.5f * u);
+        crown.lineTo(cx + 9.5f * u, cy + 5.5f * u);
         crown.close();
-        p.setShader(new android.graphics.LinearGradient(cx, cy - 9 * u, cx, cy + 8 * u,
-                new int[]{Color.parseColor("#FFF3A6"), Color.parseColor("#C98A12")},
-                null, android.graphics.Shader.TileMode.CLAMP));
+        p.setColor(Color.argb(90, 60, 35, 0));
+        c.save(); c.translate(0, 1.1f * u); c.drawPath(crown, p); c.restore();
+        p.setShader(new android.graphics.LinearGradient(cx - 10 * u, cy - 9 * u,
+                cx + 10 * u, cy + 8 * u,
+                new int[]{Color.parseColor("#FFF6B8"), Color.parseColor("#FFC21F"),
+                        Color.parseColor("#A86E06")},
+                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawPath(crown, p);
         p.setShader(null);
-        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.1f * u);
-        p.setColor(Color.parseColor("#6B4303"));
+        // crown facets
+        p.setColor(Color.argb(70, 255, 255, 255));
+        android.graphics.Path facet = new android.graphics.Path();
+        facet.moveTo(cx, cy - 8.5f * u); facet.lineTo(cx + 4.2f * u, cy - 1.2f * u);
+        facet.lineTo(cx, cy + 5.5f * u); facet.close();
+        c.drawPath(facet, p);
+        p.setColor(Color.argb(55, 110, 60, 0));
+        facet.reset();
+        facet.moveTo(cx, cy - 8.5f * u); facet.lineTo(cx - 4.2f * u, cy - 1.2f * u);
+        facet.lineTo(cx, cy + 5.5f * u); facet.close();
+        c.drawPath(facet, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1.05f * u);
+        p.setColor(Color.parseColor("#5E3A02"));
         c.drawPath(crown, p);
+        // crown base band
         p.setStyle(Paint.Style.FILL);
-        p.setColor(Color.parseColor("#FFF6BF"));
-        c.drawCircle(cx - 10 * u, cy - 7 * u, 2 * u, p);
-        c.drawCircle(cx, cy - 10 * u, 2.3f * u, p);
-        c.drawCircle(cx + 10 * u, cy - 7 * u, 2 * u, p);
-        p.setColor(Color.parseColor("#B91C1C"));
-        c.drawCircle(cx, cy + 2.5f * u, 2 * u, p);
-        p.setColor(Color.parseColor("#0F766E"));
-        c.drawCircle(cx - 5.5f * u, cy + 3.5f * u, 1.5f * u, p);
-        c.drawCircle(cx + 5.5f * u, cy + 3.5f * u, 1.5f * u, p);
-        // Large dark extra-bold label on bright gold — readable
-        // at a glance (stroke pass makes it heavier than BOLD).
+        RectF band = new RectF(cx - 9.5f * u, cy + 5.5f * u, cx + 9.5f * u, cy + 8.6f * u);
+        p.setShader(new android.graphics.LinearGradient(band.left, band.top, band.left, band.bottom,
+                new int[]{Color.parseColor("#FFE873"), Color.parseColor("#B87708")},
+                null, android.graphics.Shader.TileMode.CLAMP));
+        c.drawRoundRect(band, 1.4f * u, 1.4f * u, p);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.8f * u);
+        p.setColor(Color.parseColor("#5E3A02"));
+        c.drawRoundRect(band, 1.4f * u, 1.4f * u, p);
+        p.setStyle(Paint.Style.FILL);
+        // gold balls on the points, with highlight
+        float[][] balls = {{-10.5f, -7.2f, 2.1f}, {0f, -10.2f, 2.5f}, {10.5f, -7.2f, 2.1f}};
+        for (float[] b : balls) {
+            p.setShader(new android.graphics.RadialGradient(
+                    cx + (b[0] - 0.7f) * u, cy + (b[1] - 0.7f) * u, b[2] * 1.6f * u,
+                    new int[]{Color.parseColor("#FFFEF2"), Color.parseColor("#FFD94D"),
+                            Color.parseColor("#9A6206")},
+                    new float[]{0f, 0.45f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+            c.drawCircle(cx + b[0] * u, cy + b[1] * u, b[2] * u, p);
+        }
+        p.setShader(null);
+        // gems: ruby centre, emerald + sapphire sides, each with a glint
+        float[][] gems = {{0f, 1.8f, 2.2f}, {-5.8f, 3f, 1.6f}, {5.8f, 3f, 1.6f}};
+        int[] gemCols = {Color.parseColor("#D90429"), Color.parseColor("#059669"),
+                Color.parseColor("#2563EB")};
+        for (int i = 0; i < gems.length; i++) {
+            float gx = cx + gems[i][0] * u, gy = cy + gems[i][1] * u, gr = gems[i][2] * u;
+            p.setColor(Color.argb(200, 255, 248, 205));
+            c.drawCircle(gx, gy, gr * 1.25f, p);
+            p.setColor(gemCols[i]);
+            c.drawCircle(gx, gy, gr, p);
+            p.setColor(Color.argb(220, 255, 255, 255));
+            c.drawCircle(gx - gr * 0.35f, gy - gr * 0.4f, gr * 0.32f, p);
+        }
+        // embossed label: cream lift, bronze depth, dark extra-bold face
         p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
         p.setTextSize(13.5f * u);
         p.setLetterSpacing(0.01f);
-        float tx = r.left + 33 * u;
+        float tx = r.left + 33.5f * u;
         float ty = r.centerY() + 4.9f * u;
-        p.setColor(Color.argb(140, 255, 252, 230));
-        c.drawText(label, tx, ty + 0.8f * u, p);
-        p.setColor(Color.parseColor("#2E1A00"));
+        p.setColor(Color.argb(190, 255, 252, 225));
+        c.drawText(label, tx, ty + 0.9f * u, p);
+        p.setColor(Color.argb(150, 90, 52, 0));
+        c.drawText(label, tx, ty - 0.55f * u, p);
+        p.setColor(Color.parseColor("#331D00"));
         p.setStyle(Paint.Style.STROKE);
         p.setStrokeWidth(0.55f * u);
         c.drawText(label, tx, ty, p);
         p.setStyle(Paint.Style.FILL);
         c.drawText(label, tx, ty, p);
         p.setLetterSpacing(0f);
-        // sparkle
-        float sx = r.right - 9 * u, sy = r.top + 7 * u;
-        p.setColor(Color.WHITE);
+        // diamond stud + sparkles
+        float dx = r.right - 8.5f * u, dy = r.centerY() + 5.5f * u;
+        p.setColor(Color.parseColor("#FFF8D6"));
+        android.graphics.Path dia = new android.graphics.Path();
+        dia.moveTo(dx, dy - 2.6f * u); dia.lineTo(dx + 1.9f * u, dy);
+        dia.lineTo(dx, dy + 2.6f * u); dia.lineTo(dx - 1.9f * u, dy);
+        dia.close();
+        c.drawPath(dia, p);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.6f * u);
+        p.setColor(Color.parseColor("#8A5A00"));
+        c.drawPath(dia, p);
+        p.setStyle(Paint.Style.FILL);
+        drawSparkle(c, r.right - 9.5f * u, r.top + 7.5f * u, 4.4f * u, 255);
+        drawSparkle(c, r.left + 30.5f * u, r.top + 6f * u, 2.4f * u, 200);
+        drawSparkle(c, r.right - 17f * u, r.bottom - 6f * u, 2.6f * u, 170);
+    }
+    void drawSparkle(Canvas c, float sx, float sy, float s, int alpha) {
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.argb(alpha, 255, 255, 255));
         android.graphics.Path star = new android.graphics.Path();
-        star.moveTo(sx, sy - 4 * u); star.lineTo(sx + 1.2f * u, sy - 1.2f * u);
-        star.lineTo(sx + 4 * u, sy); star.lineTo(sx + 1.2f * u, sy + 1.2f * u);
-        star.lineTo(sx, sy + 4 * u); star.lineTo(sx - 1.2f * u, sy + 1.2f * u);
-        star.lineTo(sx - 4 * u, sy); star.lineTo(sx - 1.2f * u, sy - 1.2f * u);
+        star.moveTo(sx, sy - s); star.lineTo(sx + s * 0.28f, sy - s * 0.28f);
+        star.lineTo(sx + s, sy); star.lineTo(sx + s * 0.28f, sy + s * 0.28f);
+        star.lineTo(sx, sy + s); star.lineTo(sx - s * 0.28f, sy + s * 0.28f);
+        star.lineTo(sx - s, sy); star.lineTo(sx - s * 0.28f, sy - s * 0.28f);
         star.close();
         c.drawPath(star, p);
+        p.setColor(Color.argb(alpha, 255, 240, 180));
+        c.drawCircle(sx, sy, s * 0.22f, p);
+    }
+
+    // Elegant platinum Member badge for normal users — same layout and
+    // polish as Gold, without the premium gold extras.
+    void drawMemberBadge(Canvas c, RectF r, String label) {
+        float u = r.height() / 30f;
+        float rad = r.height() / 2f;
+        Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
+        p.setColor(Color.argb(80, 0, 0, 0));
+        c.drawRoundRect(new RectF(r.left, r.top + 1.8f * u, r.right,
+                r.bottom + 2.6f * u), rad, rad, p);
+        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.right, r.bottom,
+                new int[]{Color.parseColor("#E5E7EB"), Color.parseColor("#FFFFFF"),
+                        Color.parseColor("#A7F3D0"), Color.parseColor("#D1D5DB"),
+                        Color.parseColor("#F9FAFB")},
+                new float[]{0f, 0.3f, 0.55f, 0.8f, 1f},
+                android.graphics.Shader.TileMode.CLAMP));
+        c.drawRoundRect(r, rad, rad, p);
+        p.setShader(null);
+        c.save();
+        android.graphics.Path clip = new android.graphics.Path();
+        clip.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW);
+        c.clipPath(clip);
+        p.setShader(new android.graphics.LinearGradient(r.left, r.top, r.left, r.bottom,
+                new int[]{Color.argb(140, 255, 255, 255), Color.argb(0, 255, 255, 255),
+                        Color.argb(70, 6, 78, 59)},
+                new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        c.drawRect(r, p);
+        p.setShader(null);
+        c.restore();
+        p.setStyle(Paint.Style.STROKE);
+        p.setStrokeWidth(1.5f * u);
+        p.setColor(Color.parseColor("#065F46"));
+        c.drawRoundRect(r, rad, rad, p);
+        RectF in1 = new RectF(r.left + 1.8f * u, r.top + 1.8f * u,
+                r.right - 1.8f * u, r.bottom - 1.8f * u);
+        p.setStrokeWidth(1f * u);
+        p.setColor(Color.argb(230, 255, 255, 255));
+        c.drawRoundRect(in1, in1.height() / 2, in1.height() / 2, p);
+        p.setStyle(Paint.Style.FILL);
+        // emerald star medallion
+        float cx = r.left + 17.5f * u, cy = r.centerY();
+        p.setShader(new android.graphics.RadialGradient(cx - 3 * u, cy - 3 * u, 14 * u,
+                new int[]{Color.parseColor("#6EE7B7"), Color.parseColor("#059669"),
+                        Color.parseColor("#064E3B")},
+                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, 9.5f * u, p);
+        p.setShader(null);
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(1f * u);
+        p.setColor(Color.parseColor("#064E3B"));
+        c.drawCircle(cx, cy, 9.5f * u, p);
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.WHITE);
+        android.graphics.Path star = new android.graphics.Path();
+        for (int i = 0; i < 10; i++) {
+            double ang = Math.PI * i / 5 - Math.PI / 2;
+            float rr = (i % 2 == 0 ? 6.2f : 2.7f) * u;
+            float x = cx + (float) Math.cos(ang) * rr;
+            float y = cy + (float) Math.sin(ang) * rr;
+            if (i == 0) star.moveTo(x, y); else star.lineTo(x, y);
+        }
+        star.close();
+        c.drawPath(star, p);
+        p.setTypeface(Typeface.create("sans-serif", Typeface.BOLD));
+        p.setTextSize(13.5f * u);
+        p.setLetterSpacing(0.01f);
+        float tx = r.left + 33.5f * u;
+        float ty = r.centerY() + 4.9f * u;
+        p.setColor(Color.argb(190, 255, 255, 255));
+        c.drawText(label, tx, ty + 0.9f * u, p);
+        p.setColor(Color.parseColor("#06392B"));
+        p.setStyle(Paint.Style.STROKE); p.setStrokeWidth(0.55f * u);
+        c.drawText(label, tx, ty, p);
+        p.setStyle(Paint.Style.FILL);
+        c.drawText(label, tx, ty, p);
+        p.setLetterSpacing(0f);
+        drawSparkle(c, r.right - 9.5f * u, r.top + 7.5f * u, 3.6f * u, 220);
+    }
+    class MemberBadgeView extends View {
+        final String label;
+        final int heightDp;
+        MemberBadgeView(String label, int heightDp) {
+            super(MainActivity.this);
+            this.label = label;
+            this.heightDp = heightDp;
+            setContentDescription(label);
+        }
+        @Override protected void onMeasure(int wSpec, int hSpec) {
+            int h = dp(heightDp);
+            int w = Math.round(goldBadgeWidth(label, h));
+            int wMode = MeasureSpec.getMode(wSpec);
+            int wSize = MeasureSpec.getSize(wSpec);
+            if (wMode != MeasureSpec.UNSPECIFIED && wSize > 0 && w > wSize) {
+                h = Math.max(dp(22), Math.round(h * (wSize / (float) w)));
+                w = wSize;
+            }
+            setMeasuredDimension(w, h);
+        }
+        @Override protected void onDraw(Canvas c) {
+            super.onDraw(c);
+            drawMemberBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3), label);
+        }
     }
     float goldBadgeWidth(String label, float heightPx) {
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
@@ -8281,7 +8565,7 @@ public class MainActivity extends Activity {
         float u = heightPx / 30f;
         p.setTextSize(13.5f * u);
         p.setLetterSpacing(0.01f);
-        return 33 * u + p.measureText(label) + 16 * u;
+        return 33.5f * u + p.measureText(label) + 16 * u;
     }
     class GoldBadgeView extends View {
         final String label;
@@ -8317,40 +8601,70 @@ public class MainActivity extends Activity {
         }
         @Override protected void onDraw(Canvas c) {
             super.onDraw(c);
-            drawGoldBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3), label);
+            float phase = animOn()
+                    ? (System.currentTimeMillis() % 3600L) / 3600f : 0.35f;
+            drawGoldBadge(c, new RectF(1, 1, getWidth() - 1, getHeight() - 3),
+                    label, phase);
+            if (animOn() && isShown()) postInvalidateDelayed(60);
         }
     }
-    // Recognisable verified seal: blue scalloped badge + white tick,
-    // drawn (not an emoji) so it is always visible beside the name.
+    // Premium verified seal (v3.1): gold scalloped rim, deep sapphire
+    // radial core, gloss and a bold white tick — drawn, not an emoji.
     void drawVerifiedSeal(Canvas c, float cx, float cy, float r) {
+        drawVerifiedSeal(c, cx, cy, r, verifiedColorKey());
+    }
+    void drawVerifiedSeal(Canvas c, float cx, float cy, float r, String colorKey) {
+        String[] pal = verifiedPalette(colorKey);
         Paint p = new Paint(Paint.ANTI_ALIAS_FLAG);
         android.graphics.Path seal = new android.graphics.Path();
         int bumps = 12;
         for (int i = 0; i < bumps * 2; i++) {
             double ang = Math.PI * i / bumps - Math.PI / 2;
-            float rad = (i % 2 == 0) ? r : r * 0.86f;
+            float rad = (i % 2 == 0) ? r : r * 0.87f;
             float x = cx + (float) Math.cos(ang) * rad;
             float y = cy + (float) Math.sin(ang) * rad;
             if (i == 0) seal.moveTo(x, y); else seal.lineTo(x, y);
         }
         seal.close();
-        p.setShader(new android.graphics.LinearGradient(cx, cy - r, cx, cy + r,
-                new int[]{Color.parseColor("#38BDF8"), Color.parseColor("#0369A1")},
-                null, android.graphics.Shader.TileMode.CLAMP));
+        // shadow
+        p.setColor(Color.argb(80, 0, 0, 0));
+        c.save(); c.translate(0, r * 0.09f); c.drawPath(seal, p); c.restore();
+        // gold rim
+        p.setShader(new android.graphics.LinearGradient(cx - r, cy - r, cx + r, cy + r,
+                new int[]{Color.parseColor("#FFF3A6"), Color.parseColor("#E8A90C"),
+                        Color.parseColor("#8A5A00")},
+                new float[]{0f, 0.55f, 1f}, android.graphics.Shader.TileMode.CLAMP));
         c.drawPath(seal, p);
         p.setShader(null);
+        // sapphire core
+        p.setShader(new android.graphics.RadialGradient(
+                cx - r * 0.35f, cy - r * 0.4f, r * 1.55f,
+                new int[]{Color.parseColor(pal[3]), Color.parseColor(pal[4]),
+                        Color.parseColor(pal[5])},
+                new float[]{0f, 0.5f, 1f}, android.graphics.Shader.TileMode.CLAMP));
+        c.drawCircle(cx, cy, r * 0.80f, p);
+        p.setShader(null);
         p.setStyle(Paint.Style.STROKE);
-        p.setStrokeWidth(Math.max(1f, r * 0.08f));
-        p.setColor(Color.argb(220, 255, 255, 255));
-        c.drawPath(seal, p);
+        p.setStrokeWidth(Math.max(1f, r * 0.07f));
+        p.setColor(Color.argb(220, 255, 248, 205));
+        c.drawCircle(cx, cy, r * 0.80f, p);
+        // gloss
+        p.setStyle(Paint.Style.FILL);
+        p.setColor(Color.argb(90, 255, 255, 255));
+        c.drawOval(new RectF(cx - r * 0.55f, cy - r * 0.72f,
+                cx + r * 0.25f, cy - r * 0.25f), p);
+        // tick with depth shadow
+        p.setStyle(Paint.Style.STROKE);
         p.setStrokeCap(Paint.Cap.ROUND);
         p.setStrokeJoin(Paint.Join.ROUND);
-        p.setStrokeWidth(r * 0.24f);
-        p.setColor(Color.WHITE);
+        p.setStrokeWidth(r * 0.26f);
         android.graphics.Path tick = new android.graphics.Path();
-        tick.moveTo(cx - r * 0.46f, cy + r * 0.02f);
-        tick.lineTo(cx - r * 0.14f, cy + r * 0.36f);
-        tick.lineTo(cx + r * 0.50f, cy - r * 0.38f);
+        tick.moveTo(cx - r * 0.44f, cy + r * 0.03f);
+        tick.lineTo(cx - r * 0.13f, cy + r * 0.36f);
+        tick.lineTo(cx + r * 0.48f, cy - r * 0.36f);
+        p.setColor(Color.argb(110, 2, 32, 54));
+        c.save(); c.translate(0, r * 0.07f); c.drawPath(tick, p); c.restore();
+        p.setColor(Color.parseColor(pal[6]));
         c.drawPath(tick, p);
         p.setStyle(Paint.Style.FILL);
     }
@@ -8458,7 +8772,8 @@ public class MainActivity extends Activity {
             bw = goldBadgeWidth(badge, bh);
         }
         RectF br = new RectF(w - pad - bw, pad - 2 * u, w - pad, pad - 2 * u + bh);
-        drawGoldBadge(c, br, badge);
+        if (isGold()) drawGoldBadge(c, br, badge);
+        else drawMemberBadge(c, br, badge);
         p.setStyle(Paint.Style.FILL);
         p.setTextAlign(Paint.Align.LEFT);
         if (!back) drawCardFront(c, w, h, u, pad, p);
@@ -8840,13 +9155,12 @@ public class MainActivity extends Activity {
                 profileNameTextSize(detailFullName, 23), true, TEXT);
         setNameWithVerified(detailName, detailFullName, isGold(), 21);
         mid.addView(detailName, lpW());
-        if (isGold()) {
-            gap(mid, 7);
-            LinearLayout badgeRow = row();
-            badgeRow.addView(new GoldBadgeView("Gold Member", 38));
-            mid.addView(badgeRow, lpW());
-            gap(mid, 5);
-        }
+        gap(mid, 7);
+        LinearLayout badgeRow = row();
+        badgeRow.addView(isGold() ? new GoldBadgeView("Gold Member", 38)
+                : new MemberBadgeView(t("সদস্য", "Member"), 38));
+        mid.addView(badgeRow, lpW());
+        gap(mid, 5);
         if (!Gold.username(this).isEmpty())
             mid.addView(tv("@" + Gold.username(this), 13, true, GOLD2));
         mid.addView(tv(isGold()
@@ -8911,13 +9225,12 @@ public class MainActivity extends Activity {
         nameTv.setGravity(Gravity.CENTER);
         setNameWithVerified(nameTv, fullName, isGold(), 24);
         head.addView(nameTv, lpW());
-        if (isGold()) {
-            gap(head, 8);
-            LinearLayout badgeRow = row();
-            badgeRow.setGravity(Gravity.CENTER);
-            badgeRow.addView(new GoldBadgeView("Gold Member", 42));
-            head.addView(badgeRow, lpW());
-        }
+        gap(head, 8);
+        LinearLayout badgeRow = row();
+        badgeRow.setGravity(Gravity.CENTER);
+        badgeRow.addView(isGold() ? new GoldBadgeView("Gold Member", 42)
+                : new MemberBadgeView(t("সদস্য", "Member"), 42));
+        head.addView(badgeRow, lpW());
         String email = sp().getString("profile_email", "");
         String phone = sp().getString("profile_phone", "");
         String un = Gold.username(this);
@@ -8941,13 +9254,12 @@ public class MainActivity extends Activity {
         }
         if (!isGold()) {
             gap(head, 10);
-            GoldBadgeView premium = new GoldBadgeView("Gold Member", 42);
-            head.addView(premium);
-            gap(head, 4);
-            TextView hint = tv(t("Badge-এ চাপ দিলে Verified আর সব premium সুবিধা দেখা যাবে",
-                    "Tap the badge to see Verified & all premium benefits"),
-                    11.5f, false, MUTED);
+            TextView hint = tv(t("👑 Gold Member হলে Verified ✔ badge আর সব premium সুবিধা পাবেন — দেখতে চাপ দিন",
+                    "👑 Gold Members get the Verified ✔ badge & all premium benefits — tap to see"),
+                    12, true, GOLD2);
             hint.setGravity(Gravity.CENTER);
+            hint.setClickable(true);
+            hint.setOnClickListener(v -> goldBenefitsDialog());
             head.addView(hint, lpW());
         }
     }
@@ -9274,6 +9586,9 @@ public class MainActivity extends Activity {
                     "Request by email with your own username to get the Verified ✔ badge and all premium features. Every username is unique — if approved, you receive a code made only for your username; nobody else's code works for you, and yours works for nobody else."),
                     13, false, MUTED));
         }
+
+        LinearLayout colorCard = card(root);
+        addVerifiedColorPicker(colorCard);
 
         LinearLayout feats = card(root);
         feats.addView(tv(t("👑 Gold Member-দের premium feature", "👑 Gold premium features"),
@@ -11023,7 +11338,7 @@ public class MainActivity extends Activity {
                         "Add Balance and Add Entry both show every option: 10 mobile banking (bKash, Nagad, Rocket, Upay, SureCash…), all 59 Bangladesh banks, 10 digital exchanges/crypto, 7 wallets (Payoneer, Wise, PayPal…), cash, card & custom — Bangla/English search"), "add");
         featureRow(c, "👑", t("Verified / Gold badge-এ চাপ দিন", "Tap the Verified / Gold badge"),
                 t("Profile-এ নামের পাশের Verified seal বা সোনালি Gold Member badge-এ চাপ দিলেই সব premium সুবিধার তালিকা খুলবে",
-                        "Tap the Verified seal beside your name or the shiny Gold Member badge in Profile to see every premium benefit"), "gold");
+                        "Tap the Verified seal beside your name or the ultra-shiny Gold Member badge with a light sweep in Profile to see every premium benefit"), "gold");
         featureRow(c, "🏷️", t("খাত (Categories)", "Categories"),
                 t("নিজের মতো আইকন আর রং দিয়ে সাজান, Other বাছলে নতুন খাত তৈরি হয়",
                         "Your own icons and colours; Other creates a new category"), "categories");
@@ -11054,8 +11369,8 @@ public class MainActivity extends Activity {
                 t("মাসিক লক্ষ্য, badge, streak, graph, আয়ের % সঞ্চয়, সেরা মাস, জরুরি তহবিল",
                         "Monthly goal, badge, streak, graph, % of income, best month, emergency fund"), "savings");
         featureRow(c, "👤", t("Profile", "Profile"),
-                t("পুরো বড় bold নাম (কখনো কাটা নয়), নামের পাশে Verified ✔ seal, ঝকঝকে সোনালি Gold Member badge, সুন্দর Member Card (পুরো নামসহ, চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details",
-                        "Your full big bold name (never cut off), Verified seal beside it, shiny Gold Member badge, beautiful member card with your full name (tap to flip, colours, download/share), small edit icon, Profile Details in Settings"), "profile");
+                t("পুরো বড় bold নাম (কখনো কাটা নয়), নামের পাশে Verified ✔ seal (Gold Member-রা নীল/সোনালি/লালসহ ৮ রঙ থেকে বেছে নিতে পারবেন), অতি সুন্দর ঝকঝকে সোনালি Gold Member badge (আলোর ঝলকসহ), সুন্দর Member Card (পুরো নামসহ, চাপ দিলে উল্টায়, রঙ বদলানো, Download/Share), ছোট Edit icon, Settings-এ Profile Details",
+                        "Your full big bold name (never cut off), Verified seal beside it, ultra-shiny Gold Member badge with a light sweep, beautiful member card with your full name (tap to flip, colours, download/share), small edit icon, Profile Details in Settings"), "profile");
         featureRow(c, "🕌", t("👑 যাকাত হিসাব", "👑 Zakat Calculator"),
                 t("নিসাবসহ ২.৫% হিসাব, হিজরি তারিখে যাকাতের Reminder", "2.5% with nisab check, Hijri-date zakat reminder"), "zakat");
         featureRow(c, "🌙", t("👑 ঈদ ও রমজান বাজেট", "👑 Eid & Ramadan Budget"),
