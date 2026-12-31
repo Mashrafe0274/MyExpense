@@ -728,6 +728,12 @@ public class MainActivity extends Activity {
     // ---------- lifecycle ----------
     @Override protected void onCreate(Bundle b) {
         super.onCreate(b);
+        // Predictive/gesture Back (Android 13+): route through the
+        // same onBackPressed() history logic instead of exiting.
+        if (Build.VERSION.SDK_INT >= 33) {
+            getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
+                    0, () -> onBackPressed());
+        }
         refreshUiCache();
         applyThemeColors();
         Intent in = getIntent();
@@ -837,7 +843,7 @@ public class MainActivity extends Activity {
         }
     }
     /**
-     * v4.4 back navigation, one rule everywhere: Back goes to the
+     * v4.6 back navigation, one rule everywhere: Back goes to the
      * PREVIOUS page; with no previous page it goes Home; the app
      * exits ONLY from Home. Drawer closes first, the first-install
      * intro steps back a page, and the lock/splash screens only
@@ -861,14 +867,17 @@ public class MainActivity extends Activity {
         if (!stack.isEmpty()) {
             String[] prev = stack.remove(stack.size() - 1);
             screen = prev[0]; param = prev[1];
-            // Home is the root: nothing sits below it, so the next
-            // Back from Home exits instead of resurfacing old pages.
-            if (screen.equals("home")) stack.clear();
+            // Exactly the previous page, even if it is Home: keep
+            // whatever history sits below it untouched.
             pendingAnim = true;
             pendingScroll = prev.length > 2 ? parseIntSafe(prev[2], 0) : 0;
             render();
         } else if (!screen.equals("home")) {
-            goRoot("home"); // no previous page: Home first, not exit
+            // No previous page: go Home directly WITHOUT pushing,
+            // so the next Back from Home exits.
+            drawerOpen = false; drawerOverlay = null;
+            screen = "home"; param = ""; pendingAnim = true;
+            pendingScroll = 0; render();
         } else super.onBackPressed(); // exit only from Home
     }
     int parseIntSafe(String v, int d) { try { return Integer.parseInt(v); } catch (Exception e) { return d; } }
@@ -893,7 +902,6 @@ public class MainActivity extends Activity {
         if (p == null) p = "";
         if (screen.equals(s) && param.equals(p)) { render(); return; }
         drawerOpen = false; drawerOverlay = null;
-        if (s.equals("home")) { goRoot("home"); return; }
         pushHistory(s, p);
         screen = s; param = p; pendingAnim = true; pendingScroll = 0; render();
     }
@@ -912,28 +920,33 @@ public class MainActivity extends Activity {
     }
     /**
      * Root pages (bottom tabs, drawer roots, avatar Profile, History
-     * and Settings shortcuts, search results): still remember the
-     * previous page for Back — v4.4 fix, this used to wipe the
-     * history. Home itself is the root of the chain: arriving Home
-     * clears it, so Back from Home exits.
+     * and Settings shortcuts, search results) and Home itself:
+     * always remember the exact previous page for Back (deduped,
+     * capped). Nothing clears the history — Back retraces the
+     * pages in reverse and exits only from Home with empty history.
      */
     void goRoot(String s) {
         if (s == null || s.isEmpty()) s = "home";
         drawerOpen = false; drawerOverlay = null;
         tabScroll.put(screen + "|" + param, curScroll());
         if (screen.equals(s) && param.isEmpty()) { render(); return; }
-        if (s.equals("home")) stack.clear();
-        else pushHistory(s, "");
+        pushHistory(s, "");
         screen = s; param = ""; pendingAnim = true;
         Integer y = tabScroll.get(s + "|");
         pendingScroll = y != null ? y : 0;
         render();
     }
-    /** Redirect after finishing a form (save/cancel with no history):
-     *  replace the current page so Back never returns to the form. */
+    /** Redirect after finishing a form: replace ONLY the current
+     *  page so Back never returns to the form, but keep the history
+     *  below it (dropping older entries for the destination). */
     void goReplace(String s) {
+        if (s == null || s.isEmpty()) s = "home";
         drawerOpen = false; drawerOverlay = null;
-        stack.clear(); screen = s; param = ""; pendingAnim = true;
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            String[] e = stack.get(i);
+            if (e[0].equals(s) && e[1].isEmpty()) stack.remove(i);
+        }
+        screen = s; param = ""; pendingAnim = true;
         pendingScroll = 0;
         render();
     }
