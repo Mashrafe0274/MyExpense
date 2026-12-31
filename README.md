@@ -27,6 +27,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - Backup Export/Import (JSON ফাইল) ও Encrypted Backup; 👑 নিজের বেছে দেওয়া ফোল্ডারে Auto Backup (প্রতিদিন/সাপ্তাহিক, Gold)
 - App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup
 - Privacy Policy ও Developer Info স্ক্রিন
+- Back বোতাম (v4.4): যেকোনো পেজ থেকে Back চাপলে আগের পেজে ফিরবে; আগের পেজ না থাকলে Home-এ যাবে, আর অ্যাপ থেকে বের হওয়া যাবে শুধু Home পেজ থেকে Back চাপলেই। Bottom tab, drawer, Profile ছবি বা Search থেকে কোনো পেজে গেলেও আগের পেজ মনে থাকবে; Home ছাড়া সব পেজের উপরে ← বোতামও একই কাজ করবে
 - Developer Info পেজে **আমার অন্য App** promotion (v4.3): My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now) ও My GK Master — screenshot-style dark-green card-এ rounded logo, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
 
 **Feature পেজ (v4.2-এ নতুন করে সাজানো):** সব Feature পেজ, Gold Member
@@ -84,7 +85,7 @@ Base64 বানানো: `printf '1. ...\n2. ...\n' | base64 -w0` (UTF-8 numbe
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.3 (Build 34).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.4 (Build 35).
 
 ## Developer
 

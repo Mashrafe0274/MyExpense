@@ -292,6 +292,9 @@ public class MainActivity extends Activity {
              {t("Notification, Update ও Help", "Notifications, updates & help"),
               t("বিল-Budget-সারাংশের খবর, অ্যাপের ভেতরেই Update download",
                 "Bill, budget & summary alerts, in-app update download"), yes},
+             {t("Back বোতাম", "Back button"),
+              t("আগের পেজে ফেরে; আগের পেজ না থাকলে Home, অ্যাপ থেকে বের শুধু Home থেকে",
+                "Returns to the previous page; Home if none, exit only from Home"), yes},
              {t("তথ্য ও Ads", "Your data & ads"),
               t("সব হিসাব শুধু ফোনেই, কোনো Ads/tracking নেই",
                 "Everything stays on your phone, no ads or tracking"), yes}},
@@ -833,8 +836,20 @@ public class MainActivity extends Activity {
             handler.postDelayed(() -> maybeShowUpdateSheet(true), 300);
         }
     }
+    /**
+     * v4.4 back navigation, one rule everywhere: Back goes to the
+     * PREVIOUS page; with no previous page it goes Home; the app
+     * exits ONLY from Home. Drawer closes first, the first-install
+     * intro steps back a page, and the lock/splash screens only
+     * background the app (never exit, never skip the lock).
+     */
     @Override public void onBackPressed() {
         if (drawerOpen) { hideDrawer(); return; }
+        if (introShowing) {
+            if (introPage > 0) showIntro(introPage - 1);
+            else moveTaskToBack(true);
+            return;
+        }
         if (!unlocked) { moveTaskToBack(true); return; }
         // Drop stale duplicate entries for the screen we are on.
         while (!stack.isEmpty()) {
@@ -846,11 +861,15 @@ public class MainActivity extends Activity {
         if (!stack.isEmpty()) {
             String[] prev = stack.remove(stack.size() - 1);
             screen = prev[0]; param = prev[1];
+            // Home is the root: nothing sits below it, so the next
+            // Back from Home exits instead of resurfacing old pages.
+            if (screen.equals("home")) stack.clear();
+            pendingAnim = true;
             pendingScroll = prev.length > 2 ? parseIntSafe(prev[2], 0) : 0;
             render();
         } else if (!screen.equals("home")) {
-            goRoot("home"); // root screens go Home first, not exit
-        } else super.onBackPressed();
+            goRoot("home"); // no previous page: Home first, not exit
+        } else super.onBackPressed(); // exit only from Home
     }
     int parseIntSafe(String v, int d) { try { return Integer.parseInt(v); } catch (Exception e) { return d; } }
     double parseD(String v) {
@@ -874,31 +893,48 @@ public class MainActivity extends Activity {
         if (p == null) p = "";
         if (screen.equals(s) && param.equals(p)) { render(); return; }
         drawerOpen = false; drawerOverlay = null;
-        // Going to the screen on top of the stack = going back to it,
-        // never a duplicate/cycle (A -> B -> A -> B ...).
-        if (!stack.isEmpty()) {
-            String[] top = stack.get(stack.size() - 1);
-            if (top[0].equals(s) && top[1].equals(p)) {
-                stack.remove(stack.size() - 1);
-                screen = s; param = p; pendingAnim = true;
-                pendingScroll = top.length > 2 ? parseIntSafe(top[2], 0) : 0;
-                render();
-                return;
-            }
+        if (s.equals("home")) { goRoot("home"); return; }
+        pushHistory(s, p);
+        screen = s; param = p; pendingAnim = true; pendingScroll = 0; render();
+    }
+    /**
+     * Remember the page we are leaving so Back returns to it.
+     * Older entries for the destination are dropped first, so the
+     * chain never holds duplicates or cycles (A -> B -> A -> B).
+     */
+    void pushHistory(String dest, String destParam) {
+        for (int i = stack.size() - 1; i >= 0; i--) {
+            String[] e = stack.get(i);
+            if (e[0].equals(dest) && e[1].equals(destParam)) stack.remove(i);
         }
         stack.add(new String[]{screen, param, String.valueOf(curScroll())});
         while (stack.size() > 30) stack.remove(0);
-        screen = s; param = p; pendingAnim = true; pendingScroll = 0; render();
     }
+    /**
+     * Root pages (bottom tabs, drawer roots, avatar Profile, History
+     * and Settings shortcuts, search results): still remember the
+     * previous page for Back — v4.4 fix, this used to wipe the
+     * history. Home itself is the root of the chain: arriving Home
+     * clears it, so Back from Home exits.
+     */
     void goRoot(String s) {
-        if (screen.equals(s) && param.isEmpty() && stack.isEmpty()) {
-            render(); return;
-        }
+        if (s == null || s.isEmpty()) s = "home";
         drawerOpen = false; drawerOverlay = null;
         tabScroll.put(screen + "|" + param, curScroll());
-        stack.clear(); screen = s; param = ""; pendingAnim = true;
+        if (screen.equals(s) && param.isEmpty()) { render(); return; }
+        if (s.equals("home")) stack.clear();
+        else pushHistory(s, "");
+        screen = s; param = ""; pendingAnim = true;
         Integer y = tabScroll.get(s + "|");
         pendingScroll = y != null ? y : 0;
+        render();
+    }
+    /** Redirect after finishing a form (save/cancel with no history):
+     *  replace the current page so Back never returns to the form. */
+    void goReplace(String s) {
+        drawerOpen = false; drawerOverlay = null;
+        stack.clear(); screen = s; param = ""; pendingAnim = true;
+        pendingScroll = 0;
         render();
     }
     int curScroll() { return currentSv != null ? currentSv.getScrollY() : 0; }
@@ -2498,10 +2534,11 @@ public class MainActivity extends Activity {
         handler.postDelayed(this::maybeAskUpdateNotifPermissionOnce, 1600);
     }
     boolean introShowing = false;
+    int introPage = 0;
     void finishIntro() {
         introShowing = false;
         sp().edit().putBoolean("intro_seen", true).apply();
-        screen = "home"; param = "";
+        stack.clear(); screen = "home"; param = "";
         render();
         // Notification tap that arrived before/during intro.
         if (pendingQuickAdd) {
@@ -2526,6 +2563,7 @@ public class MainActivity extends Activity {
     }
     void showIntro(int page) {
         introShowing = true;
+        introPage = page;
         applyThemeColors();
         String[][] pages = {
             {"👋", t("My Expense-এ স্বাগতম", "Welcome to My Expense"),
@@ -2728,10 +2766,8 @@ public class MainActivity extends Activity {
             names.setOnClickListener(v -> go("about"));
             bar.addView(names, np);
         } else {
-            if (!stack.isEmpty()) {
-                bar.addView(iconBtn("←", 0, this::onBackPressed));
-                gapH(bar, 6);
-            }
+            bar.addView(iconBtn("←", 0, this::onBackPressed));
+            gapH(bar, 6);
             LinearLayout names = col();
             TextView titleTv = tv(screenTitle(), 19, true, TEXT);
             titleTv.setSingleLine(true);
@@ -10766,14 +10802,14 @@ public class MainActivity extends Activity {
                         .putString("profile_phone", ph).apply();
                 toast(t("✅ Save হয়েছে।", "✅ Saved."));
                 if (!stack.isEmpty()) onBackPressed();
-                else goRoot("profile");
+                else goReplace("profile");
             });
             br.addView(save, lpWeight());
             gapH(br, 8);
             Button cancel = btn(t("বাতিল", "Cancel"), false);
             cancel.setOnClickListener(v -> {
                 if (!stack.isEmpty()) onBackPressed();
-                else goRoot("profile");
+                else goReplace("profile");
             });
             br.addView(cancel, lpWeight());
             head.addView(br, lpW());
