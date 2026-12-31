@@ -35,6 +35,14 @@ import java.net.URL;
  *   is marked and the next cycle tries again.
  * - Pending version + changelog + APK download URL are stored for the
  *   in-app bottom-sheet popup shown on app open.
+ * - Rate-limit safety net (v4.7): the repo-root {@code update.json}
+ *   (raw.githubusercontent, not API-rate-limited) mirrors the latest
+ *   release's tag, APK URL/size/SHA-256 and the same MSC1 changelog
+ *   block. It only enriches a tag the API/redirect already confirmed
+ *   (or, if both fail, is accepted alone only when it is newer than
+ *   the installed and any pending version), so a stale file can
+ *   never downgrade or clear a pending update. It is updated AFTER
+ *   each release is published.
  * - Release body must NOT show a readable changelog on GitHub (user rule
  *   2026-12-30). The body is only a title line plus an encoded block:
  *   {@code # <!--MSC1:<base64 of the numbered Bangla changelog lines>-->}
@@ -947,14 +955,22 @@ public class UpdateChecker {
         int attempts=manual?2:1;
         for(int attempt=1;attempt<=attempts;attempt++){
             try{
-                return fetchViaApi(app,deadlineMs);
+                FetchResult r=fetchViaApi(app,deadlineMs);
+                enrichFromUpdateInfo(app,r,deadlineMs);
+                return r;
             }catch(Exception apiError){
                 last=apiError;
                 // Only spend time on the fallback if the overall
                 // deadline still leaves room for it.
                 if(deadlineMs-System.currentTimeMillis()<1_500L) break;
                 try{
-                    return fetchViaRedirect(app,deadlineMs);
+                    FetchResult r=fetchViaRedirect(app,deadlineMs);
+                    // Redirect proves the tag but carries no body:
+                    // fill the MSC1 changelog/size/hash from
+                    // update.json so a rate-limited check still
+                    // shows the real "What Is New" list.
+                    enrichFromUpdateInfo(app,r,deadlineMs);
+                    return r;
                 }catch(Exception fallbackError){
                     last=new Exception(describeError(apiError)
                             +" | fallback: "+describeError(fallbackError));
@@ -969,7 +985,106 @@ public class UpdateChecker {
                 }
             }
         }
+        // Last resort: update.json alone. Accepted ONLY when it names
+        // a version newer than the installed one and at least the
+        // stored pending one — a stale file must never clear or
+        // downgrade a pending update, nor claim "latest" wrongly.
+        if(deadlineMs-System.currentTimeMillis()>=1_500L){
+            try{
+                FetchResult info=fetchViaUpdateInfo(app,deadlineMs);
+                String pending=pendingVersion(app);
+                if(isNewer(app,info.tag)
+                        &&(pending.isEmpty()
+                           ||compareVersions(info.tag,pending)>=0))
+                    return info;
+            }catch(Exception ignored){
+                // Keep the original API/fallback error below.
+            }
+        }
         throw last==null?new Exception("update check failed"):last;
+    }
+
+    private static final String UPDATE_INFO_URL=
+            "https://raw.githubusercontent.com/"+GITHUB_OWNER+"/"
+            +GITHUB_REPO+"/main/update.json";
+
+    /** Fill missing MSC1 changelog / APK size / SHA-256 of an
+     *  API- or redirect-confirmed tag from update.json (same tag
+     *  only). Any failure is ignored: the confirmed result stands. */
+    private static void enrichFromUpdateInfo(Context app,FetchResult r,
+                                             long deadlineMs){
+        if(r==null||r.tag==null||r.tag.isEmpty()) return;
+        boolean needBody=decodeChangelogBody(r.body)==null;
+        boolean needDigest=normalizeDigest(r.apkDigest).isEmpty();
+        if(!needBody&&!needDigest&&r.apkSize>0) return;
+        if(deadlineMs-System.currentTimeMillis()<1_200L) return;
+        try{
+            FetchResult info=fetchViaUpdateInfo(app,deadlineMs);
+            if(compareVersions(info.tag,r.tag)!=0) return;
+            if(needBody&&decodeChangelogBody(info.body)!=null)
+                r.body=info.body;
+            if(r.apkUrl==null||r.apkUrl.isEmpty()) r.apkUrl=info.apkUrl;
+            if(r.apkSize<=0) r.apkSize=info.apkSize;
+            if(needDigest) r.apkDigest=info.apkDigest;
+        }catch(Exception ignored){}
+    }
+
+    /** Repo-root update.json: {version, apk_url, apk_size, sha256,
+     *  changelog (MSC1 block)}. Not API-rate-limited. */
+    private static FetchResult fetchViaUpdateInfo(Context app,
+                                                  long deadlineMs)
+            throws Exception{
+        HttpURLConnection con=null;
+        try{
+            con=(HttpURLConnection)new URL(UPDATE_INFO_URL).openConnection();
+            int timeout=timeoutWithin(deadlineMs,5000);
+            con.setConnectTimeout(timeout); con.setReadTimeout(timeout);
+            con.setUseCaches(false);
+            con.setRequestProperty("Accept","application/json");
+            con.setRequestProperty("User-Agent",
+                    "MyExpense/"+currentVersion(app));
+            int code=con.getResponseCode();
+            if(code!=200) throw new Exception("update.json HTTP "+code);
+            StringBuilder sb=new StringBuilder();
+            try(BufferedReader br=new BufferedReader(
+                    new InputStreamReader(con.getInputStream(),"UTF-8"))){
+                String line;
+                while((line=br.readLine())!=null){
+                    sb.append(line);
+                    if(System.currentTimeMillis()>deadlineMs)
+                        throw new Exception("update check timed out");
+                    if(sb.length()>200_000)
+                        throw new Exception("update.json too large");
+                }
+            }
+            JSONObject o=new JSONObject(sb.toString());
+            FetchResult r=new FetchResult();
+            r.tag=o.optString("version","");
+            if(r.tag.isEmpty()) r.tag=o.optString("tag_name","");
+            if(r.tag.isEmpty()) r.tag=o.optString("tag","");
+            if(r.tag.isEmpty()) throw new Exception("update.json has no version");
+            r.url="https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
+                    +"/releases/tag/"+Uri.encode(r.tag);
+            r.body=o.optString("changelog","");
+            if(r.body.isEmpty()) r.body=o.optString("body","");
+            if(decodeChangelogBody(r.body)==null){
+                String msc1=o.optString("msc1","");
+                if(!msc1.isEmpty()) r.body="# <!--MSC1:"+msc1+"-->";
+            }
+            String apkUrl=o.optString("apk_url","");
+            if(apkUrl.isEmpty()) apkUrl=o.optString("apkUrl","");
+            // Only ever download this repo's own release asset.
+            String prefix="https://github.com/"+GITHUB_OWNER+"/"+GITHUB_REPO
+                    +"/releases/download/";
+            r.apkUrl=apkUrl.startsWith(prefix)?apkUrl:constructedApkUrl(r.tag);
+            r.apkSize=o.optLong("apk_size",o.optLong("size",0));
+            String digest=o.optString("sha256","");
+            if(digest.isEmpty()) digest=o.optString("digest","");
+            r.apkDigest=normalizeDigest(digest);
+            return r;
+        }finally{
+            if(con!=null) con.disconnect();
+        }
     }
 
     /** Connect/read timeout fitting inside the overall deadline. */
@@ -1281,12 +1396,18 @@ public class UpdateChecker {
     }
     /**
      * "What Is New In This Version" items for the popup: decoded MSC1
-     * numbered lines (max 12), legacy plain numbered/bulleted lines as
-     * fallback, else one generic line. Never empty.
+     * numbered lines (ALL of them — no cap; the popup scrolls),
+     * legacy plain numbered/bulleted lines as fallback, else one
+     * generic line. Never empty.
      */
     public static java.util.List<String> changelogItems(Context ctx){
         String body;
         synchronized(PENDING_LOCK){ body=pendingChangelog(ctx); }
+        return parseChangelogItems(body,Prefs.bn(ctx));
+    }
+
+    /** Pure parser behind {@link #changelogItems(Context)} (testable). */
+    static java.util.List<String> parseChangelogItems(String body,boolean bn){
         java.util.List<String> items=new java.util.ArrayList<>();
         String decoded=decodeChangelogBody(body);
         String[] lines=decoded!=null?decoded.split("\n")
@@ -1300,10 +1421,10 @@ public class UpdateChecker {
                      .replaceFirst("^[\\d০-৯]+[.)]\\s*","");
             line=line.replace("**","").trim();
             if(!line.isEmpty()) items.add(line);
-            if(items.size()>=12) break;
+            // No item cap: every changelog line shows, popup scrolls.
         }
         if(items.isEmpty())
-            items.add(Prefs.bn(ctx)
+            items.add(bn
                     ?"নতুন version-এ উন্নতি ও সমস্যা ঠিক করা হয়েছে।"
                     :"Improvements and fixes in the new version.");
         return items;

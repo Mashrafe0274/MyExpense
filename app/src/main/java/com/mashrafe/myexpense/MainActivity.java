@@ -770,17 +770,27 @@ public class MainActivity extends Activity {
                 && sp().contains("lock_after_sec")
                 && System.currentTimeMillis() - stoppedAt >= threshold) {
             unlocked = false;
+            // Re-lock ends the session (see returning-clear below):
+            // popup shows again after unlock, never above the lock.
+            updateDismissedVersion = "";
             showLock("unlock");
         }
         stoppedAt = 0;
         externalIntent = false;
         // Returning from the background counts as opening the app
-        // again: a Later-dismissed popup may show again, and a
+        // again: a Later/Cancel-dismissed popup may show again, and a
         // release published while the app sat in the background is
         // checked for now (the old code only checked once per
         // process, so it was missed until the app was killed).
+        // v4.7 audit fix: clear the session dismissal on return
+        // REGARDLESS of lock/intro state. The old code only cleared
+        // it when already unlocked, so Later -> background -> auto
+        // re-lock -> unlock kept the popup suppressed for the whole
+        // process. When locked, enterApp() shows it after unlock;
+        // during intro, finishIntro() shows it (explicit
+        // notification taps are preserved separately below).
+        if (returning && splashDone) updateDismissedVersion = "";
         if (returning && splashDone && unlocked && !introShowing) {
-            updateDismissedVersion = "";
             handler.postDelayed(() -> maybeShowUpdateSheet(false), 350);
             maybeAutoUpdateCheck();
         }
@@ -826,13 +836,23 @@ public class MainActivity extends Activity {
                 ReminderReceiver.EXTRA_OPEN_NOTIFICATIONS, false);
         boolean orc = intent.getBooleanExtra(
                 ReminderReceiver.EXTRA_OPEN_RECURRING, false);
-        if (!unlocked) {
-            pendingQuickAdd |= qa; pendingOpenUpdate |= ou; pendingOpenNotifs |= on;
-            pendingOpenRecurring |= orc;
-            return;
-        }
         String dest = intent.getStringExtra("open_screen");
         if (dest == null) dest = intent.getStringExtra("screen");
+        // v4.7 audit fix: a notification tap arriving while locked,
+        // on the splash, or DURING the first-install intro must be
+        // preserved, not acted on/lost. The old code only preserved
+        // it while locked; during intro maybeShowUpdateSheet()
+        // returned early and the explicit open was forgotten.
+        // enterApp()/finishIntro() consume these flags afterwards.
+        if (!unlocked || !splashDone || introShowing) {
+            pendingQuickAdd |= qa; pendingOpenUpdate |= ou; pendingOpenNotifs |= on;
+            pendingOpenRecurring |= orc;
+            if ("recurring".equals(dest)) pendingOpenRecurring = true;
+            else if ("notifs".equals(dest)) pendingOpenNotifs = true;
+            else if ("add".equals(dest)) pendingQuickAdd = true;
+            else if ("update".equals(dest)) pendingOpenUpdate = true;
+            return;
+        }
         if (dest != null && !dest.isEmpty()) go(dest);
         else if (qa) openAdd("expense", 0);
         else if (orc) go("recurring");
@@ -1528,6 +1548,15 @@ public class MainActivity extends Activity {
         String digits = "০১২৩৪৫৬৭৮৯";
         StringBuilder sb = new StringBuilder();
         for (char c : s.toCharArray()) sb.append(c >= '0' && c <= '9' ? digits.charAt(c - '0') : c);
+        return sb.toString();
+    }
+    /** Changelog serial: always Bangla numerals (১, ২, ৩, …). */
+    static String bnSerial(int n) {
+        String digits = "০১২৩৪৫৬৭৮৯";
+        String s = String.valueOf(n);
+        StringBuilder sb = new StringBuilder();
+        for (char c : s.toCharArray())
+            sb.append(c >= '0' && c <= '9' ? digits.charAt(c - '0') : c);
         return sb.toString();
     }
     String num(double v) {
@@ -2662,6 +2691,9 @@ public class MainActivity extends Activity {
         }
         unlocked = false;
         drawerOpen = false;
+        // Locking ends the foreground session: a Later/Cancel-
+        // dismissed update popup may show again after unlock.
+        updateDismissedVersion = "";
         if (bioCancel != null) { try { bioCancel.cancel(); } catch (Exception ignored) {} bioCancel = null; }
         showLock("unlock");
     }
@@ -12734,14 +12766,21 @@ public class MainActivity extends Activity {
         sheet.addView(head);
         gap(sheet, 14);
         ScrollView changelogScroll = new ScrollView(this);
+        // All changelog items are listed (no cap) in this scroll
+        // area; keep the scrollbar visible so long lists are
+        // obviously scrollable.
+        changelogScroll.setVerticalScrollBarEnabled(true);
+        changelogScroll.setScrollbarFadingEnabled(false);
         LinearLayout changelogBox = col();
         List<String> items = UpdateChecker.changelogItems(this);
         for (int i = 0; i < items.size(); i++) {
             LinearLayout line = row();
             LinearLayout.LayoutParams p = lpW(); p.bottomMargin = dp(8);
             line.setLayoutParams(p);
-            line.addView(tv(bnNum(String.valueOf(i + 1)) + ".", 14, true, ACCENT2),
-                    new LinearLayout.LayoutParams(dp(30), -2));
+            // Serial always in Bangla numerals (১. ২. ৩. …), matching
+            // the Bangla changelog, regardless of digit setting.
+            line.addView(tv(bnSerial(i + 1) + ".", 14, true, ACCENT2),
+                    new LinearLayout.LayoutParams(dp(34), -2));
             line.addView(tv(items.get(i), 14, false, TEXT), lpWeight());
             changelogBox.addView(line);
         }
@@ -12761,7 +12800,8 @@ public class MainActivity extends Activity {
         sheet.addView(progressBox);
         gap(sheet, 14);
         LinearLayout btnRow = row();
-        Button later = btn("Later", false);
+        // Cancel (বাতিল) and Update side by side, same width.
+        Button later = btn(t("বাতিল", "Cancel"), false);
         later.setOnClickListener(v -> dialog.dismiss());
         btnRow.addView(later, lpWeight());
         gapH(btnRow, 10);

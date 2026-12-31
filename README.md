@@ -25,7 +25,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - Appearance: Dark / Mid Theme / Light / System; Accent Color, Text Size, Font
 - ঐচ্ছিক PIN/Password App Lock; 👑 Fingerprint দিয়ে খোলা ও গোপন Mode (Gold)
 - Backup Export/Import (JSON ফাইল) ও Encrypted Backup; 👑 নিজের বেছে দেওয়া ফোল্ডারে Auto Backup (প্রতিদিন/সাপ্তাহিক, Gold)
-- App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup
+- App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup (বাতিল/Update পাশাপাশি, পুরো changelog বাংলা serial-এ scroll করে দেখা যায়; Cancel/Later দিয়ে বন্ধ করলেও background থেকে ফিরে বা Lock খুললেই আবার আসবে, notification চাপলে intro চললেও হারাবে না; GitHub rate limit হলেও update.json থেকে একই MSC1 changelog আসবে)
 - Privacy Policy ও Developer Info স্ক্রিন
 - Back বোতাম (v4.6): যেকোনো পেজ থেকে Back চাপলে ঠিক আগের পেজেই ফিরবে — Bottom tab, drawer, Profile ছবি, Search কিংবা Home-এ যাওয়ার ক্ষেত্রেও আগের পেজ মনে থাকবে (যেমন Home → History → Profile থেকে Back দিলে History, আবার Back দিলে Home)। আগের পেজের ইতিহাস শেষ হলে Home-এ যাবে, আর অ্যাপ থেকে বের হওয়া যাবে শুধু ইতিহাস খালি থাকা অবস্থায় Home পেজ থেকে Back চাপলেই। Gesture/predictive Back-ও একই নিয়মে চলবে; Home ছাড়া সব পেজের উপরে ← বোতামও একই কাজ করবে
 - Developer Info পেজে **আমার অন্য App** promotion: Developer-এর বাকি ৮টা App (My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now), My GK Master, My Weather App, My Calculator Pro, My Theme) — screenshot-style dark-green card-এ আসল rounded logo বড় করে, কোণায় ছোট serial badge, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
@@ -83,9 +83,11 @@ Release body-তে পড়া যায় এমন changelog/history দে
 
 Base64 বানানো: `printf '1. ...\n2. ...\n' | base64 -w0` (UTF-8 numbered lines)।
 
+Release publish হওয়ার **পরে** repo-root `update.json`-ও একই version/APK URL/size/SHA-256/MSC1 block দিয়ে update করতে হবে — GitHub API rate limit হলে অ্যাপ ওখান থেকে একই changelog পড়ে (আগে update করলে নেই এমন version-এর খবর যেতে পারে)।
+
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.6 (Build 37).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.7 (Build 38).
 
 ## Developer
 
