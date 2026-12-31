@@ -13013,8 +13013,8 @@ public class MainActivity extends Activity {
                 t("প্রশ্নের উত্তর, Privacy Policy, Developer Info, Bug Report",
                         "FAQs, Privacy Policy, Developer Info, Bug Report"), "help");
         featureRow(c, "📱", t("আমার অন্য App", "My Other Apps"),
-                t("Developer Info পেজে My Strength Builder, My Step Counter, My Social Tracker, My Gaming App ও My GK Master — logo, ছোট line আর Open Now / Play Now button; চাপলেই GitHub থেকে latest version download হবে",
-                        "My Strength Builder, My Step Counter, My Social Tracker, My Gaming App and My GK Master on the Developer Info page — logo, short line and an Open Now / Play Now button that downloads the latest version from GitHub"),
+                t("Developer Info পেজে Developer-এর বাকি ৮টা App — আসল logo, ছোট line আর Open Now / Play Now button; চাপলেই GitHub থেকে latest version download হবে",
+                        "The developer's other eight apps on the Developer Info page — real logo, short line and an Open Now / Play Now button that downloads the latest version from GitHub"),
                 "developer");
 
         LinearLayout g = card(root);
@@ -13091,22 +13091,27 @@ public class MainActivity extends Activity {
         pad(card, 12, 14, 12, 14);
         card.setContentDescription(name + " — " + line + " — " + buttonText);
 
+        // Real logo, prominent (56dp, rounded); the serial is only
+        // a small 20dp badge overlaid on its top corner — never a
+        // big number square in place of the logo.
         FrameLayout logoWrap = new FrameLayout(this);
-        logoWrap.setLayoutParams(lp(dp(92), dp(92)));
+        logoWrap.setLayoutParams(lp(dp(62), dp(62)));
         ImageView logo = new ImageView(this);
         try { logo.setImageResource(logoRes); } catch (Exception ignored) {}
         logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
-        logo.setBackground(roundBg(Color.TRANSPARENT, 0, 24));
+        logo.setBackground(roundBg(Color.TRANSPARENT, 0, 14));
         logo.setClipToOutline(true);
-        logo.setContentDescription(name);
-        logoWrap.addView(logo, new FrameLayout.LayoutParams(-1, -1));
-        TextView badge = tv(String.valueOf(serial), 11, true,
+        logo.setContentDescription(name + " logo");
+        FrameLayout.LayoutParams logoLp =
+                new FrameLayout.LayoutParams(dp(56), dp(56));
+        logoLp.gravity = Gravity.CENTER;
+        logoWrap.addView(logo, logoLp);
+        TextView badge = tv(String.valueOf(serial), 10.5f, true,
                 Color.parseColor("#032316"));
         badge.setGravity(Gravity.CENTER);
         badge.setBackground(roundBg(Color.parseColor("#D4AF37"), 0, 999));
         FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
-                dp(26), dp(26), Gravity.TOP | Gravity.START);
-        bp.setMargins(dp(-6), dp(-6), 0, 0);
+                dp(20), dp(20), Gravity.TOP | Gravity.START);
         logoWrap.addView(badge, bp);
         card.addView(logoWrap);
         gap(card, 10);
@@ -13137,43 +13142,53 @@ public class MainActivity extends Activity {
         card.setOnClickListener(v -> openOtherAppDownload(url));
         return card;
     }
-    /** "আমার অন্য App" promotion on Developer Info: every app except
-     *  My Expense itself, in the owner's serial order, two per row. */
+    /** "আমার অন্য App" promotion on Developer Info: the other eight
+     *  apps (My Expense itself excluded) keeping their true serial
+     *  numbers (1,2,4,5,6,7,8,9), two per row. */
     void addOtherAppsPromotion(LinearLayout root) {
         LinearLayout section = card(root);
         section.addView(tv(t("📱 আমার অন্য App", "📱 My Other Apps"),
                 17, true, TEXT));
         gap(section, 4);
-        section.addView(tv(t("Button চাপলেই GitHub থেকে সেই App-এর latest version download হবে।",
-                "Tap a button to download that app's latest version from GitHub."),
+        section.addView(tv(t("Developer-এর বাকি ৮টা App — Button চাপলেই GitHub থেকে সেই App-এর latest version download হবে।",
+                "The developer's other eight apps — tap a button to download that app's latest version from GitHub."),
                 12, false, MUTED));
         gap(section, 12);
 
         Object[][] apps = {
-            {R.drawable.promo_strength_builder, "My Strength Builder",
+            {1, R.drawable.promo_strength_builder, "My Strength Builder",
              "You are stronger than the urge.", "Open Now", false,
              "https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"},
-            {R.drawable.promo_step_counter, "My Step Counter",
+            {2, R.drawable.promo_step_counter, "My Step Counter",
              "Walk daily, stay healthy.", "Open Now", false,
              "https://github.com/Mashrafe0274/MyStepCounter/releases/latest/download/MyStepCounter.apk"},
-            {R.drawable.promo_social_tracker, "My Social Tracker",
+            {4, R.drawable.promo_social_tracker, "My Social Tracker",
              "All your social followers in one place.", "Open Now", false,
              "https://github.com/Mashrafe0274/MySocialTracker/releases/latest/download/MySocialTracker.apk"},
-            {R.drawable.promo_gaming_app, "My Gaming App",
+            {5, R.drawable.promo_gaming_app, "My Gaming App",
              "Play, win, level up.", "Play Now", true,
              "https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk"},
-            {R.drawable.promo_gk_master, "My GK Master",
+            {6, R.drawable.promo_gk_master, "My GK Master",
              "Grow knowledge, be a Master.", "Open Now", false,
              "https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk"},
+            {7, R.drawable.promo_weather_app, "My Weather App",
+             "Weather, alerts and disasters.", "Open Now", false,
+             "https://github.com/Mashrafe0274/MyWeatherApp/releases/latest/download/MyWeatherApp.apk"},
+            {8, R.drawable.promo_calculator_pro, "My Calculator Pro",
+             "Fast, exact, professional.", "Open Now", false,
+             "https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"},
+            {9, R.drawable.promo_theme, "My Theme",
+             "Dark wallpapers, themes and fonts.", "Open Now", false,
+             "https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk"},
         };
         for (int i = 0; i < apps.length; i += 2) {
             LinearLayout row = row();
             row.setGravity(Gravity.TOP);
             for (int j = i; j < Math.min(i + 2, apps.length); j++) {
                 Object[] a = apps[j];
-                LinearLayout promo = otherAppPromoCard(j + 1,
-                        (Integer) a[0], (String) a[1], (String) a[2],
-                        (String) a[3], (Boolean) a[4], (String) a[5]);
+                LinearLayout promo = otherAppPromoCard((Integer) a[0],
+                        (Integer) a[1], (String) a[2], (String) a[3],
+                        (String) a[4], (Boolean) a[5], (String) a[6]);
                 LinearLayout.LayoutParams p =
                         new LinearLayout.LayoutParams(0, -2, 1f);
                 if (j == i) p.rightMargin = dp(5); else p.leftMargin = dp(5);

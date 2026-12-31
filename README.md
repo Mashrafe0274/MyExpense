@@ -28,7 +28,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup
 - Privacy Policy ও Developer Info স্ক্রিন
 - Back বোতাম (v4.4): যেকোনো পেজ থেকে Back চাপলে আগের পেজে ফিরবে; আগের পেজ না থাকলে Home-এ যাবে, আর অ্যাপ থেকে বের হওয়া যাবে শুধু Home পেজ থেকে Back চাপলেই। Bottom tab, drawer, Profile ছবি বা Search থেকে কোনো পেজে গেলেও আগের পেজ মনে থাকবে; Home ছাড়া সব পেজের উপরে ← বোতামও একই কাজ করবে
-- Developer Info পেজে **আমার অন্য App** promotion (v4.3): My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now) ও My GK Master — screenshot-style dark-green card-এ rounded logo, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
+- Developer Info পেজে **আমার অন্য App** promotion: Developer-এর বাকি ৮টা App (My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now), My GK Master, My Weather App, My Calculator Pro, My Theme) — screenshot-style dark-green card-এ আসল rounded logo বড় করে, কোণায় ছোট serial badge, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
 
 **Feature পেজ (v4.2-এ নতুন করে সাজানো):** সব Feature পেজ, Gold Member
 পেজ, Gold benefits Dialog, Welcome Intro-র শেষ পেজ ও About-এ Feature-গুলো
