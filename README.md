@@ -2,9 +2,9 @@
 
 **হিসাব রাখো প্রতিদিন, নিশ্চিন্ত থাকো** — Track every taka, stay in control.
 
-একটি সম্পূর্ণ offline Android Expense Tracker অ্যাপ। আয়-খরচের সব হিসাব ফোনেই থাকে — কোনো account নেই, বিজ্ঞাপন নেই, tracking নেই। Internet শুধু Settings থেকে Update চেক করার সময় ব্যবহার হয়। কোনো ব্যক্তিগত তথ্য আগে থেকে বসানো থাকে না — নাম, Account, হিসাব সব নিজে যোগ করতে হয়।
+একটি সম্পূর্ণ offline Android Expense Tracker অ্যাপ। আয়-খরচের সব হিসাব ফোনেই থাকে — কোনো account নেই, বিজ্ঞাপন নেই, tracking নেই। Internet শুধু Update চেক, লাইভ মুদ্রার দাম আর Developer Info পেজে অন্য App-এর download button চাপলে ব্যবহার হয়। কোনো ব্যক্তিগত তথ্য আগে থেকে বসানো থাকে না — নাম, Account, হিসাব সব নিজে যোগ করতে হয়।
 
-A fully offline Android expense tracker. All your money data stays on your phone — no account, no ads, no tracking. Internet is used only when you check for updates in Settings. Nothing personal is pre-filled.
+A fully offline Android expense tracker. All your money data stays on your phone — no account, no ads, no tracking. Internet is used only for update checks, live currency prices, and when you tap another app's download button on the Developer Info page. Nothing personal is pre-filled.
 
 ## Screenshots
 
@@ -27,6 +27,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - Backup Export/Import (JSON ফাইল) ও Encrypted Backup; 👑 নিজের বেছে দেওয়া ফোল্ডারে Auto Backup (প্রতিদিন/সাপ্তাহিক, Gold)
 - App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup
 - Privacy Policy ও Developer Info স্ক্রিন
+- Developer Info পেজে **আমার অন্য App** promotion (v4.3): My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now) ও My GK Master — screenshot-style dark-green card-এ rounded logo, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
 
 **Feature পেজ (v4.2-এ নতুন করে সাজানো):** সব Feature পেজ, Gold Member
 পেজ, Gold benefits Dialog, Welcome Intro-র শেষ পেজ ও About-এ Feature-গুলো
@@ -52,7 +53,7 @@ Dark/Mid/Light-এ মানানসই রঙে। Gold Code সম্পূ�
 | Boot Completed | Restart-এর পর Reminder চালু রাখতে / re-arm reminders after reboot |
 | Install Packages | Update install করতে (শুধু আপনি Update চাপলে) / install updates you approve |
 | Biometric | ঐচ্ছিক App Lock-এর জন্য / optional app lock |
-| Internet | **শুধু Update চেকের জন্য** / update check only |
+| Internet | Update চেক, লাইভ মুদ্রার দাম ও Developer Info থেকে অন্য App download / update checks, live currency prices and other-app downloads from Developer Info |
 
 ## Build / তৈরি করা
 
@@ -83,7 +84,7 @@ Base64 বানানো: `printf '1. ...\n2. ...\n' | base64 -w0` (UTF-8 numbe
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.2 (Build 33).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.3 (Build 34).
 
 ## Developer
 

@@ -12976,6 +12976,10 @@ public class MainActivity extends Activity {
         featureRow(c, "❓", t("Help & Support", "Help & Support"),
                 t("প্রশ্নের উত্তর, Privacy Policy, Developer Info, Bug Report",
                         "FAQs, Privacy Policy, Developer Info, Bug Report"), "help");
+        featureRow(c, "📱", t("আমার অন্য App", "My Other Apps"),
+                t("Developer Info পেজে My Strength Builder, My Step Counter, My Social Tracker, My Gaming App ও My GK Master — logo, ছোট line আর Open Now / Play Now button; চাপলেই GitHub থেকে latest version download হবে",
+                        "My Strength Builder, My Step Counter, My Social Tracker, My Gaming App and My GK Master on the Developer Info page — logo, short line and an Open Now / Play Now button that downloads the latest version from GitHub"),
+                "developer");
 
         LinearLayout g = card(root);
         g.setBackground(cardBg(22));
@@ -13002,7 +13006,7 @@ public class MainActivity extends Activity {
         String[] paras = bn() ? new String[]{
             "আপনার সব হিসাব — আয়, খরচ, খাতা, Budget, লক্ষ্য, পাওনা-দেনা, রসিদের ছবি, নাম ও Profile ছবি — শুধু আপনার ফোনেই থাকে। কোনো server-এ পাঠানো হয় না, কোনো account লাগে না।",
             "বিজ্ঞাপন নেই, tracking নেই, আপনার তথ্য কারো কাছে বিক্রি বা শেয়ার করা হয় না।",
-            "Internet শুধু দুটি কাজে: (১) নতুন App Update আছে কিনা দেখা ও Download, (২) আপনার বেছে দেওয়া মুদ্রার (USD, BTC, SOL ইত্যাদি) লাইভ BDT দাম আনা। এই দুই ক্ষেত্রেও আপনার হিসাবের কোনো তথ্য পাঠানো হয় না।",
+            "Internet শুধু তিনটি কাজে: (১) নতুন App Update আছে কিনা দেখা ও Download, (২) আপনার বেছে দেওয়া মুদ্রার (USD, BTC, SOL ইত্যাদি) লাইভ BDT দাম আনা, (৩) Developer Info পেজে অন্য App-এর Open Now / Play Now button চাপলে GitHub থেকে সেই App-এর latest version download করা। কোনো ক্ষেত্রেই আপনার হিসাবের কোনো তথ্য পাঠানো হয় না।",
             "Password আপনার ফোনেই সুরক্ষিতভাবে (hash করে) রাখা হয় — আসল Password কোথাও পাঠানো বা রাখা হয় না। Password ভুলে গেলে তা ফিরে পাওয়ার উপায় নেই।",
             "Backup ফাইল আপনি নিজে বানালে সেটা আপনার বেছে দেওয়া জায়গাতেই থাকে; অ্যাপ নিজে থেকে কোথাও Backup পাঠায় না।",
             "Notification শুধু বিল, Budget আর সারাংশের খবর জানাতে — Settings থেকে যেকোনো সময় বন্ধ করা যায়।",
@@ -13010,7 +13014,7 @@ public class MainActivity extends Activity {
         } : new String[]{
             "All your data — income, expenses, accounts, budgets, goals, debts, receipt photos, name and profile photo — stays only on your phone. Nothing is sent to any server and no account is needed.",
             "No ads, no tracking, and your data is never sold or shared with anyone.",
-            "Internet is used for only two things: (1) checking for and downloading app updates, (2) fetching live BDT prices for currencies you added (USD, BTC, SOL, etc.). In neither case is any of your financial data sent.",
+            "Internet is used for only three things: (1) checking for and downloading app updates, (2) fetching live BDT prices for currencies you added (USD, BTC, SOL, etc.), and (3) downloading the latest version from GitHub when you tap an Open Now / Play Now button for another app on the Developer Info page. In no case is any of your financial data sent.",
             "Your password is stored on your phone only as a secure hash — the real password is never sent or stored anywhere. If you forget it, it cannot be recovered.",
             "Backup files you create stay where you put them; the app never uploads backups anywhere by itself.",
             "Notifications are only for bills, budgets and summaries — you can turn them off any time in Settings.",
@@ -13022,6 +13026,134 @@ public class MainActivity extends Activity {
         }
         c.addView(tv("My Expense v" + appVersion() + " • Md. Mashrafe Fardoush",
                 11.5f, false, MUTED));
+    }
+    /** Open a Developer Info other-app promotion link. The GitHub
+     *  releases/latest/download URL always resolves to the newest
+     *  release asset, so the button never goes stale. */
+    void openOtherAppDownload(String url) {
+        try {
+            externalIntent = true;
+            startActivity(new Intent(Intent.ACTION_VIEW, Uri.parse(url)));
+        } catch (Exception e) {
+            externalIntent = false;
+            toast(t("Download link খোলা যায়নি — Browser আছে কিনা দেখুন।",
+                    "Could not open the download link — please check for a browser."));
+        }
+    }
+    /** One screenshot-style dark-green promotion card: serial badge,
+     *  rounded logo, app name, English line and Open/Play button.
+     *  Fixed dark colours keep it readable in every app theme. */
+    LinearLayout otherAppPromoCard(int serial, int logoRes, String name,
+                                   String line, String buttonText,
+                                   boolean play, String url) {
+        LinearLayout card = col();
+        card.setGravity(Gravity.CENTER_HORIZONTAL);
+        card.setBackground(gradBg(Color.parseColor("#06351F"),
+                Color.parseColor("#02140B"),
+                Color.parseColor("#14532D"), 22));
+        card.setElevation(dp(3));
+        pad(card, 12, 14, 12, 14);
+        card.setContentDescription(name + " — " + line + " — " + buttonText);
+
+        FrameLayout logoWrap = new FrameLayout(this);
+        logoWrap.setLayoutParams(lp(dp(92), dp(92)));
+        ImageView logo = new ImageView(this);
+        try { logo.setImageResource(logoRes); } catch (Exception ignored) {}
+        logo.setScaleType(ImageView.ScaleType.CENTER_CROP);
+        logo.setBackground(roundBg(Color.TRANSPARENT, 0, 24));
+        logo.setClipToOutline(true);
+        logo.setContentDescription(name);
+        logoWrap.addView(logo, new FrameLayout.LayoutParams(-1, -1));
+        TextView badge = tv(String.valueOf(serial), 11, true,
+                Color.parseColor("#032316"));
+        badge.setGravity(Gravity.CENTER);
+        badge.setBackground(roundBg(Color.parseColor("#D4AF37"), 0, 999));
+        FrameLayout.LayoutParams bp = new FrameLayout.LayoutParams(
+                dp(26), dp(26), Gravity.TOP | Gravity.START);
+        bp.setMargins(dp(-6), dp(-6), 0, 0);
+        logoWrap.addView(badge, bp);
+        card.addView(logoWrap);
+        gap(card, 10);
+
+        TextView appName = tv(name, 15, true, Color.WHITE);
+        appName.setGravity(Gravity.CENTER);
+        appName.setMinHeight(dp(42));
+        card.addView(appName, lpW());
+        TextView tag = tv(line, 11.5f, false, Color.parseColor("#5ED6B2"));
+        tag.setGravity(Gravity.CENTER);
+        tag.setMinHeight(dp(50));
+        card.addView(tag, lpW());
+        gap(card, 8);
+
+        Button open = new Button(this);
+        open.setText(buttonText);
+        open.setTextSize(ts(13.5f));
+        if (fontNormal == null) refreshUiCache();
+        open.setTypeface(fontBold);
+        open.setAllCaps(false);
+        open.setTextColor(play ? Color.parseColor("#032316") : Color.WHITE);
+        open.setBackground(roundBg(Color.parseColor(play ? "#D4AF37" : "#16A34A"),
+                0, 999));
+        open.setMinHeight(dp(42));
+        pad(open, 14, 7, 14, 7);
+        open.setOnClickListener(v -> openOtherAppDownload(url));
+        card.addView(open, lpW());
+        card.setOnClickListener(v -> openOtherAppDownload(url));
+        return card;
+    }
+    /** "আমার অন্য App" promotion on Developer Info: every app except
+     *  My Expense itself, in the owner's serial order, two per row. */
+    void addOtherAppsPromotion(LinearLayout root) {
+        LinearLayout section = card(root);
+        section.addView(tv(t("📱 আমার অন্য App", "📱 My Other Apps"),
+                17, true, TEXT));
+        gap(section, 4);
+        section.addView(tv(t("Button চাপলেই GitHub থেকে সেই App-এর latest version download হবে।",
+                "Tap a button to download that app's latest version from GitHub."),
+                12, false, MUTED));
+        gap(section, 12);
+
+        Object[][] apps = {
+            {R.drawable.promo_strength_builder, "My Strength Builder",
+             "You are stronger than the urge.", "Open Now", false,
+             "https://github.com/Mashrafe0274/my-strength-builder-updates/releases/latest/download/My-Strength-Builder.apk"},
+            {R.drawable.promo_step_counter, "My Step Counter",
+             "Walk daily, stay healthy.", "Open Now", false,
+             "https://github.com/Mashrafe0274/MyStepCounter/releases/latest/download/MyStepCounter.apk"},
+            {R.drawable.promo_social_tracker, "My Social Tracker",
+             "All your social followers in one place.", "Open Now", false,
+             "https://github.com/Mashrafe0274/MySocialTracker/releases/latest/download/MySocialTracker.apk"},
+            {R.drawable.promo_gaming_app, "My Gaming App",
+             "Play, win, level up.", "Play Now", true,
+             "https://github.com/Mashrafe0274/MyGamingApp/releases/latest/download/MyGamingApp.apk"},
+            {R.drawable.promo_gk_master, "My GK Master",
+             "Grow knowledge, be a Master.", "Open Now", false,
+             "https://github.com/Mashrafe0274/MyGKMaster/releases/latest/download/MyGKMaster.apk"},
+        };
+        for (int i = 0; i < apps.length; i += 2) {
+            LinearLayout row = row();
+            row.setGravity(Gravity.TOP);
+            for (int j = i; j < Math.min(i + 2, apps.length); j++) {
+                Object[] a = apps[j];
+                LinearLayout promo = otherAppPromoCard(j + 1,
+                        (Integer) a[0], (String) a[1], (String) a[2],
+                        (String) a[3], (Boolean) a[4], (String) a[5]);
+                LinearLayout.LayoutParams p =
+                        new LinearLayout.LayoutParams(0, -2, 1f);
+                if (j == i) p.rightMargin = dp(5); else p.leftMargin = dp(5);
+                row.addView(promo, p);
+            }
+            if (i + 1 >= apps.length) {
+                // Odd last card keeps the same half-row width.
+                View spacer = new View(this);
+                LinearLayout.LayoutParams p =
+                        new LinearLayout.LayoutParams(0, 1, 1f);
+                p.leftMargin = dp(5);
+                row.addView(spacer, p);
+            }
+            section.addView(row, lpW());
+            if (i + 2 < apps.length) gap(section, 10);
+        }
     }
     void screenDeveloper(LinearLayout root) {
         LinearLayout c = card(root);
@@ -13073,6 +13205,7 @@ public class MainActivity extends Activity {
         TextView copy = tv("© 2026 Md. Mashrafe Fardoush", 11.5f, false, MUTED);
         copy.setGravity(Gravity.CENTER);
         c.addView(copy);
+        addOtherAppsPromotion(root);
     }
     void screenAbout(LinearLayout root) {
         LinearLayout c = card(root);

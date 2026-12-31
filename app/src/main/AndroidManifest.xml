@@ -1,11 +1,12 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mashrafe.myexpense"
-    android:versionCode="33"
-    android:versionName="4.2">
+    android:versionCode="34"
+    android:versionName="4.3">
 
-    <!-- All expense data is fully offline.
-         INTERNET is used ONLY for the GitHub update check/download. -->
+    <!-- All expense data is fully offline. INTERNET is used for the
+         GitHub update check/download, live currency prices, and opening
+         a Developer Info other-app download link when the user taps it. -->
     <uses-permission android:name="android.permission.INTERNET"/>
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS"/>
     <!-- Exact bill/summary reminders; user grants in system settings,
