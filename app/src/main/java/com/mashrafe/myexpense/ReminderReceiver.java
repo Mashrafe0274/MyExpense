@@ -29,6 +29,9 @@ import java.util.Calendar;
  *   the notifications themselves respect Prefs.notifBills.
  * - summary hour (default 9:00 pm) "summary": that day's
  *   expense/income, only while Prefs.notifSummary is on.
+ * - 9:00 pm Asia/Dhaka "backup": daily auto-backup to the chosen
+ *   File Manager / Google Drive folder, app closed or not. Silent —
+ *   a backup never posts a notification.
  * Each reminder is sent once per due date (dedupe keys claimed with
  * commit() BEFORE notifying, under a lock, so a crash or a second
  * concurrent run cannot duplicate it) and also written to the
@@ -55,13 +58,14 @@ public class ReminderReceiver extends BroadcastReceiver {
     public static final String EXTRA_KIND="kind";
     public static final String KIND_BILLS="bills";
     public static final String KIND_SUMMARY="summary";
+    public static final String KIND_BACKUP="backup";
     public static final String EXTRA_OPEN_NOTIFICATIONS="open_notifications";
     public static final String EXTRA_OPEN_RECURRING="open_recurring";
     public static final String CH_REMINDERS="reminders";
 
     private static final String EXTRA_FOR_DAY="for_day";
-    private static final int REQ_BILLS=301,REQ_SUMMARY=302;
-    private static final int JOB_BILLS=4101,JOB_SUMMARY=4102;
+    private static final int REQ_BILLS=301,REQ_SUMMARY=302,REQ_BACKUP=303;
+    private static final int JOB_BILLS=4101,JOB_SUMMARY=4102,JOB_BACKUP=4104;
     private static final String KEY_LAST_BILLS_DAY="last_bills_run_day";
     private static final String KEY_LAST_SUMMARY_DAY="last_summary_day";
     private static final long CATCH_UP_MS=60_000L;
@@ -88,6 +92,15 @@ public class ReminderReceiver extends BroadcastReceiver {
             billsAt=now+CATCH_UP_MS; billsDay=today; // missed: soon
         }
         arm(am,ctx,REQ_BILLS,KIND_BILLS,billsAt,billsDay);
+        // Auto-backup: daily 9:00 pm Asia/Dhaka; missed while the
+        // phone was off -> catch up in about a minute.
+        if(BackupUtil.autoBackupOn(ctx)){
+            long at=BackupUtil.isAutoBackupDue(ctx)
+                    ?now+CATCH_UP_MS:BackupUtil.nextAutoBackupAt();
+            arm(am,ctx,REQ_BACKUP,KIND_BACKUP,at,Db.startOfDay(at));
+        }else{
+            am.cancel(pending(ctx,REQ_BACKUP,KIND_BACKUP,today));
+        }
         // Summary: same shape, only while enabled.
         PendingIntent summary=pending(ctx,REQ_SUMMARY,KIND_SUMMARY,today);
         if(!Prefs.notifSummary(ctx)){
@@ -182,7 +195,8 @@ public class ReminderReceiver extends BroadcastReceiver {
 
     @Override public void onReceive(Context ctx,Intent intent){
         String kind=intent==null?KIND_BILLS:intent.getStringExtra(EXTRA_KIND);
-        if(!KIND_SUMMARY.equals(kind)) kind=KIND_BILLS;
+        if(!KIND_SUMMARY.equals(kind)&&!KIND_BACKUP.equals(kind))
+            kind=KIND_BILLS;
         long forDay=intent==null?0:intent.getLongExtra(EXTRA_FOR_DAY,0);
         if(forDay<=0) forDay=Db.startOfDay(System.currentTimeMillis());
         final Context app=ctx.getApplicationContext();
@@ -194,7 +208,13 @@ public class ReminderReceiver extends BroadcastReceiver {
                     app.getSystemService(Context.ALARM_SERVICE);
             if(am!=null){
                 boolean summary=KIND_SUMMARY.equals(kind);
-                if(!summary||Prefs.notifSummary(app)){
+                boolean backup=KIND_BACKUP.equals(kind);
+                if(backup){
+                    if(BackupUtil.autoBackupOn(app)){
+                        long next=BackupUtil.nextAutoBackupAt();
+                        arm(am,app,REQ_BACKUP,kind,next,Db.startOfDay(next));
+                    }
+                }else if(!summary||Prefs.notifSummary(app)){
                     long next=atHour(forDay,
                             summary?Prefs.summaryHour(app):9,1);
                     // Clock moved backwards: never arm in the past.
@@ -222,7 +242,9 @@ public class ReminderReceiver extends BroadcastReceiver {
         extras.putString(EXTRA_KIND,kind);
         extras.putLong(EXTRA_FOR_DAY,forDay);
         return scheduleJobService(ctx,ReminderJobService.class,
-                KIND_SUMMARY.equals(kind)?JOB_SUMMARY:JOB_BILLS,extras,false);
+                KIND_SUMMARY.equals(kind)?JOB_SUMMARY
+                        :KIND_BACKUP.equals(kind)?JOB_BACKUP:JOB_BILLS,
+                extras,false);
     }
 
     /**
@@ -272,7 +294,8 @@ public class ReminderReceiver extends BroadcastReceiver {
             long forDay=extras==null?0:extras.getLong(EXTRA_FOR_DAY,0);
             if(forDay<=0) forDay=Db.startOfDay(System.currentTimeMillis());
             final Context app=getApplicationContext();
-            final String k=KIND_SUMMARY.equals(kind)?KIND_SUMMARY:KIND_BILLS;
+            final String k=KIND_SUMMARY.equals(kind)?KIND_SUMMARY
+                    :KIND_BACKUP.equals(kind)?KIND_BACKUP:KIND_BILLS;
             final long day=forDay;
             new Thread(()->{
                 try{ run(app,k,day); }
@@ -290,7 +313,13 @@ public class ReminderReceiver extends BroadcastReceiver {
     static void run(Context app,String kind,long forDay){
         synchronized(LOCK){
             try{
-                if(KIND_SUMMARY.equals(kind)){
+                if(KIND_BACKUP.equals(kind)){
+                    // Silent: no notification for a backup, ever.
+                    try{
+                        if(BackupUtil.isAutoBackupDue(app))
+                            BackupUtil.writeAutoBackup(app);
+                    }catch(Exception ignored){}
+                }else if(KIND_SUMMARY.equals(kind)){
                     try{ sendSummary(app,forDay); }
                     catch(Exception ignored){}
                 }else{

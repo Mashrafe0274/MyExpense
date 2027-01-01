@@ -22,8 +22,10 @@ import java.text.SimpleDateFormat;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Date;
+import java.util.Calendar;
 import java.util.List;
 import java.util.Locale;
+import java.util.TimeZone;
 
 import javax.crypto.Cipher;
 import javax.crypto.SecretKeyFactory;
@@ -42,13 +44,15 @@ import javax.crypto.spec.SecretKeySpec;
  * bill_remind_days, rate_* — never lock/biometric, update or
  * auto-backup folder state (device-specific / security).
  *
- * Auto-backup: MainActivity picks a folder with
- * ACTION_OPEN_DOCUMENT_TREE and calls setAutoBackupFolder(ctx,uri)
- * (persistable permission is taken here). writeAutoBackup() writes
- * my-expense-backup-yyyyMMdd-HHmmss.json into it and keeps the newest
- * 10. The daily ReminderReceiver alarm + BootReceiver run it when
- * due; schedule(ctx) just re-arms that alarm (Step-Counter-style API).
- * All IO methods are blocking — call off the UI thread.
+ * Auto-backup (v4.8, for every user): MainActivity offers two folder
+ * choices — File Manager or Google Drive — both via
+ * ACTION_OPEN_DOCUMENT_TREE, and calls setAutoBackupFolder (the
+ * persistable read/write permission is taken once, here). It runs
+ * every day at 9:00 pm Asia/Dhaka even when the app is closed
+ * (ReminderReceiver backup alarm + BootReceiver catch-up), writes
+ * my-expense-backup-yyyyMMdd-HHmmss.json and keeps the newest 10.
+ * No notification is sent for a backup. The Gold code is never part
+ * of any backup (settings whitelist only). All IO is blocking.
  */
 public class BackupUtil {
     public static final String APP_ID="MyExpense";
@@ -64,6 +68,10 @@ public class BackupUtil {
     private static final String K_FAIL="auto_backup_fail_count";
     private static final String K_ATTENTION="auto_backup_needs_attention";
     private static final String K_ERROR="auto_backup_last_error";
+    private static final String K_SOURCE="auto_backup_source"; // file|drive
+    private static final String K_LAST_FILE="auto_backup_last_file";
+    public static final String SOURCE_FILE="file";
+    public static final String SOURCE_DRIVE="drive";
 
     private static final String[] SETTING_KEYS={
             "lang","appearance","accent","textsize","font","bgdesign",
@@ -963,6 +971,12 @@ public class BackupUtil {
      *  grant cannot be taken/verified — never report success for a
      *  folder we cannot actually write to. */
     public static boolean setAutoBackupFolder(Context ctx,Uri treeUri){
+        return setAutoBackupFolder(ctx,treeUri,"");
+    }
+    /** @param source SOURCE_FILE / SOURCE_DRIVE (the option the user
+     *  tapped); detected from the provider authority when empty. */
+    public static boolean setAutoBackupFolder(Context ctx,Uri treeUri,
+                                              String source){
         if(treeUri==null) return false;
         try{
             ctx.getContentResolver().takePersistableUriPermission(treeUri,
@@ -984,8 +998,22 @@ public class BackupUtil {
             recordFailure(ctx,"folder permission not granted",true);
             return false;
         }
+        String oldUri=autoBackupFolder(ctx);
+        String src=SOURCE_DRIVE.equals(source)?SOURCE_DRIVE
+                :SOURCE_FILE.equals(source)?SOURCE_FILE
+                :(treeUri.getAuthority()!=null
+                        &&treeUri.getAuthority().contains("google")
+                        ?SOURCE_DRIVE:SOURCE_FILE);
         boolean ok=Prefs.sp(ctx).edit().putString(K_URI,treeUri.toString())
+                .putString(K_SOURCE,src)
                 .putBoolean(K_ON,true).commit();
+        if(ok&&!oldUri.isEmpty()&&!oldUri.equals(treeUri.toString())){
+            try{ ctx.getContentResolver().releasePersistableUriPermission(
+                    Uri.parse(oldUri),
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+                            |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
+            }catch(Exception ignored){}
+        }
         if(!ok) return false;
         clearAutoBackupFailure(ctx);
         schedule(ctx);
@@ -1001,11 +1029,64 @@ public class BackupUtil {
                                 |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
             }catch(Exception ignored){}
         }
-        Prefs.sp(ctx).edit().remove(K_URI).putBoolean(K_ON,false).commit();
+        Prefs.sp(ctx).edit().remove(K_URI).remove(K_SOURCE)
+                .putBoolean(K_ON,false).commit();
     }
     /** Stored tree uri string, "" when no folder chosen. */
     public static String autoBackupFolder(Context ctx){
         return Prefs.safeString(ctx,K_URI,"");
+    }
+    /** SOURCE_FILE / SOURCE_DRIVE for the chosen folder, "" if none. */
+    public static String autoBackupSource(Context ctx){
+        String s=Prefs.safeString(ctx,K_SOURCE,"");
+        if(SOURCE_DRIVE.equals(s)||SOURCE_FILE.equals(s)) return s;
+        String uri=autoBackupFolder(ctx);
+        if(uri.isEmpty()) return "";
+        return uri.contains("google")?SOURCE_DRIVE:SOURCE_FILE;
+    }
+    /** Chosen folder's display name, "" when unknown. */
+    public static String autoBackupFolderName(Context ctx){
+        String uriStr=autoBackupFolder(ctx);
+        if(uriStr.isEmpty()) return "";
+        try{
+            Uri tree=Uri.parse(uriStr);
+            Uri doc=DocumentsContract.buildDocumentUriUsingTree(tree,
+                    DocumentsContract.getTreeDocumentId(tree));
+            try(Cursor c=ctx.getContentResolver().query(doc,new String[]{
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                    null,null,null)){
+                if(c!=null&&c.moveToFirst()){
+                    String n=c.getString(0);
+                    return n==null?"":n;
+                }
+            }
+        }catch(Exception ignored){}
+        return "";
+    }
+    public static String lastAutoBackupFile(Context ctx){
+        return Prefs.safeString(ctx,K_LAST_FILE,"");
+    }
+    // Daily 9:00 pm Asia/Dhaka, whatever the phone's own timezone is.
+    private static Calendar dhakaNow(){
+        return Calendar.getInstance(TimeZone.getTimeZone("Asia/Dhaka"));
+    }
+    /** Most recent 9:00 pm Asia/Dhaka boundary at or before now. */
+    public static long lastAutoBackupBoundary(){
+        Calendar c=dhakaNow();
+        c.set(Calendar.HOUR_OF_DAY,21); c.set(Calendar.MINUTE,0);
+        c.set(Calendar.SECOND,0); c.set(Calendar.MILLISECOND,0);
+        if(c.getTimeInMillis()>System.currentTimeMillis())
+            c.add(Calendar.DAY_OF_YEAR,-1);
+        return c.getTimeInMillis();
+    }
+    /** Next 9:00 pm Asia/Dhaka. */
+    public static long nextAutoBackupAt(){
+        Calendar c=dhakaNow();
+        c.set(Calendar.HOUR_OF_DAY,21); c.set(Calendar.MINUTE,0);
+        c.set(Calendar.SECOND,0); c.set(Calendar.MILLISECOND,0);
+        if(c.getTimeInMillis()<=System.currentTimeMillis())
+            c.add(Calendar.DAY_OF_YEAR,1);
+        return c.getTimeInMillis();
     }
     /** On = enabled AND folder chosen AND permission still held. */
     public static boolean autoBackupOn(Context ctx){
@@ -1037,13 +1118,13 @@ public class BackupUtil {
     public static long lastAutoBackup(Context ctx){
         return Prefs.safeLong(ctx,K_LAST,0);
     }
+    /** Due when today's 9:00 pm Asia/Dhaka backup has not happened
+     *  yet (also catches up after the phone was off at 9:00 pm). */
     public static boolean isAutoBackupDue(Context ctx){
-        if(!Gold.isGold(ctx)) return false; // premium, even if set up earlier
         if(!autoBackupOn(ctx)) return false;
         long last=lastAutoBackup(ctx);
-        long now=System.currentTimeMillis();
-        if(last<=0||last>now) return true; // never, or clock moved back
-        return now-last>=autoBackupIntervalDays(ctx)*24L*60*60*1000;
+        if(last>System.currentTimeMillis()) return true; // clock back
+        return last<lastAutoBackupBoundary();
     }
     /** Receipts left out of the most recent backup build (0 = all in). */
     public static int lastReceiptsOmitted(Context ctx){
@@ -1076,7 +1157,6 @@ public class BackupUtil {
      * until the new one is complete (prune runs only after success).
      */
     public static boolean writeAutoBackup(Context ctx){
-        if(!Gold.isGold(ctx)) return false;
         if(!Prefs.safeBoolean(ctx,K_ON,false)) return false; // off: no failure
         synchronized(AUTO_LOCK){
             String uriStr=autoBackupFolder(ctx);
@@ -1089,8 +1169,10 @@ public class BackupUtil {
                 return false;
             }
             String json=backupJson(ctx);
-            if(json==null){
-                recordFailure(ctx,"could not build backup",false);
+            // Corruption guard: never write a backup that does not
+            // itself pass strict validation.
+            if(json==null||validateBackupJson(json)!=null){
+                recordFailure(ctx,"could not build valid backup",false);
                 return false;
             }
             byte[] bytes=json.getBytes(StandardCharsets.UTF_8);
@@ -1122,6 +1204,14 @@ public class BackupUtil {
                     out.write(bytes);
                     out.flush();
                 }
+                // Read the temp file back and validate it BEFORE it
+                // becomes a real backup; a short/corrupt write is
+                // deleted and the previous backups stay untouched.
+                byte[] back=readUriBytes(ctx,tmpDoc);
+                if(back==null||!java.util.Arrays.equals(back,bytes)
+                        ||validateBackupJson(new String(back,
+                                StandardCharsets.UTF_8))!=null)
+                    throw new Exception("temp backup verify failed");
                 Uri renamed=null;
                 try{
                     renamed=DocumentsContract.renameDocument(
@@ -1145,11 +1235,15 @@ public class BackupUtil {
                         out.write(bytes);
                         out.flush();
                     }
+                    byte[] back2=readUriBytes(ctx,doc);
+                    if(back2==null||!java.util.Arrays.equals(back2,bytes))
+                        throw new Exception("backup verify failed");
                 }
                 tmpDoc=null; // complete backup is in place
                 boolean pruned=pruneAutoBackups(ctx,tree,treeDocId);
                 Prefs.sp(ctx).edit()
-                        .putLong(K_LAST,System.currentTimeMillis()).commit();
+                        .putLong(K_LAST,System.currentTimeMillis())
+                        .putString(K_LAST_FILE,finalName).commit();
                 clearAutoBackupFailure(ctx);
                 int omittedReceipts=lastReceiptsOmitted(ctx);
                 if(omittedReceipts>0){
@@ -1239,7 +1333,42 @@ public class BackupUtil {
         }
     }
 
-    /** Re-arm the daily alarm that runs auto-backup (ReminderReceiver). */
+    public static class AutoBackupFile{
+        public String name; public Uri uri; public long modified;
+    }
+    /** Backups in the chosen folder, newest first (for Restore). */
+    public static List<AutoBackupFile> listAutoBackups(Context ctx){
+        List<AutoBackupFile> out=new ArrayList<>();
+        String uriStr=autoBackupFolder(ctx);
+        if(uriStr.isEmpty()||!hasAutoBackupPermission(ctx)) return out;
+        try{
+            Uri tree=Uri.parse(uriStr);
+            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(
+                    tree,DocumentsContract.getTreeDocumentId(tree));
+            try(Cursor c=ctx.getContentResolver().query(children,new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED},
+                    null,null,null)){
+                if(c==null) return out;
+                while(c.moveToNext()){
+                    String name=c.getString(1);
+                    if(name==null||!name.startsWith(FILE_PREFIX)
+                            ||!name.endsWith(".json")) continue;
+                    AutoBackupFile f=new AutoBackupFile();
+                    f.name=name;
+                    f.uri=DocumentsContract.buildDocumentUriUsingTree(
+                            tree,c.getString(0));
+                    f.modified=c.isNull(2)?0:c.getLong(2);
+                    out.add(f);
+                }
+            }
+        }catch(Exception ignored){}
+        Collections.sort(out,(a,b)->b.name.compareTo(a.name));
+        return out;
+    }
+
+    /** Re-arm the daily 9:00 pm Asia/Dhaka alarm (ReminderReceiver). */
     public static void schedule(Context ctx){
         try{ ReminderReceiver.scheduleAll(ctx); }catch(Exception ignored){}
     }
