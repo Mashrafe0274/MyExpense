@@ -13177,8 +13177,8 @@ public class MainActivity extends Activity {
                 t("প্রশ্নের উত্তর, Privacy Policy, Developer Info, Bug Report",
                         "FAQs, Privacy Policy, Developer Info, Bug Report"), "help");
         featureRow(c, "📱", t("আমার অন্য App", "My Other Apps"),
-                t("Developer Info পেজে Developer-এর বাকি ৯টা App — আসল logo, ছোট line আর Open Now / Play Now button; চাপলেই GitHub থেকে latest version download হবে",
-                        "The developer's other nine apps on the Developer Info page — real logo, short line and an Open Now / Play Now button that downloads the latest version from GitHub"),
+                t("Developer Info পেজে Developer-এর বাকি ৮টা App — আসল logo, ছোট line আর Open Now / Play Now button; চাপলেই GitHub থেকে latest version download হবে",
+                        "The developer's other eight apps on the Developer Info page — real logo, short line and an Open Now / Play Now button that downloads the latest version from GitHub"),
                 "developer");
 
         LinearLayout g = card(root);
@@ -13306,16 +13306,16 @@ public class MainActivity extends Activity {
         card.setOnClickListener(v -> openOtherAppDownload(url));
         return card;
     }
-    /** "আমার অন্য App" promotion on Developer Info: the other nine
-     *  apps (My Expense itself excluded) keeping their true serial
-     *  numbers (1,2,4,5,6,7,8,9,10), two per row. */
+    /** "আমার অন্য App" promotion on Developer Info: the other eight
+     *  apps (My Expense itself excluded) keeping their serial
+     *  numbers (1,2,4,5,6,7,8,9), two per row. */
     void addOtherAppsPromotion(LinearLayout root) {
         LinearLayout section = card(root);
         section.addView(tv(t("📱 আমার অন্য App", "📱 My Other Apps"),
                 17, true, TEXT));
         gap(section, 4);
-        section.addView(tv(t("Developer-এর বাকি ৯টা App — Button চাপলেই GitHub থেকে সেই App-এর latest version download হবে।",
-                "The developer's other nine apps — tap a button to download that app's latest version from GitHub."),
+        section.addView(tv(t("Developer-এর বাকি ৮টা App — Button চাপলেই GitHub থেকে সেই App-এর latest version download হবে।",
+                "The developer's other eight apps — tap a button to download that app's latest version from GitHub."),
                 12, false, MUTED));
         gap(section, 12);
 
@@ -13341,10 +13341,7 @@ public class MainActivity extends Activity {
             {8, R.drawable.promo_calculator_pro, "My Calculator Pro",
              "Fast, exact, professional.", "Open Now", false,
              "https://github.com/Mashrafe0274/MyCalculatorPro/releases/latest/download/MyCalculatorPro.apk"},
-            {9, R.drawable.promo_theme, "My Theme",
-             "Dark wallpapers, themes and fonts.", "Open Now", false,
-             "https://github.com/Mashrafe0274/MyTheme/releases/latest/download/MyTheme.apk"},
-            {10, R.drawable.promo_ramadan, "My Ramadan",
+            {9, R.drawable.promo_ramadan, "My Ramadan",
              "Sehri, Iftar, prayer and Quran.", "Open Now", false,
              "https://github.com/Mashrafe0274/MyRamadan/releases/latest/download/MyRamadan.apk"},
         };

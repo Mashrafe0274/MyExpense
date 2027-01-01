@@ -28,7 +28,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup (বাতিল/Update পাশাপাশি, পুরো changelog বাংলা serial-এ scroll করে দেখা যায়; Cancel/Later দিয়ে বন্ধ করলেও background থেকে ফিরে বা Lock খুললেই আবার আসবে, notification চাপলে intro চললেও হারাবে না; GitHub rate limit হলেও update.json থেকে একই MSC1 changelog আসবে)
 - Privacy Policy ও Developer Info স্ক্রিন
 - Back বোতাম (v4.6): যেকোনো পেজ থেকে Back চাপলে ঠিক আগের পেজেই ফিরবে — Bottom tab, drawer, Profile ছবি, Search কিংবা Home-এ যাওয়ার ক্ষেত্রেও আগের পেজ মনে থাকবে (যেমন Home → History → Profile থেকে Back দিলে History, আবার Back দিলে Home)। আগের পেজের ইতিহাস শেষ হলে Home-এ যাবে, আর অ্যাপ থেকে বের হওয়া যাবে শুধু ইতিহাস খালি থাকা অবস্থায় Home পেজ থেকে Back চাপলেই। Gesture/predictive Back-ও একই নিয়মে চলবে; Home ছাড়া সব পেজের উপরে ← বোতামও একই কাজ করবে
-- Developer Info পেজে **আমার অন্য App** promotion: Developer-এর বাকি ৯টা App (My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now), My GK Master, My Weather App, My Calculator Pro, My Theme, My Ramadan) — screenshot-style dark-green card-এ আসল rounded logo বড় করে, কোণায় ছোট serial badge, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
+- Developer Info পেজে **আমার অন্য App** promotion: Developer-এর বাকি ৮টা App (My Strength Builder, My Step Counter, My Social Tracker, My Gaming App (Play Now), My GK Master, My Weather App, My Calculator Pro, My Ramadan) — screenshot-style dark-green card-এ আসল rounded logo বড় করে, কোণায় ছোট serial badge, নাম, English line আর Open Now / Play Now button; চাপলেই GitHub থেকে সেই App-এর latest version download হবে। My Expense নিজের promotion এখানে নেই
 
 **Feature পেজ (v4.2-এ নতুন করে সাজানো):** সব Feature পেজ, Gold Member
 পেজ, Gold benefits Dialog, Welcome Intro-র শেষ পেজ ও About-এ Feature-গুলো
@@ -87,7 +87,7 @@ Release publish হওয়ার **পরে** repo-root `update.json`-ও এ
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.9 (Build 40).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 5.0 (Build 41).
 
 ## Developer
 
