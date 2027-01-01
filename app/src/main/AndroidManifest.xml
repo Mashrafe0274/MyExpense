@@ -1,8 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
     package="com.mashrafe.myexpense"
-    android:versionCode="39"
-    android:versionName="4.8">
+    android:versionCode="40"
+    android:versionName="4.9">
 
     <!-- All expense data is fully offline. INTERNET is used for the
          GitHub update check/download, live currency prices, and opening
@@ -16,6 +16,13 @@
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES"/>
     <!-- Optional app lock only; app works fully without biometrics. -->
     <uses-permission android:name="android.permission.USE_BIOMETRIC"/>
+
+    <!-- Only to check the Google Drive app/provider exists before
+         opening the Drive backup-folder picker (package visibility,
+         API 30+); no Drive data is read through this. -->
+    <queries>
+        <package android:name="com.google.android.apps.docs"/>
+    </queries>
 
     <uses-feature android:name="android.hardware.fingerprint" android:required="false"/>
     <uses-feature android:name="android.hardware.biometrics.face" android:required="false"/>

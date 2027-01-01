@@ -72,6 +72,20 @@ public class BackupUtil {
     private static final String K_LAST_FILE="auto_backup_last_file";
     public static final String SOURCE_FILE="file";
     public static final String SOURCE_DRIVE="drive";
+    // Last folder the user actually picked for each option, so each
+    // option can reopen the system picker at its own place (a real
+    // document URI from a real grant — see initialUriFor).
+    private static final String K_LAST_DRIVE_URI="auto_backup_last_drive_uri";
+    private static final String K_LAST_FILE_URI="auto_backup_last_file_uri";
+    /** Google Drive app's DocumentsProvider authorities (modern +
+     *  legacy). A picked folder is on Drive iff its tree URI carries
+     *  one of these — never trust which button was tapped. */
+    public static final String DRIVE_AUTHORITY=
+            "com.google.android.apps.docs.storage";
+    private static final String DRIVE_AUTHORITY_LEGACY=
+            "com.google.android.apps.docs.storage.legacy";
+    public static final String LOCAL_AUTHORITY=
+            "com.android.externalstorage.documents";
 
     private static final String[] SETTING_KEYS={
             "lang","appearance","accent","textsize","font","bgdesign",
@@ -966,6 +980,107 @@ public class BackupUtil {
         }
         return false;
     }
+    /** True iff this tree/document URI belongs to Google Drive. */
+    public static boolean isDriveUri(Uri uri){
+        if(uri==null) return false;
+        String a=uri.getAuthority();
+        return DRIVE_AUTHORITY.equals(a)||DRIVE_AUTHORITY_LEGACY.equals(a);
+    }
+    /** SOURCE_DRIVE / SOURCE_FILE from the URI's real provider. */
+    public static String sourceForUri(Uri uri){
+        return isDriveUri(uri)?SOURCE_DRIVE:SOURCE_FILE;
+    }
+    /** True when the Google Drive provider is present on the phone.
+     *  Package visibility for the Drive package is declared with
+     *  <queries> in the manifest, so this is reliable on API 30+. */
+    public static boolean isDriveAvailable(Context ctx){
+        try{
+            if(ctx.getPackageManager().resolveContentProvider(
+                    DRIVE_AUTHORITY,0)!=null) return true;
+        }catch(Exception ignored){}
+        try{
+            ctx.getPackageManager().getPackageInfo(
+                    "com.google.android.apps.docs",0);
+            return true;
+        }catch(Exception ignored){}
+        return false;
+    }
+    /** A tree URI the user already granted us for this source, or
+     *  null. Checks the remembered folder for the option first, then
+     *  the current backup folder, then any persisted grant. */
+    private static Uri grantedTreeFor(Context ctx,String source){
+        boolean wantDrive=SOURCE_DRIVE.equals(source);
+        String[] remembered={
+                Prefs.safeString(ctx,wantDrive?K_LAST_DRIVE_URI
+                        :K_LAST_FILE_URI,""),
+                autoBackupFolder(ctx)};
+        java.util.Set<String> held=new java.util.HashSet<>();
+        try{
+            for(android.content.UriPermission perm
+                    :ctx.getContentResolver().getPersistedUriPermissions())
+                if(perm.isReadPermission())
+                    held.add(perm.getUri().toString());
+        }catch(Exception ignored){}
+        for(String s:remembered){
+            if(s==null||s.isEmpty()) continue;
+            try{
+                Uri u=Uri.parse(s);
+                if(isDriveUri(u)==wantDrive&&held.contains(s)) return u;
+            }catch(Exception ignored){}
+        }
+        for(String s:held){
+            try{
+                Uri u=Uri.parse(s);
+                if(DocumentsContract.isTreeUri(u)
+                        &&isDriveUri(u)==wantDrive) return u;
+            }catch(Exception ignored){}
+        }
+        return null;
+    }
+    /** True when a Drive folder was picked before, so the picker can
+     *  open straight inside Drive with no guidance needed. */
+    public static boolean hasGrantedFolderFor(Context ctx,String source){
+        return grantedTreeFor(ctx,source)!=null;
+    }
+    /**
+     * Where the system folder picker should open for this option
+     * (DocumentsContract.EXTRA_INITIAL_URI).
+     *
+     * Android limit, verified against AOSP DocumentsUI: the extra
+     * must be a root URI or a document URI the provider can resolve;
+     * anything else is ignored and the picker falls back to the last
+     * used place (which is why v4.8's invented "document/root" URI
+     * opened the File Manager for the Google Drive option — Drive
+     * document IDs look like "acc=1;doc=1234", never plain "root").
+     * Ordinary apps also cannot query Drive's roots to learn the
+     * real root document ID: DocumentsProviders are protected by
+     * MANAGE_DOCUMENTS, which only the system picker holds.
+     *
+     * So: with a previous grant for the option, return that folder's
+     * real document URI — the picker then opens directly there.
+     * Without one, return a best-effort URI in the provider's real
+     * ID format (Drive: first account's root; local: Documents);
+     * where the phone's picker cannot resolve it, MainActivity's
+     * guidance + wrong-place check carry the user to Drive, and
+     * from the first successful pick on, opening is direct.
+     */
+    public static Uri initialUriFor(Context ctx,String source){
+        Uri granted=grantedTreeFor(ctx,source);
+        if(granted!=null){
+            try{
+                return DocumentsContract.buildDocumentUriUsingTree(
+                        granted,DocumentsContract.getTreeDocumentId(granted));
+            }catch(Exception ignored){}
+        }
+        try{
+            if(SOURCE_DRIVE.equals(source))
+                return DocumentsContract.buildDocumentUri(
+                        DRIVE_AUTHORITY,"acc=1;doc=root");
+            return DocumentsContract.buildDocumentUri(
+                    LOCAL_AUTHORITY,"primary:Documents");
+        }catch(Exception ignored){}
+        return null;
+    }
     /** Store the SAF tree uri + take persistable read/write permission.
      *  @return false (storing nothing, auto-backup stays off) when the
      *  grant cannot be taken/verified — never report success for a
@@ -973,8 +1088,10 @@ public class BackupUtil {
     public static boolean setAutoBackupFolder(Context ctx,Uri treeUri){
         return setAutoBackupFolder(ctx,treeUri,"");
     }
-    /** @param source SOURCE_FILE / SOURCE_DRIVE (the option the user
-     *  tapped); detected from the provider authority when empty. */
+    /** @param source the option the user tapped (kept for callers);
+     *  the stored source is ALWAYS derived from the picked folder's
+     *  real provider authority, so a local folder can never be
+     *  labelled "Google Drive" (the v4.8 mislabel). */
     public static boolean setAutoBackupFolder(Context ctx,Uri treeUri,
                                               String source){
         if(treeUri==null) return false;
@@ -998,22 +1115,16 @@ public class BackupUtil {
             recordFailure(ctx,"folder permission not granted",true);
             return false;
         }
-        String oldUri=autoBackupFolder(ctx);
-        String src=SOURCE_DRIVE.equals(source)?SOURCE_DRIVE
-                :SOURCE_FILE.equals(source)?SOURCE_FILE
-                :(treeUri.getAuthority()!=null
-                        &&treeUri.getAuthority().contains("google")
-                        ?SOURCE_DRIVE:SOURCE_FILE);
+        String src=sourceForUri(treeUri);
         boolean ok=Prefs.sp(ctx).edit().putString(K_URI,treeUri.toString())
                 .putString(K_SOURCE,src)
+                .putString(SOURCE_DRIVE.equals(src)
+                        ?K_LAST_DRIVE_URI:K_LAST_FILE_URI,treeUri.toString())
                 .putBoolean(K_ON,true).commit();
-        if(ok&&!oldUri.isEmpty()&&!oldUri.equals(treeUri.toString())){
-            try{ ctx.getContentResolver().releasePersistableUriPermission(
-                    Uri.parse(oldUri),
-                    Intent.FLAG_GRANT_READ_URI_PERMISSION
-                            |Intent.FLAG_GRANT_WRITE_URI_PERMISSION);
-            }catch(Exception ignored){}
-        }
+        // The previous folder's grant is deliberately kept: it is a
+        // user-approved, folder-scoped grant, and keeping it lets
+        // each option (File Manager / Google Drive) reopen the
+        // picker at its own place instead of the last used one.
         if(!ok) return false;
         clearAutoBackupFailure(ctx);
         schedule(ctx);
@@ -1036,13 +1147,16 @@ public class BackupUtil {
     public static String autoBackupFolder(Context ctx){
         return Prefs.safeString(ctx,K_URI,"");
     }
-    /** SOURCE_FILE / SOURCE_DRIVE for the chosen folder, "" if none. */
+    /** SOURCE_FILE / SOURCE_DRIVE for the chosen folder, "" if none.
+     *  Derived from the folder URI's real provider, so folders set
+     *  by v4.8 under the wrong label are shown honestly now. */
     public static String autoBackupSource(Context ctx){
-        String s=Prefs.safeString(ctx,K_SOURCE,"");
-        if(SOURCE_DRIVE.equals(s)||SOURCE_FILE.equals(s)) return s;
         String uri=autoBackupFolder(ctx);
         if(uri.isEmpty()) return "";
-        return uri.contains("google")?SOURCE_DRIVE:SOURCE_FILE;
+        try{ return sourceForUri(Uri.parse(uri)); }
+        catch(Exception ignored){}
+        String s=Prefs.safeString(ctx,K_SOURCE,"");
+        return SOURCE_DRIVE.equals(s)?SOURCE_DRIVE:SOURCE_FILE;
     }
     /** Chosen folder's display name, "" when unknown. */
     public static String autoBackupFolderName(Context ctx){

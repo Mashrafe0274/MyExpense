@@ -12616,19 +12616,49 @@ public class MainActivity extends Activity {
                         ? BackupUtil.SOURCE_DRIVE : BackupUtil.SOURCE_FILE));
     }
     void pickAutoBackupFolder(String source) {
+        if (BackupUtil.SOURCE_DRIVE.equals(source)) {
+            if (!BackupUtil.isDriveAvailable(this)) {
+                messageDialog(t("☁️ Google Drive", "☁️ Google Drive"),
+                        t("এই ফোনে Google Drive অ্যাপ পাওয়া যাচ্ছে না, তাই Drive Folder বেছে নেওয়া যাবে না। Google Drive অ্যাপ ইনস্টল করে আবার চেষ্টা করুন, অথবা File Manager Folder বেছে নিন।",
+                                "The Google Drive app was not found on this phone, so a Drive folder cannot be picked. Install Google Drive and try again, or pick a File Manager folder."),
+                        t("ঠিক আছে", "OK"), null,
+                        t("বাতিল", "Cancel"));
+                return;
+            }
+            if (!BackupUtil.hasGrantedFolderFor(this, source)) {
+                // First Drive pick: Android does not let an app force
+                // the system picker into Drive or read Drive's roots
+                // (MANAGE_DOCUMENTS is system-only), so say exactly
+                // what to tap if the picker still opens elsewhere.
+                // Once a Drive folder is picked, later taps open
+                // straight inside Drive (real granted URI).
+                messageDialog(t("☁️ Google Drive Folder", "☁️ Google Drive Folder"),
+                        t("এখন Google Drive-এর Folder বাছাই খুলবে।\n\nযদি Folder বাছাই ফোনের File Manager-এ খোলে, তাহলে উপরের ☰ মেনু চেপে Google Drive বেছে নিন, তারপর Drive-এর ভেতর থেকে একটি Folder বেছে \"Use this folder\" চাপুন।\n\nএকবার বেছে দিলে এরপর থেকে Google Drive চাপলেই সরাসরি Drive-এর Folder-এ খুলবে।",
+                                "The Google Drive folder picker will open now.\n\nIf it opens in the phone File Manager instead, tap the ☰ menu at the top, choose Google Drive, then pick a folder inside Drive and tap \"Use this folder\".\n\nAfter this first pick, tapping Google Drive will open straight inside Drive."),
+                        t("☁️ Drive খুলুন", "☁️ Open Drive"),
+                        () -> launchAutoBackupPicker(source),
+                        t("বাতিল", "Cancel"));
+                return;
+            }
+        }
+        launchAutoBackupPicker(source);
+    }
+    void launchAutoBackupPicker(String source) {
         pendingBackupSource = source;
         Intent i = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
         i.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
                 | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION);
-        // Open the picker at the chosen place when the provider allows.
+                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
+                | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+        // Open the picker at the chosen place: the real granted
+        // folder for this option when there is one (direct Drive /
+        // File Manager opening), else a best-effort URI in the
+        // provider's real ID format. See BackupUtil.initialUriFor.
         try {
-            if (BackupUtil.SOURCE_DRIVE.equals(source))
-                i.putExtra("android.provider.extra.INITIAL_URI",
-                        Uri.parse("content://com.google.android.apps.docs.storage/document/root"));
-            else
-                i.putExtra("android.provider.extra.INITIAL_URI",
-                        Uri.parse("content://com.android.externalstorage.documents/document/primary%3ADocuments"));
+            Uri initial = BackupUtil.initialUriFor(this, source);
+            if (initial != null)
+                i.putExtra(android.provider.DocumentsContract.EXTRA_INITIAL_URI,
+                        initial);
         } catch (Exception ignored) {}
         externalIntent = true;
         try { startActivityForResult(i, REQ_AUTO_FOLDER); }
@@ -12637,6 +12667,41 @@ public class MainActivity extends Activity {
             pendingBackupSource = "";
             toast(t("Folder বেছে নেওয়া যাচ্ছে না।", "Cannot pick folder."));
         }
+    }
+    /** Folder picked; if it is not where the user tapped (Drive vs
+     *  File Manager), warn and offer re-pick instead of silently
+     *  backing up to the wrong place under the wrong label. */
+    void onAutoBackupFolderPicked(Uri uri) {
+        String wanted = pendingBackupSource;
+        pendingBackupSource = "";
+        String actual = BackupUtil.sourceForUri(uri);
+        if (!wanted.isEmpty() && !wanted.equals(actual)) {
+            boolean wantedDrive = BackupUtil.SOURCE_DRIVE.equals(wanted);
+            messageDialog(t("⚠️ Folder-টা অন্য জায়গার", "⚠️ Folder is in another place"),
+                    wantedDrive
+                            ? t("আপনি Google Drive বেছেছিলেন, কিন্তু এই Folder-টা ফোনের File Manager-এ — Google Drive-এ নয়। এখানে Backup রাখলে তা Drive-এ যাবে না।\n\nআবার Drive থেকে বাছুন: Folder বাছাইয়ে উপরের ☰ মেনু চেপে Google Drive বেছে নিন।",
+                                    "You chose Google Drive, but this folder is in the phone File Manager — not on Google Drive. Backups kept here will not go to Drive.\n\nPick from Drive again: in the picker, tap the ☰ menu at the top and choose Google Drive.")
+                            : t("আপনি File Manager বেছেছিলেন, কিন্তু এই Folder-টা Google Drive-এ। এখানে Backup রাখলে তা Drive-এ যাবে, ফোনে নয়।",
+                                    "You chose File Manager, but this folder is on Google Drive. Backups kept here will go to Drive, not the phone."),
+                    wantedDrive
+                            ? t("☁️ আবার Drive থেকে বাছুন", "☁️ Pick from Drive again")
+                            : t("📁 আবার File Manager থেকে বাছুন", "📁 Pick from File Manager again"),
+                    () -> launchAutoBackupPicker(wanted),
+                    t("এই Folder-ই ব্যবহার করুন", "Use this folder anyway"),
+                    () -> applyAutoBackupFolder(uri));
+            return;
+        }
+        applyAutoBackupFolder(uri);
+    }
+    void applyAutoBackupFolder(Uri uri) {
+        boolean ok = BackupUtil.setAutoBackupFolder(this, uri,
+                BackupUtil.sourceForUri(uri));
+        toastLong(ok
+                ? t("✅ Auto Backup Folder বসানো হয়েছে। এখন থেকে নিজে Backup হবে।",
+                        "✅ Auto Backup folder set. Backups will happen automatically.")
+                : t("Folder বসানো যায়নি।", "Could not set folder."));
+        if (ok) reloadAutoBackup();
+        render();
     }
     /** Restore from a backup in the chosen folder (Yes/No confirm). */
     void restoreFromAutoBackupFolder() {
@@ -13436,6 +13501,7 @@ public class MainActivity extends Activity {
         // after) needs it for the picker/share/voice relock grace,
         // and clears it itself after the decision.
         if (result != RESULT_OK || data == null) {
+            if (req == REQ_AUTO_FOLDER) pendingBackupSource = "";
             if (req == REQ_VOICE)
                 toast(t("কিছু শোনা যায়নি — আবার চেষ্টা করুন।",
                         "Nothing heard — try again."));
@@ -13550,16 +13616,8 @@ public class MainActivity extends Activity {
                 break;
             }
             case REQ_AUTO_FOLDER: {
-                if (uri == null) return;
-                boolean ok = BackupUtil.setAutoBackupFolder(this, uri,
-                        pendingBackupSource);
-                pendingBackupSource = "";
-                toastLong(ok
-                        ? t("✅ Auto Backup Folder বসানো হয়েছে। এখন থেকে নিজে Backup হবে।",
-                                "✅ Auto Backup folder set. Backups will happen automatically.")
-                        : t("Folder বসানো যায়নি।", "Could not set folder."));
-                if (ok) reloadAutoBackup();
-                render();
+                if (uri == null) { pendingBackupSource = ""; return; }
+                onAutoBackupFolderPicked(uri);
                 break;
             }
         }

@@ -87,7 +87,7 @@ Release publish হওয়ার **পরে** repo-root `update.json`-ও এ
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.8 (Build 39).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 4.9 (Build 40).
 
 ## Developer
 
