@@ -24,7 +24,7 @@ A fully offline Android expense tracker. All your money data stays on your phone
 - Bangla + English ভাষা (Expense, Budget, Report-এর মতো শব্দ English-এই থাকে)
 - Appearance: Dark / Mid Theme / Light / System; Accent Color, Text Size, Font
 - ঐচ্ছিক PIN/Password App Lock; 👑 Fingerprint দিয়ে খোলা ও গোপন Mode (Gold)
-- Backup Export/Import (JSON ফাইল) ও Encrypted Backup; সবার জন্য Auto Backup — File Manager বা Google Drive Folder একবার বেছে দিলে (অনুমতি একবারই) প্রতিদিন রাত ৯টায় (বাংলাদেশ সময়) অ্যাপ বন্ধ থাকলেও নিজে Backup হবে, Notification আসবে না; Change Folder / Refresh / Restore (Yes/No), শেষ Backup-এর সময় স্পষ্ট দেখা যাবে, অনুমতি হারালে সতর্কবার্তা
+- Backup Export/Import (JSON ফাইল) ও Encrypted Backup; সবার জন্য Auto Backup — File Manager বা Google Drive Folder একবার বেছে দিলে (অনুমতি একবারই) প্রতিদিন রাত ৯টায় (বাংলাদেশ সময়) অ্যাপ বন্ধ থাকলেও নিজে Backup হবে, Notification আসবে না; Change Folder / Refresh / Restore (Yes/No), শেষ Backup-এর সময় স্পষ্ট দেখা যাবে, অনুমতি হারালে সতর্কবার্তা; Auto Backup Folder-এ একটাই ফাইল (`my-expense-backup.json`) প্রতিবার overwrite হয় — নতুন timestamp ফাইল তৈরি/delete হয় না, তাই Google Drive-এ বারবার upload notification আসে না; ওই ফাইলের ভিতরে checksumসহ সর্বশেষ ও আগের Backup থাকে, লেখা/যাচাই fail হলে আগের ভালো Backup থেকে Restore করা যায়; পুরোনো timestamp Backup থেকেও Restore কাজ করে (migration)
 - App Update: GitHub Releases থেকে চেক, Auto-check, Stay অপশন, "What Is New In This Version" popup (বাতিল/Update পাশাপাশি, পুরো changelog বাংলা serial-এ scroll করে দেখা যায়; Cancel/Later দিয়ে বন্ধ করলেও background থেকে ফিরে বা Lock খুললেই আবার আসবে, notification চাপলে intro চললেও হারাবে না; GitHub rate limit হলেও update.json থেকে একই MSC1 changelog আসবে)
 - Privacy Policy ও Developer Info স্ক্রিন
 - Back বোতাম (v4.6): যেকোনো পেজ থেকে Back চাপলে ঠিক আগের পেজেই ফিরবে — Bottom tab, drawer, Profile ছবি, Search কিংবা Home-এ যাওয়ার ক্ষেত্রেও আগের পেজ মনে থাকবে (যেমন Home → History → Profile থেকে Back দিলে History, আবার Back দিলে Home)। আগের পেজের ইতিহাস শেষ হলে Home-এ যাবে, আর অ্যাপ থেকে বের হওয়া যাবে শুধু ইতিহাস খালি থাকা অবস্থায় Home পেজ থেকে Back চাপলেই। Gesture/predictive Back-ও একই নিয়মে চলবে; Home ছাড়া সব পেজের উপরে ← বোতামও একই কাজ করবে
@@ -87,7 +87,7 @@ Release publish হওয়ার **পরে** repo-root `update.json`-ও এ
 
 ## Tech
 
-Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 5.0 (Build 41).
+Pure Java, কোনো third-party library নেই। minSdk 26 (Android 8.0+), targetSdk 34. Package: `com.mashrafe.myexpense`, Version 5.1 (Build 42).
 
 ## Developer
 

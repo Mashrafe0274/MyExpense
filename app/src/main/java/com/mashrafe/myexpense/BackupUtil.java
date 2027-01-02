@@ -49,8 +49,26 @@ import javax.crypto.spec.SecretKeySpec;
  * ACTION_OPEN_DOCUMENT_TREE, and calls setAutoBackupFolder (the
  * persistable read/write permission is taken once, here). It runs
  * every day at 9:00 pm Asia/Dhaka even when the app is closed
- * (ReminderReceiver backup alarm + BootReceiver catch-up), writes
- * my-expense-backup-yyyyMMdd-HHmmss.json and keeps the newest 10.
+ * (ReminderReceiver backup alarm + BootReceiver catch-up).
+ *
+ * Single-file auto-backup (v5.1): the folder holds ONE backup file,
+ * my-expense-backup.json, overwritten in place on every backup
+ * (manual Refresh and the daily 9:00 pm run alike) — no new
+ * timestamp file is created and none is deleted per backup, so a
+ * Google Drive folder does not raise a fresh upload notification
+ * every time. Inside that one file are two slots — the newest
+ * backup and the previous good one — each with a SHA-256 checksum
+ * of its exact backup JSON. The new backup is strictly validated
+ * before anything is written; the write itself is verified byte
+ * for byte and, on any write/verify failure, the file's previous
+ * contents are written back, so the previous good backup stays
+ * restorable. Restore uses the newest slot whose checksum and
+ * strict validation pass, falling back to the previous slot.
+ * Old timestamp backups (my-expense-backup-yyyyMMdd-HHmmss.json,
+ * pre-v5.1) still restore; on the first successful single-file
+ * backup the newest of them is kept as the previous slot inside
+ * the one file and the old timestamp files are removed once
+ * (migration), leaving exactly one backup file in the folder.
  * No notification is sent for a backup. The Gold code is never part
  * of any backup (settings whitelist only). All IO is blocking.
  */
@@ -58,7 +76,12 @@ public class BackupUtil {
     public static final String APP_ID="MyExpense";
     public static final int BACKUP_VERSION=1;
     private static final String FILE_PREFIX="my-expense-backup-";
-    private static final int KEEP_AUTO_BACKUPS=10;
+    /** The one auto-backup file in the chosen folder (v5.1),
+     *  overwritten in place every backup. Deliberately does NOT
+     *  start with FILE_PREFIX, so legacy timestamp files stay
+     *  distinguishable for migration/restore. */
+    public static final String SINGLE_FILE_NAME="my-expense-backup.json";
+    private static final String CONTAINER_FORMAT="single-file-dual-slot";
     private static final Object AUTO_LOCK=new Object();
 
     private static final String K_URI="auto_backup_uri";
@@ -394,6 +417,11 @@ public class BackupUtil {
         if(text==null||text.trim().isEmpty()) return "empty";
         if(text.length()>MAX_BACKUP_BYTES) return "too_big";
         if(isEncryptedBackup(text)) return null; // password checked on decrypt
+        if(isSingleFileContainer(text))
+            // Valid iff at least one slot's checksum + strict
+            // validation pass (restore falls back to that slot).
+            return validContainerSlots(text).isEmpty()
+                    ?"bad_container":null;
         JSONObject root;
         try{ root=new JSONObject(text); }
         catch(Exception e){ return "bad_json"; }
@@ -560,6 +588,10 @@ public class BackupUtil {
 
     public static Summary summarize(String text){
         Summary s=new Summary();
+        if(isSingleFileContainer(text)){
+            text=unwrapBackupText(text);
+            if(text==null) return s;
+        }
         if(validateBackupJson(text)!=null&&!isEncryptedBackup(text))
             return s; // never present counts from a corrupt file
         try{
@@ -580,6 +612,140 @@ public class BackupUtil {
         return s;
     }
 
+    // ---------------- single-file dual-slot container (v5.1) ----------------
+    /** One backup generation inside the single auto-backup file. */
+    static class Slot{
+        long generation; long exportedAt; String backup;
+    }
+    /** True if text claims to be the single-file container (cheap
+     *  shape check only; slot validity is validContainerSlots). */
+    static boolean isSingleFileContainer(String text){
+        if(text==null||text.length()>MAX_BACKUP_BYTES) return false;
+        try{
+            JSONObject root=new JSONObject(text);
+            return APP_ID.equals(root.optString("app",""))
+                    &&CONTAINER_FORMAT.equals(root.optString("format",""))
+                    &&root.opt("slots") instanceof JSONArray;
+        }catch(Exception e){ return false; }
+    }
+    private static String sha256Hex(String text){
+        try{
+            byte[] digest=java.security.MessageDigest.getInstance("SHA-256")
+                    .digest(text.getBytes(StandardCharsets.UTF_8));
+            StringBuilder hex=new StringBuilder(digest.length*2);
+            for(byte b:digest) hex.append(String.format(Locale.US,"%02x",b));
+            return hex.toString();
+        }catch(Exception e){ return ""; }
+    }
+    private static JSONObject slotJson(String backup,long generation)
+            throws Exception{
+        JSONObject slot=new JSONObject();
+        slot.put("generation",generation);
+        long exportedAt=0;
+        try{ exportedAt=new JSONObject(backup).optLong("exportedAt",0); }
+        catch(Exception ignored){}
+        slot.put("exportedAt",exportedAt);
+        slot.put("sha256",sha256Hex(backup));
+        slot.put("backup",backup);
+        return slot;
+    }
+    /** Slots whose SHA-256 matches and whose backup passes strict
+     *  validation, newest generation first. A slot that is itself a
+     *  container/encrypted wrapper is never accepted (no nesting). */
+    static List<Slot> validContainerSlots(String text){
+        List<Slot> out=new ArrayList<>();
+        if(!isSingleFileContainer(text)) return out;
+        try{
+            JSONArray slots=new JSONObject(text).optJSONArray("slots");
+            if(slots==null||slots.length()>2) return out;
+            for(int i=0;i<slots.length();i++){
+                JSONObject o=slots.optJSONObject(i);
+                if(o==null) continue;
+                Object backup=o.opt("backup");
+                if(!(backup instanceof String)) continue;
+                String backupText=(String)backup;
+                if(backupText.isEmpty()
+                        ||isSingleFileContainer(backupText)
+                        ||isEncryptedBackup(backupText)) continue;
+                String sha=o.optString("sha256","");
+                if(sha.isEmpty()||!sha.equals(sha256Hex(backupText)))
+                    continue; // corrupted/tampered slot: never restore it
+                if(validateBackupJson(backupText)!=null) continue;
+                Slot slot=new Slot();
+                slot.generation=o.optLong("generation",0);
+                slot.exportedAt=o.optLong("exportedAt",0);
+                slot.backup=backupText;
+                out.add(slot);
+            }
+        }catch(Exception ignored){}
+        Collections.sort(out,(a,b)->{
+            int byGen=Long.compare(b.generation,a.generation);
+            return byGen!=0?byGen
+                    :Long.compare(b.exportedAt,a.exportedAt);
+        });
+        return out;
+    }
+    /** Highest generation number present in a container, valid or
+     *  not, so generations never go backwards after corruption. */
+    private static long maxContainerGeneration(String text){
+        long max=0;
+        try{
+            JSONArray slots=new JSONObject(text).optJSONArray("slots");
+            if(slots!=null) for(int i=0;i<slots.length();i++){
+                JSONObject o=slots.optJSONObject(i);
+                if(o!=null) max=Math.max(max,o.optLong("generation",0));
+            }
+        }catch(Exception ignored){}
+        return max;
+    }
+    /** Plain backup JSON for restore: for the single-file container
+     *  the newest valid slot (previous slot if the newest is
+     *  corrupt), null if no slot is valid; other text unchanged. */
+    static String unwrapBackupText(String text){
+        if(!isSingleFileContainer(text)) return text;
+        List<Slot> slots=validContainerSlots(text);
+        return slots.isEmpty()?null:slots.get(0).backup;
+    }
+    /** Container text holding newBackup (newest slot) plus the
+     *  previous good backup when it fits the restore size cap, or
+     *  null. The result is re-parsed and must unwrap back to exactly
+     *  newBackup before the caller writes anything. */
+    private static String buildContainer(String newBackup,
+                                         long newGeneration,
+                                         String previousBackup,
+                                         long previousGeneration){
+        try{
+            JSONObject root=new JSONObject();
+            root.put("app",APP_ID);
+            root.put("format",CONTAINER_FORMAT);
+            root.put("version",1);
+            JSONArray slots=new JSONArray();
+            slots.put(slotJson(newBackup,newGeneration));
+            if(previousBackup!=null&&!previousBackup.isEmpty()
+                    &&!previousBackup.equals(newBackup)){
+                // Two full backups must stay under the restore cap;
+                // with very large receipt sets the previous slot is
+                // dropped rather than making the file unrestorable.
+                long approx=(long)newBackup.length()
+                        +previousBackup.length()+1024;
+                if(approx<=MAX_BACKUP_BYTES)
+                    slots.put(slotJson(previousBackup,previousGeneration));
+            }
+            root.put("slots",slots);
+            String text=root.toString();
+            if(text.length()>MAX_BACKUP_BYTES&&slots.length()>1){
+                // Escaping pushed it over the cap: keep the newest
+                // backup alone rather than failing the backup.
+                JSONArray onlyNew=new JSONArray();
+                onlyNew.put(slots.get(0));
+                root.put("slots",onlyNew);
+                text=root.toString();
+            }
+            if(text.length()>MAX_BACKUP_BYTES) return null;
+            return newBackup.equals(unwrapBackupText(text))?text:null;
+        }catch(Exception e){ return null; }
+    }
+
     /**
      * Replace all data (+ whitelisted settings) from backup text,
      * atomically as far as the platform allows:
@@ -595,6 +761,10 @@ public class BackupUtil {
      */
     public static boolean importJson(Context ctx,String text){
         synchronized(IMPORT_LOCK){
+            if(isSingleFileContainer(text)){
+                text=unwrapBackupText(text);
+                if(text==null) return false; // no valid slot
+            }
             if(validateBackupJson(text)!=null||isEncryptedBackup(text))
                 return false;
             JSONObject root;
@@ -1263,12 +1433,64 @@ public class BackupUtil {
                 .putBoolean(K_ATTENTION,false).putString(K_ERROR,"").apply();
     }
 
+    /** One document in the chosen backup folder. */
+    private static class FolderDoc{
+        String name; String documentId; long modified;
+    }
+    /** All documents in the folder, or null if the folder cannot be
+     *  listed (caller must not write blind: it could duplicate the
+     *  single file or miss the previous good backup). */
+    private static List<FolderDoc> listFolderDocs(Context ctx,Uri tree,
+                                                  String treeDocId){
+        try{
+            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(
+                    tree,treeDocId);
+            List<FolderDoc> out=new ArrayList<>();
+            try(Cursor c=ctx.getContentResolver().query(children,new String[]{
+                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
+                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
+                    DocumentsContract.Document.COLUMN_LAST_MODIFIED},
+                    null,null,null)){
+                if(c==null) return null;
+                while(c.moveToNext()){
+                    FolderDoc d=new FolderDoc();
+                    d.documentId=c.getString(0);
+                    d.name=c.getString(1);
+                    d.modified=c.isNull(2)?0:c.getLong(2);
+                    if(d.documentId!=null&&d.name!=null) out.add(d);
+                }
+            }
+            return out;
+        }catch(Exception e){ return null; }
+    }
+    private static boolean isLegacyBackupName(String name){
+        return name!=null&&name.startsWith(FILE_PREFIX)
+                &&name.endsWith(".json");
+    }
+
     /**
-     * Write one auto-backup now (blocking). Keeps newest 10.
-     * The new backup is written to a temp document and renamed into
-     * place, so a failed/interrupted write never leaves a truncated
-     * file counted as a backup, and existing backups are untouched
-     * until the new one is complete (prune runs only after success).
+     * Write one auto-backup now (blocking) into the ONE backup file
+     * (SINGLE_FILE_NAME), overwriting it in place. No timestamp file
+     * is created and nothing is deleted on a normal backup, so a
+     * Google Drive folder gets no fresh upload notification each
+     * time. Safety, in order:
+     * 1. the new backup is built and strictly validated first;
+     * 2. the previous good backup is read from the existing single
+     *    file (newest valid slot), or — first run after v5.0 — from
+     *    the newest valid legacy timestamp backup, and is carried
+     *    inside the new file as the previous slot with its SHA-256;
+     * 3. the container is re-parsed and must unwrap to exactly the
+     *    new backup before anything is written;
+     * 4. the same document is overwritten and read back byte for
+     *    byte; on any write/verify failure the file's previous
+     *    contents are written back (writeUriPreservingOld), so the
+     *    previous good backup stays restorable;
+     * 5. only after a verified write are legacy timestamp files,
+     *    duplicate single-name files and stale temp files removed
+     *    (one-time migration), leaving exactly one backup file.
+     * If the existing single file cannot even be read, nothing is
+     * written at all — a transient Drive error must not destroy a
+     * good backup. No notification is sent, ever.
      */
     public static boolean writeAutoBackup(Context ctx){
         if(!Prefs.safeBoolean(ctx,K_ON,false)) return false; // off: no failure
@@ -1289,7 +1511,6 @@ public class BackupUtil {
                 recordFailure(ctx,"could not build valid backup",false);
                 return false;
             }
-            byte[] bytes=json.getBytes(StandardCharsets.UTF_8);
             Uri tree=Uri.parse(uriStr);
             ContentResolver cr=ctx.getContentResolver();
             String treeDocId;
@@ -1302,89 +1523,199 @@ public class BackupUtil {
                 recordFailure(ctx,"bad folder: "+e.getMessage(),true);
                 return false;
             }
-            // Unique final name (millis) — two backups in one second
-            // must not collide/overwrite.
-            String finalName=FILE_PREFIX+new SimpleDateFormat(
-                    "yyyyMMdd-HHmmss",Locale.US).format(new Date())
-                    +"-"+(System.currentTimeMillis()%1000)+".json";
-            Uri tmpDoc=null;
-            try{
-                tmpDoc=DocumentsContract.createDocument(cr,parent,
-                        "application/json",".tmp-"+finalName);
-                if(tmpDoc==null)
-                    throw new Exception("createDocument returned null");
-                try(OutputStream out=cr.openOutputStream(tmpDoc,"wt")){
-                    if(out==null) throw new Exception("cannot open output");
-                    out.write(bytes);
-                    out.flush();
-                }
-                // Read the temp file back and validate it BEFORE it
-                // becomes a real backup; a short/corrupt write is
-                // deleted and the previous backups stay untouched.
-                byte[] back=readUriBytes(ctx,tmpDoc);
-                if(back==null||!java.util.Arrays.equals(back,bytes)
-                        ||validateBackupJson(new String(back,
-                                StandardCharsets.UTF_8))!=null)
-                    throw new Exception("temp backup verify failed");
-                Uri renamed=null;
-                try{
-                    renamed=DocumentsContract.renameDocument(
-                            cr,tmpDoc,finalName);
-                }catch(Exception ignored){}
-                if(renamed==null){
-                    // Provider cannot rename: delete the temp and write
-                    // the final document directly (old backups are
-                    // separate files and still preserved).
-                    try{ DocumentsContract.deleteDocument(cr,tmpDoc); }
-                    catch(Exception ignored){}
-                    tmpDoc=null;
-                    Uri doc=DocumentsContract.createDocument(cr,parent,
-                            "application/json",finalName);
-                    if(doc==null)
-                        throw new Exception("createDocument returned null");
-                    tmpDoc=doc;
-                    try(OutputStream out=cr.openOutputStream(doc,"wt")){
-                        if(out==null)
-                            throw new Exception("cannot open output");
-                        out.write(bytes);
-                        out.flush();
-                    }
-                    byte[] back2=readUriBytes(ctx,doc);
-                    if(back2==null||!java.util.Arrays.equals(back2,bytes))
-                        throw new Exception("backup verify failed");
-                }
-                tmpDoc=null; // complete backup is in place
-                boolean pruned=pruneAutoBackups(ctx,tree,treeDocId);
-                Prefs.sp(ctx).edit()
-                        .putLong(K_LAST,System.currentTimeMillis())
-                        .putString(K_LAST_FILE,finalName).commit();
-                clearAutoBackupFailure(ctx);
-                int omittedReceipts=lastReceiptsOmitted(ctx);
-                if(omittedReceipts>0){
-                    // Backup written, but some receipt photos did not
-                    // fit — surface it instead of silently dropping.
-                    Prefs.sp(ctx).edit().putBoolean(K_ATTENTION,true)
-                            .putString(K_ERROR,omittedReceipts
-                                    +" receipt photo(s) did not fit in backup")
-                            .apply();
-                }
-                if(!pruned){
-                    // Backup itself succeeded; surface prune trouble
-                    // without counting it as a backup failure.
-                    Prefs.sp(ctx).edit().putBoolean(K_ATTENTION,true)
-                            .putString(K_ERROR,
-                                    "old backups could not be pruned")
-                            .apply();
-                }
-                return true;
-            }catch(Exception e){
-                if(tmpDoc!=null){
-                    try{ DocumentsContract.deleteDocument(cr,tmpDoc); }
-                    catch(Exception ignored){}
-                }
-                recordFailure(ctx,e.getMessage(),false);
+            List<FolderDoc> docs=listFolderDocs(ctx,tree,treeDocId);
+            if(docs==null){
+                recordFailure(ctx,"backup folder cannot be listed",false);
                 return false;
             }
+            FolderDoc single=null;
+            List<FolderDoc> legacy=new ArrayList<>();
+            List<FolderDoc> duplicates=new ArrayList<>();
+            List<FolderDoc> staleTmp=new ArrayList<>();
+            for(FolderDoc d:docs){
+                if(SINGLE_FILE_NAME.equals(d.name)){
+                    if(single==null||d.modified>single.modified){
+                        if(single!=null) duplicates.add(single);
+                        single=d;
+                    }else duplicates.add(d);
+                }else if(d.name.startsWith(".tmp-"+FILE_PREFIX)
+                        &&d.name.endsWith(".json")) staleTmp.add(d);
+                else if(isLegacyBackupName(d.name)) legacy.add(d);
+            }
+            Collections.sort(legacy,(a,b)->b.name.compareTo(a.name));
+            // Previous good backup + its generation.
+            String previous=null;
+            long previousGeneration=0;
+            long maxGeneration=0;
+            if(single!=null){
+                Uri singleUri=DocumentsContract.buildDocumentUriUsingTree(
+                        tree,single.documentId);
+                byte[] oldBytes;
+                try{ oldBytes=readUriBytes(ctx,singleUri); }
+                catch(Exception e){
+                    // Unreadable right now: do not overwrite what may
+                    // be the only good backup.
+                    recordFailure(ctx,"existing backup cannot be read",
+                            false);
+                    return false;
+                }
+                if(oldBytes==null){
+                    recordFailure(ctx,"existing backup cannot be read",
+                            false);
+                    return false;
+                }
+                if(oldBytes.length>0){
+                    String oldText=null;
+                    try{
+                        oldText=StandardCharsets.UTF_8.newDecoder()
+                                .onMalformedInput(java.nio.charset
+                                        .CodingErrorAction.REPORT)
+                                .onUnmappableCharacter(java.nio.charset
+                                        .CodingErrorAction.REPORT)
+                                .decode(java.nio.ByteBuffer.wrap(oldBytes))
+                                .toString();
+                    }catch(Exception ignored){}
+                    if(oldText!=null&&isSingleFileContainer(oldText)){
+                        maxGeneration=maxContainerGeneration(oldText);
+                        List<Slot> slots=validContainerSlots(oldText);
+                        if(!slots.isEmpty()){
+                            previous=slots.get(0).backup;
+                            previousGeneration=slots.get(0).generation;
+                        }
+                    }else if(oldText!=null
+                            &&validateBackupJson(oldText)==null
+                            &&!isEncryptedBackup(oldText)){
+                        previous=oldText; // plain backup under the name
+                    }
+                    // Corrupt content holds no valid backup to keep;
+                    // overwriting it loses nothing restorable.
+                }
+            }
+            if(previous==null&&!duplicates.isEmpty()){
+                // A duplicate single-name file (Drive allows them)
+                // may hold the valid previous backup when the chosen
+                // one is corrupt; check before migration cleanup
+                // removes the duplicates.
+                Collections.sort(duplicates,
+                        (a,b)->Long.compare(b.modified,a.modified));
+                for(FolderDoc d:duplicates){
+                    String text=readUri(ctx,DocumentsContract
+                            .buildDocumentUriUsingTree(tree,d.documentId));
+                    if(text!=null&&validateBackupJson(text)==null
+                            &&!isEncryptedBackup(text)){
+                        if(isSingleFileContainer(text)){
+                            maxGeneration=Math.max(maxGeneration,
+                                    maxContainerGeneration(text));
+                            List<Slot> slots=validContainerSlots(text);
+                            if(!slots.isEmpty()){
+                                previous=slots.get(0).backup;
+                                previousGeneration=slots.get(0).generation;
+                            }
+                        }else previous=text;
+                        if(previous!=null) break;
+                    }
+                }
+            }
+            if(previous==null){
+                // Migration seed: newest valid legacy timestamp
+                // backup becomes the previous slot, so the last
+                // pre-v5.1 backup stays restorable from the one file.
+                for(FolderDoc d:legacy){
+                    String text=readUri(ctx,DocumentsContract
+                            .buildDocumentUriUsingTree(tree,d.documentId));
+                    if(text!=null&&validateBackupJson(text)==null
+                            &&!isEncryptedBackup(text)){
+                        previous=unwrapBackupText(text);
+                        break;
+                    }
+                }
+            }
+            String container=buildContainer(json,maxGeneration+1,
+                    previous,previousGeneration);
+            if(container==null){
+                recordFailure(ctx,"could not build valid backup",false);
+                return false;
+            }
+            byte[] bytes=container.getBytes(StandardCharsets.UTF_8);
+            Uri target;
+            boolean created=false;
+            if(single!=null){
+                target=DocumentsContract.buildDocumentUriUsingTree(
+                        tree,single.documentId);
+            }else{
+                try{
+                    target=DocumentsContract.createDocument(cr,parent,
+                            "application/json",SINGLE_FILE_NAME);
+                }catch(Exception e){ target=null; }
+                if(target==null){
+                    recordFailure(ctx,"backup file cannot be created",
+                            false);
+                    return false;
+                }
+                created=true;
+                // Some providers rename on a name collision instead
+                // of reusing; a renamed file would not be found as
+                // the single file next time and backups would pile
+                // up again, so refuse it (nothing written yet).
+                String createdName=null;
+                try(Cursor c=cr.query(target,new String[]{
+                        DocumentsContract.Document.COLUMN_DISPLAY_NAME},
+                        null,null,null)){
+                    if(c!=null&&c.moveToFirst()) createdName=c.getString(0);
+                }catch(Exception ignored){}
+                if(createdName!=null&&!SINGLE_FILE_NAME.equals(createdName)){
+                    try{ DocumentsContract.deleteDocument(cr,target); }
+                    catch(Exception ignored){}
+                    recordFailure(ctx,"backup file name changed by folder",
+                            false);
+                    return false;
+                }
+            }
+            // Overwrite the same document; verify byte for byte; on
+            // failure the previous contents are written back.
+            if(!writeUriPreservingOld(ctx,target,bytes)){
+                if(created){
+                    // Do not leave a new empty/corrupt single file
+                    // behind; the legacy backups are untouched.
+                    try{ DocumentsContract.deleteDocument(cr,target); }
+                    catch(Exception ignored){}
+                }
+                recordFailure(ctx,"backup write/verify failed",false);
+                return false;
+            }
+            // Verified in place. One-time migration cleanup so the
+            // folder holds exactly one backup file; a cleanup
+            // failure never undoes the successful backup.
+            boolean cleaned=true;
+            List<FolderDoc> remove=new ArrayList<>();
+            remove.addAll(legacy); remove.addAll(duplicates);
+            remove.addAll(staleTmp);
+            for(FolderDoc d:remove){
+                try{
+                    if(!DocumentsContract.deleteDocument(cr,DocumentsContract
+                            .buildDocumentUriUsingTree(tree,d.documentId)))
+                        cleaned=false;
+                }catch(Exception e){ cleaned=false; }
+            }
+            Prefs.sp(ctx).edit()
+                    .putLong(K_LAST,System.currentTimeMillis())
+                    .putString(K_LAST_FILE,SINGLE_FILE_NAME).commit();
+            clearAutoBackupFailure(ctx);
+            int omittedReceipts=lastReceiptsOmitted(ctx);
+            if(omittedReceipts>0){
+                // Backup written, but some receipt photos did not
+                // fit — surface it instead of silently dropping.
+                Prefs.sp(ctx).edit().putBoolean(K_ATTENTION,true)
+                        .putString(K_ERROR,omittedReceipts
+                                +" receipt photo(s) did not fit in backup")
+                        .apply();
+            }else if(!cleaned){
+                Prefs.sp(ctx).edit().putBoolean(K_ATTENTION,true)
+                        .putString(K_ERROR,
+                                "old backup files could not be removed")
+                        .apply();
+            }
+            return true;
         }
     }
     private static void recordFailure(Context ctx,String error){
@@ -1398,88 +1729,92 @@ public class BackupUtil {
                 .putBoolean(K_ATTENTION,immediateAttention||fails>=3)
                 .putString(K_ERROR,error==null?"":error).apply();
     }
-    /** Delete all but the newest KEEP_AUTO_BACKUPS backups, plus any
-     *  stale temp documents. @return false if anything could not be
-     *  listed/deleted (caller surfaces it; backup already succeeded). */
-    private static boolean pruneAutoBackups(Context ctx,Uri tree,
-                                            String treeDocId){
-        try{
-            ContentResolver cr=ctx.getContentResolver();
-            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(
-                    tree,treeDocId);
-            List<String[]> files=new ArrayList<>(); // {name, documentId}
-            List<String> staleTmp=new ArrayList<>();
-            try(Cursor c=cr.query(children,new String[]{
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME},
-                    null,null,null)){
-                if(c==null) return false;
-                while(c.moveToNext()){
-                    String name=c.getString(1);
-                    if(name==null) continue;
-                    if(name.startsWith(".tmp-"+FILE_PREFIX)
-                            &&name.endsWith(".json"))
-                        staleTmp.add(c.getString(0));
-                    else if(name.startsWith(FILE_PREFIX)
-                            &&name.endsWith(".json"))
-                        files.add(new String[]{name,c.getString(0)});
-                }
-            }
-            boolean ok=true;
-            for(String docId:staleTmp){
-                try{
-                    if(!DocumentsContract.deleteDocument(cr,
-                            DocumentsContract.buildDocumentUriUsingTree(
-                                    tree,docId))) ok=false;
-                }catch(Exception e){ ok=false; }
-            }
-            Collections.sort(files,(a,b)->b[0].compareTo(a[0])); // newest first
-            for(int i=KEEP_AUTO_BACKUPS;i<files.size();i++){
-                try{
-                    if(!DocumentsContract.deleteDocument(cr,
-                            DocumentsContract.buildDocumentUriUsingTree(
-                                    tree,files.get(i)[1]))) ok=false;
-                }catch(Exception e){ ok=false; }
-            }
-            return ok;
-        }catch(Exception e){
-            return false;
-        }
-    }
 
     public static class AutoBackupFile{
         public String name; public Uri uri; public long modified;
+        /** Generation inside the single file, or -1 for a plain
+         *  (legacy timestamp) backup file. */
+        public long slotGeneration=-1;
     }
-    /** Backups in the chosen folder, newest first (for Restore). */
+    /** Restore choices in the chosen folder, newest first: the
+     *  single file's newest slot, its previous slot, then any
+     *  legacy timestamp backups still present (pre-v5.1 migration —
+     *  they restore exactly as before). */
     public static List<AutoBackupFile> listAutoBackups(Context ctx){
         List<AutoBackupFile> out=new ArrayList<>();
         String uriStr=autoBackupFolder(ctx);
         if(uriStr.isEmpty()||!hasAutoBackupPermission(ctx)) return out;
+        Uri tree=Uri.parse(uriStr);
+        List<FolderDoc> docs;
         try{
-            Uri tree=Uri.parse(uriStr);
-            Uri children=DocumentsContract.buildChildDocumentsUriUsingTree(
-                    tree,DocumentsContract.getTreeDocumentId(tree));
-            try(Cursor c=ctx.getContentResolver().query(children,new String[]{
-                    DocumentsContract.Document.COLUMN_DOCUMENT_ID,
-                    DocumentsContract.Document.COLUMN_DISPLAY_NAME,
-                    DocumentsContract.Document.COLUMN_LAST_MODIFIED},
-                    null,null,null)){
-                if(c==null) return out;
-                while(c.moveToNext()){
-                    String name=c.getString(1);
-                    if(name==null||!name.startsWith(FILE_PREFIX)
-                            ||!name.endsWith(".json")) continue;
+            docs=listFolderDocs(ctx,tree,
+                    DocumentsContract.getTreeDocumentId(tree));
+        }catch(Exception e){ docs=null; }
+        if(docs==null) return out;
+        FolderDoc single=null;
+        List<FolderDoc> legacy=new ArrayList<>();
+        for(FolderDoc d:docs){
+            if(SINGLE_FILE_NAME.equals(d.name)){
+                if(single==null||d.modified>single.modified) single=d;
+            }else if(isLegacyBackupName(d.name)) legacy.add(d);
+        }
+        if(single!=null){
+            Uri singleUri=DocumentsContract.buildDocumentUriUsingTree(
+                    tree,single.documentId);
+            String text=readUri(ctx,singleUri);
+            List<Slot> slots=text==null?new ArrayList<>()
+                    :validContainerSlots(text);
+            if(slots.isEmpty()){
+                // Unreadable/corrupt single file: still offer it, so
+                // Restore reports the real problem instead of
+                // claiming the folder has no backup.
+                AutoBackupFile f=new AutoBackupFile();
+                f.name=single.name; f.uri=singleUri;
+                f.modified=single.modified;
+                out.add(f);
+            }else{
+                for(int i=0;i<slots.size();i++){
+                    Slot slot=slots.get(i);
                     AutoBackupFile f=new AutoBackupFile();
-                    f.name=name;
-                    f.uri=DocumentsContract.buildDocumentUriUsingTree(
-                            tree,c.getString(0));
-                    f.modified=c.isNull(2)?0:c.getLong(2);
+                    f.uri=singleUri;
+                    f.slotGeneration=slot.generation;
+                    f.modified=slot.exportedAt>0?slot.exportedAt
+                            :single.modified;
+                    f.name=i==0?SINGLE_FILE_NAME
+                            :SINGLE_FILE_NAME+" (\u0986\u0997\u09c7\u09b0"
+                            +" / Previous"
+                            +(slot.exportedAt>0?" \u2022 "+new SimpleDateFormat(
+                                    "d MMM, h:mm a",Locale.ENGLISH)
+                                    .format(new Date(slot.exportedAt)):"")
+                            +")";
                     out.add(f);
                 }
             }
-        }catch(Exception ignored){}
-        Collections.sort(out,(a,b)->b.name.compareTo(a.name));
+        }
+        Collections.sort(legacy,(a,b)->b.name.compareTo(a.name));
+        for(FolderDoc d:legacy){
+            AutoBackupFile f=new AutoBackupFile();
+            f.name=d.name;
+            f.uri=DocumentsContract.buildDocumentUriUsingTree(
+                    tree,d.documentId);
+            f.modified=d.modified;
+            out.add(f);
+        }
         return out;
+    }
+    /** Plain backup JSON for a Restore choice: the chosen slot of
+     *  the single file (checksum + strict validation checked; if
+     *  that exact generation is gone/corrupt, the newest valid slot
+     *  is used), or the legacy file's own contents. Null on error. */
+    public static String readAutoBackupFile(Context ctx,AutoBackupFile f){
+        if(f==null) return null;
+        String text=readUri(ctx,f.uri);
+        if(text==null) return null;
+        if(f.slotGeneration<0||!isSingleFileContainer(text)) return text;
+        List<Slot> slots=validContainerSlots(text);
+        for(Slot slot:slots)
+            if(slot.generation==f.slotGeneration) return slot.backup;
+        return slots.isEmpty()?null:slots.get(0).backup;
     }
 
     /** Re-arm the daily 9:00 pm Asia/Dhaka alarm (ReminderReceiver). */

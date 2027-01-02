@@ -12733,7 +12733,7 @@ public class MainActivity extends Activity {
                 }
                 showPicker(t("কোন Backup ফিরিয়ে আনবেন?", "Restore which backup?"),
                         labels, 0, idx -> new Thread(() -> {
-                            String text = BackupUtil.readUri(this, files.get(idx).uri);
+                            String text = BackupUtil.readAutoBackupFile(this, files.get(idx));
                             handler.post(() -> handleImportText(text));
                         }).start());
             });
